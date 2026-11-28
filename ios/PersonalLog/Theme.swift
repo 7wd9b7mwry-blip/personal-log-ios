@@ -138,12 +138,12 @@ struct RangePicker: View {
 }
 
 extension View {
-    /// A report page: the gray background and card spacing, and a PDF of the page in the toolbar (pdf: the file's
-    /// name; nil on a page with its own PDF, the analysis and the focused reports).
+    /// A report page: the gray background and card spacing, and the same PDF button on every one, top left (pdf: the
+    /// file's name; nil for none).
     @ViewBuilder func reportPage(pdf: String? = "Report") -> some View {
         let page = self.padding(.horizontal, 14).padding(.vertical, 12)
         if let pdf {
-            page.toolbar { ToolbarItem(placement: .topBarTrailing) { PagePDFButton(name: pdf, content: AnyView(self)) } }
+            page.toolbar { ToolbarItem(placement: .topBarLeading) { PagePDFButton(name: pdf, content: AnyView(self)) } }
         } else {
             page
         }

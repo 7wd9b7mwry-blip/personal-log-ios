@@ -96,9 +96,6 @@ struct AnalysisView: View {
         .navigationTitle(store.reportDate.map { "Analysis · \($0)" } ?? "Analysis")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let r = store.report {
-                ToolbarItem(placement: .topBarLeading) { PDFButton(r: r) }
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { Task { loading = true; await store.refreshReport(); loading = false } } label: {
                     if loading { ProgressView() } else { Image(systemName: "arrow.clockwise") }
@@ -170,7 +167,7 @@ struct ReportHome: View {
                 }
                 if let rv = r.review, !rv.sections.isEmpty { ReviewCard(review: rv) }
             }
-            .reportPage(pdf: nil)
+            .reportPage()
         }
         .refreshable { await store.refreshReport() }
         .task { store.prefetch(r.keyMetrics.map { Route.metric($0.id) } + r.timing.prefix(10).map { Route.metric($0.target) }) }

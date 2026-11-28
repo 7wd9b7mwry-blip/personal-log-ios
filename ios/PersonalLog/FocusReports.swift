@@ -57,12 +57,11 @@ struct FocusReportView: View {
                     }
                 }
             }
-            .reportPage(pdf: nil)
+            .reportPage()
         }
         .navigationTitle(current.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { PDFButton(r: r, focus: current) }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Edit the question") { editing = true }
@@ -142,33 +141,6 @@ struct FocusEditSheet: View {
 
 // MARK: PDF
 
-/// Makes a PDF of the report (the overview: its AI look, key metrics, Try this, timing) or of one focused report (its
-/// question and AI report), then opens the share sheet (save to Files, mail, print).
-struct PDFButton: View {
-    @EnvironmentObject var store: Store
-    let r: ReportData
-    var focus: FocusReport? = nil
-    @State private var file: SharedFile?
-    @State private var making = false
-    @State private var error: String?
-
-    var body: some View {
-        Button {
-            making = true
-            Task {
-                let page: InsightPage = focus.map { .focus($0.id) } ?? .home
-                let insight = try? await store.insight(page, cachedOnly: true)
-                file = ReportPDF.make(r: r, focus: focus, insight: insight?.ready == true ? insight : nil)
-                making = false
-            }
-        } label: {
-            if making { ProgressView() } else { Image(systemName: "doc.richtext") }
-        }
-        .accessibilityLabel("PDF")
-        .sheet(item: $file) { f in ActivityView(items: [f.url]) }
-    }
-}
-
 /// A PDF of any report page as it is on screen (its cards, charts and text, laid out at the page's width), then the
 /// share sheet. Parts of the page that load their own data on appear print as they first show (e.g. loading).
 struct PagePDFButton: View {
@@ -203,13 +175,6 @@ struct ActivityView: UIViewControllerRepresentable {
 
 enum ReportPDF {
     static let pageSize = CGSize(width: 612, height: 792)   // US Letter, points
-    static let margin: CGFloat = 40
-
-    @MainActor
-    static func make(r: ReportData, focus: FocusReport?, insight: Insight?) -> SharedFile? {
-        render(PDFContent(r: r, focus: focus, insight: insight), name: (focus?.title ?? "Report") + " " + (r.date ?? ""),
-               margin: margin, width: pageSize.width - 2 * margin)
-    }
 
     /// Any view, laid out at width, cut into Letter pages (margin on every side).
     @MainActor
@@ -239,69 +204,5 @@ enum ReportPDF {
             ok = true
         }
         return ok ? SharedFile(url: url) : nil
-    }
-}
-
-/// The printed report: plain text on white, no charts or links.
-private struct PDFContent: View {
-    let r: ReportData
-    let focus: FocusReport?
-    let insight: Insight?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(focus?.title ?? "Health and habits report").font(.system(size: 20, weight: .bold))
-            Text("From the daily report of \(r.date ?? "")").font(.system(size: 11)).foregroundStyle(.secondary)
-            if let f = focus { Text(f.question).font(.system(size: 12)).italic() }
-            if let i = insight {
-                if let h = i.headline { Text(LinkedText.plain(h)).font(.system(size: 14, weight: .semibold)).padding(.top, 6) }
-                ForEach(Array((i.sections ?? []).enumerated()), id: \.offset) { _, sec in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("\(sec.label): \(LinkedText.plain(sec.title))").font(.system(size: 13, weight: .semibold))
-                        if let reason = sec.reason { Text(LinkedText.plain(reason)).font(.system(size: 11)) }
-                        ForEach(Array(sec.items.enumerated()), id: \.offset) { _, l in
-                            Text("• " + LinkedText.plain(l.title ?? "") + (l.why.isEmpty ? "" : ": " + LinkedText.plain(l.why)))
-                                .font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.top, 4)
-                }
-                ForEach(i.caveats ?? [], id: \.self) { c in Text("Note: " + LinkedText.plain(c)).font(.system(size: 10)).foregroundStyle(.secondary) }
-            } else {
-                Text("The AI report isn't ready yet; open it in the app first.").font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            if focus == nil {
-                heading("Key metrics")
-                ForEach(r.keyMetrics) { k in
-                    let d = k.drivers.first
-                    Text("• \(r.name(k.id))" + (k.goal.map { $0 == "min" ? " (lower is better)" : " (higher is better)" } ?? "")
-                         + (d.map { ": goes with \(r.name($0.lever))\($0.lag > 0 ? " the day before" : "")" } ?? ""))
-                        .font(.system(size: 11))
-                }
-                if !r.tries.isEmpty {
-                    heading("Try this (ideas to test, not proof)")
-                    ForEach(r.tries.prefix(8)) { t in
-                        Text("• \(t.more ? "More" : "Less") \(r.name(t.lever)), \(t.horizon): may improve "
-                             + t.targets.prefix(3).map { r.name($0.target) }.joined(separator: ", "))
-                            .font(.system(size: 11))
-                    }
-                }
-                if !r.timing.isEmpty {
-                    heading("Timing before bed")
-                    ForEach(r.timing.prefix(10)) { t in
-                        Text("• \(t.habit) \(ReportHome.span(t)): \(r.name(t.target)) \(t.helps ? "better" : "worse")")
-                            .font(.system(size: 11))
-                    }
-                }
-            }
-            Text("Observational data from my own tracking; written partly by AI and may contain mistakes. Not medical advice.")
-                .font(.system(size: 9)).foregroundStyle(.secondary).padding(.top, 12)
-        }
-        .foregroundStyle(.black)
-        .background(Color.white)
-    }
-
-    private func heading(_ t: String) -> some View {
-        Text(t).font(.system(size: 14, weight: .bold)).padding(.top, 10)
     }
 }
