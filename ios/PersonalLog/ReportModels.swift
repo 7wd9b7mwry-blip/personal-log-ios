@@ -104,6 +104,8 @@ struct CatalogMetric: Identifiable, Hashable {
 /// Which page the AI looks at (app-insight).
 enum InsightPage: Hashable {
     case home, metric(Int), pair(Int, Int), suggestion(lever: Int, more: Bool, horizon: String), focus(Int)
+    case news(String)      // a Daily News page ("news:<topic>", "news:all") or the Report tab's "daily": questions only
+    case watched(String)   // a Recommendations list ("all", "shows", "movies", "games"): questions only
 
     var body: [String: Any] {
         switch self {
@@ -112,6 +114,8 @@ enum InsightPage: Hashable {
         case let .pair(lever, target): return ["page": "pair", "lever": lever, "target": target]
         case let .suggestion(lever, more, horizon): return ["page": "try", "lever": lever, "more": more, "horizon": horizon]
         case let .focus(id): return ["page": "focus", "id": id]
+        case let .news(key): return ["page": "news", "topic": key]
+        case let .watched(list): return ["page": "watched", "list": list]
         }
     }
 }

@@ -66,6 +66,7 @@ struct DailyOverviewCard: View {
                 if p.result["with_analysis"] as? Bool == false {
                     Muted(text: "From the last analysis; this updates once today's is in.").padding(.top, 6)
                 }
+                SectionAsk(page: .news("daily"), section: ISection(type: "news", title: ""))
             } else {
                 Muted(text: "Written each morning after the news.")
             }
@@ -99,6 +100,7 @@ struct NewsView: View {
                         } else {
                             Muted(text: all == nil ? "Written each morning from 6 am, after the topics." : "Nothing worth flagging today.")
                         }
+                        SectionAsk(page: .news("news:all"), section: ISection(type: "news", title: ""))
                     }
                     Card(title: "Topics") {
                         ForEach(data.topics, id: \.key) { t in
@@ -151,6 +153,7 @@ struct NewsTopicView: View {
                         if let p, p.items.isEmpty, p.headline != nil { Muted(text: "Nothing worth flagging today.") }
                         ForEach(p?.items ?? []) { x in NewsItemRow(x: x, showTopic: false, page: page) }
                         if let e = p?.error, p?.headline == nil { Muted(text: "Failed: \(e)").padding(.top, 6) }
+                        if p?.headline != nil { SectionAsk(page: .news(page), section: ISection(type: "news", title: "")) }
                     }
                     if asked || p?.pending == true {
                         Muted(text: "The PC is writing a fresh one (a few minutes); pull to refresh.")
@@ -243,6 +246,7 @@ struct NewsItemRow: View {
                     }
                 }
             }
+            SectionAsk(page: .news(page), section: ISection(type: "news", title: x.title))
         }
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)

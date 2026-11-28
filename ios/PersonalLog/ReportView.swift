@@ -420,6 +420,7 @@ struct SectionAsk: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
                         .focused($focused)
                     Button { ask(draft) } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 28)) }
+                        .buttonStyle(.borderless)   // in a List row too, only this button sends
                         .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
