@@ -141,6 +141,39 @@ struct PlanItem: Identifiable, Hashable {
     }
 }
 
+/// Where a goal chore is today (routine.chore_progress): water from the bottles, calories eaten...
+struct GoalProgress: Hashable {
+    let label: String
+    let now: Double
+    let goal: Double
+    let unit: String
+
+    init?(_ j: Any?) {
+        guard let j = j as? [String: Any], let g = (j["goal"] as? NSNumber)?.doubleValue, g > 0 else { return nil }
+        label = j["label"] as? String ?? ""
+        now = (j["now"] as? NSNumber)?.doubleValue ?? 0
+        goal = g
+        unit = j["unit"] as? String ?? ""
+    }
+
+    var text: String {
+        let left = goal - now
+        return "\(Int(now).formatted()) of \(Int(goal).formatted()) \(unit)" + (left > 0 ? " · \(Int(left).formatted()) to go" : " · reached")
+    }
+}
+
+/// The goal's bar and numbers, under a chore's name.
+struct GoalBar: View {
+    let p: GoalProgress
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ProgressView(value: min(p.now, p.goal), total: p.goal).tint(p.now >= p.goal ? .green : .accentColor)
+            Text(p.text).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .padding(.top, 2)
+    }
+}
+
 struct DoneChore: Identifiable, Hashable {
     let doneId: Int
     let choreId: Int
@@ -239,6 +272,7 @@ final class Chores: ObservableObject {
     @Published var chores: [Chore] = []
     @Published var rooms: [String] = []
     @Published var doneToday: [DoneChore] = []
+    @Published var progress: [Int: GoalProgress] = [:]   // goal chores: where they are today
     @Published var holdUntil: Date?
     @Published var error: String?
     @Published var loadedAt: Date?
@@ -343,6 +377,9 @@ final class Chores: ObservableObject {
         holdUntil = ((plan["claim"] as? [String: Any])?["end"] as? String).flatMap(ChoreTime.instant)
         chores = ((r["chores"] as? [[String: Any]]) ?? []).map(Chore.init)
         rooms = r["rooms"] as? [String] ?? []
+        progress = Dictionary(uniqueKeysWithValues: ((r["progress"] as? [String: Any]) ?? [:]).compactMap { k, v in
+            Int(k).flatMap { id in GoalProgress(v).map { (id, $0) } }
+        })
         doneToday = ((r["done_today"] as? [[String: Any]]) ?? []).compactMap { x in
             guard let n = x["name"] as? String, let at = (x["at"] as? String).flatMap(ChoreTime.instant),
                   let did = (x["id"] as? NSNumber)?.intValue, let cid = (x["chore_id"] as? NSNumber)?.intValue
@@ -523,8 +560,13 @@ struct ChoresView: View {
                 if !chores.doneToday.isEmpty {
                     Section {
                         ForEach(chores.doneToday) { d in
-                            LabeledContent(d.name, value: d.at.formatted(date: .omitted, time: .shortened)
-                                           + (d.how == "tap" ? "" : " · auto"))
+                            VStack(alignment: .leading, spacing: 2) {
+                                LabeledContent(d.name, value: d.at.formatted(date: .omitted, time: .shortened)
+                                               + (d.how == "tap" ? "" : " · auto"))
+                                if let p = chores.progress[d.choreId] {
+                                    Text(p.text).font(.caption.monospacedDigit())
+                                }
+                            }
                                 .foregroundStyle(.secondary)
                                 .swipeActions {
                                     Button("Not done") { Task { await chores.undo(d) } }.tint(.orange)
@@ -644,6 +686,7 @@ struct ChoresView: View {
                     if it.reason == "overdue" { Text("overdue").foregroundStyle(.red) }
                 }
                 .font(.caption).foregroundStyle(.secondary)
+                if today, let p = chores.progress[it.choreId] { GoalBar(p: p) }
             }
             Spacer()
             if today {
