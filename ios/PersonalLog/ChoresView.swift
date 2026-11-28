@@ -156,6 +156,9 @@ struct GoalProgress: Hashable {
         unit = j["unit"] as? String ?? ""
     }
 
+    /// a food goal (calories, protein...): tapping its task opens the food log
+    var isFood: Bool { unit == "kcal" || unit == "g" }
+
     var text: String {
         let left = goal - now
         return "\(Int(now).formatted()) of \(Int(goal).formatted()) \(unit)" + (left > 0 ? " · \(Int(left).formatted()) to go" : " · reached")
@@ -510,6 +513,7 @@ struct ChoresView: View {
     @State private var editing: Chore?
     @State private var askAI = false
     @State private var morningSettings = false
+    @State private var openFood = false   // a food goal's task tapped: the food log
 
     var body: some View {
         NavigationStack {
@@ -608,6 +612,7 @@ struct ChoresView: View {
             .sheet(item: $editing) { c in ChoreEditView(chore: c) }
             .sheet(isPresented: $askAI) { AskAIView(kind: "chore") { await chores.refresh() } }
             .sheet(isPresented: $morningSettings) { MorningSettingsView() }
+            .navigationDestination(isPresented: $openFood) { FoodView(embedded: true) }
             .task {
                 if chores.loadedAt == nil || Date().timeIntervalSince(chores.loadedAt!) > 60 { await chores.refresh() }
                 mediaToRate = await MediaToRateView.titles(store).count
@@ -688,6 +693,8 @@ struct ChoresView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 if today, let p = chores.progress[it.choreId] { GoalBar(p: p) }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { if today, chores.progress[it.choreId]?.isFood == true { openFood = true } }
             Spacer()
             if today {
                 Button { Task { await chores.act(it.choreId, "done") } } label: {

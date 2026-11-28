@@ -121,6 +121,7 @@ struct WatchedView: View {
                         }
                     }
                     aiPicks("all", title: "For you")
+                    skipCard("all")
                     Card(title: "Reports") {
                         ForEach(lists.indices, id: \.self) { k in
                             NavigationLink(value: k) {
@@ -133,7 +134,6 @@ struct WatchedView: View {
                             .buttonStyle(.plain)
                         }
                     }
-                    skipCard("all")
                 }
                 .reportPage()
             }
@@ -172,10 +172,10 @@ struct WatchedView: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     aiPicks(l["list"] as? String ?? "films", title: "AI picks")
+                    skipCard(l["list"] as? String ?? "films")
                     Card(title: "Ranking", intro: "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
                         ForEach(items) { t in rankRow(t) }
                     }
-                    skipCard(l["list"] as? String ?? "films")
                 }
                 .reportPage()
             }
@@ -197,7 +197,7 @@ struct WatchedView: View {
     }
 
     /// The AI's picks from the ranked lists, made on the PC like the report's pages (once per daily report): the
-    /// a card per pick, ranked, with its own questions (skipCard: what to skip, at the bottom).
+    /// a card per pick, ranked, with its own questions (skipCard: what to skip, right after them).
     @ViewBuilder private func aiPicks(_ list: String, title: String) -> some View {
         let ai = self.ai[list] ?? [:]
         let picks = ai["picks"] as? [[String: Any]] ?? []
@@ -208,7 +208,7 @@ struct WatchedView: View {
         }
     }
 
-    /// What the AI says to skip of the list's high ranks: at the bottom of the page.
+    /// What the AI says to skip of the list's high ranks: after the AI picks, before the ranked list.
     @ViewBuilder private func skipCard(_ list: String) -> some View {
         let avoid = (self.ai[list] ?? [:])["avoid"] as? [[String: Any]] ?? []
         if !avoid.isEmpty {
