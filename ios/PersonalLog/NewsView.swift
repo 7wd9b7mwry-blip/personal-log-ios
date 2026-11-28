@@ -9,6 +9,7 @@ struct NewsData {
         let label, title, bottomLine, whyYou, hype, confidence: String
         let topicTitle, whyTop: String
         let topic: String          // the topic's key, on the overview's items
+        let questions: [String]    // suggested questions to ask about it
         let sources: [(name: String, url: URL)]
 
         init(_ i: Int, _ j: [String: Any]) {
@@ -16,6 +17,7 @@ struct NewsData {
             let s = { (k: String) in j[k] as? String ?? "" }
             label = s("label"); title = s("title"); bottomLine = s("bottom_line"); whyYou = s("why_you"); hype = s("hype")
             confidence = s("confidence"); topicTitle = s("topic_title"); whyTop = s("why_top"); topic = s("topic")
+            questions = j["questions"] as? [String] ?? []
             sources = (j["sources"] as? [[String: Any]] ?? []).compactMap { x in
                 (x["url"] as? String).flatMap(URL.init(string:)).map { (name: x["name"] as? String ?? $0.host() ?? "", url: $0) }
             }
@@ -30,6 +32,7 @@ struct NewsData {
         var headline: String? { (result["headline"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
         var items: [Item] { (result["items"] as? [[String: Any]] ?? []).enumerated().map { Item($0.offset, $0.element) } }
         func text(_ k: String) -> String? { (result[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        var questions: [String] { result["questions"] as? [String] ?? [] }
     }
 
     let day: String?
@@ -66,7 +69,7 @@ struct DailyOverviewCard: View {
                 if p.result["with_analysis"] as? Bool == false {
                     Muted(text: "From the last analysis; this updates once today's is in.").padding(.top, 6)
                 }
-                SectionAsk(page: .news("daily"), section: ISection(type: "news", title: ""))
+                SectionAsk(page: .news("daily"), section: ISection(type: "news", title: "", followups: p.questions))
             } else {
                 Muted(text: "Written each morning after the news.")
             }
@@ -100,7 +103,7 @@ struct NewsView: View {
                         } else {
                             Muted(text: all == nil ? "Written each morning from 6 am, after the topics." : "Nothing worth flagging today.")
                         }
-                        SectionAsk(page: .news("news:all"), section: ISection(type: "news", title: ""))
+                        SectionAsk(page: .news("news:all"), section: ISection(type: "news", title: "", followups: all?.questions ?? []))
                     }
                     Card(title: "Topics") {
                         ForEach(data.topics, id: \.key) { t in
@@ -153,7 +156,7 @@ struct NewsTopicView: View {
                         if let p, p.items.isEmpty, p.headline != nil { Muted(text: "Nothing worth flagging today.") }
                         ForEach(p?.items ?? []) { x in NewsItemRow(x: x, showTopic: false, page: page) }
                         if let e = p?.error, p?.headline == nil { Muted(text: "Failed: \(e)").padding(.top, 6) }
-                        if p?.headline != nil { SectionAsk(page: .news(page), section: ISection(type: "news", title: "")) }
+                        if p?.headline != nil { SectionAsk(page: .news(page), section: ISection(type: "news", title: "", followups: p?.questions ?? [])) }
                     }
                     if asked || p?.pending == true {
                         Muted(text: "The PC is writing a fresh one (a few minutes); pull to refresh.")
@@ -246,7 +249,7 @@ struct NewsItemRow: View {
                     }
                 }
             }
-            SectionAsk(page: .news(page), section: ISection(type: "news", title: x.title))
+            SectionAsk(page: .news(page), section: ISection(type: "news", title: x.title, followups: x.questions))
         }
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)

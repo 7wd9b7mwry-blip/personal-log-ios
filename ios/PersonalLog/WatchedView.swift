@@ -211,7 +211,7 @@ struct WatchedView: View {
                     }
                 }
                 // questions about this list and its picks (the PC's AI, with my ratings and the ranking)
-                SectionAsk(page: .watched(list), section: ISection(type: "picks", title: ""))
+                SectionAsk(page: .watched(list), section: ISection(type: "picks", title: "", followups: ai["questions"] as? [String] ?? []))
             } header: { Label(title, systemImage: "sparkles") }
         } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
             Section { HStack { ProgressView(); Text("The AI is picking from your lists…").foregroundStyle(.secondary) } }
