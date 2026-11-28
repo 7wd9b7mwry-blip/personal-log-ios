@@ -57,6 +57,7 @@ struct RootView: View {
             FindView().tabItem { Label("Find", systemImage: "magnifyingglass") }
             IssuesView().tabItem { Label("Issues", systemImage: "ladybug") }
             RatingsView().tabItem { Label("Ratings", systemImage: "star") }   // my movie / show / game ratings
+            MaintenanceView().tabItem { Label("Maintenance", systemImage: "wrench.and.screwdriver") }
             NavigationStack { SettingsView() }.tabItem { Label("Settings", systemImage: "gearshape") }
         }
     }
