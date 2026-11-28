@@ -54,9 +54,9 @@ struct NewsData {
     }
 }
 
-/// The Report tab: the day's line, then a card per report (Analysis, Recommendations, Daily News) with today's part of
-/// the overview, a link into the report and its own questions, asked against that report (the analysis, the lists, the
-/// news with web search).
+/// The Report tab: the day's line, then the highlights the AI picked across Analysis, Recommendations and Daily News,
+/// a card each in order of importance (each opens its report and has its own questions, asked of that report: the
+/// analysis, the lists, the news with web search), then the reports themselves.
 struct DailyOverview: View {
     let page: NewsData.Page?
     let reportDate: String?
@@ -64,7 +64,6 @@ struct DailyOverview: View {
 
     var body: some View {
         let p = page?.headline != nil ? page : nil
-        let parts = p?.result["parts"] as? [String: [String]] ?? [:]
         Card(title: "Today") {
             if let p {
                 Text(p.headline ?? "").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
@@ -77,23 +76,43 @@ struct DailyOverview: View {
                 Muted(text: "Written each morning after the news.")
             }
         }
-        part("Analysis", p?.text("analysis"), reportDate.map { "Your data, report of \($0), and its focused reports" }
-             ?? "Your data and its focused reports", .analysis,
-             .home, ISection(type: "overview", title: "", followups: parts["analysis"]))
-        part("Recommendations", p?.text("recommendations"), "What to watch or play next: shows, movies, games", .recommendations,
-             .watched("all"), ISection(type: "picks", title: "", followups: parts["recommendations"]))
-        part("Daily News", p?.text("news"), newsHeadline ?? "The news worth knowing, by topic", .news,
-             .news("news:all"), ISection(type: "news", title: "", followups: parts["news"]))
+        ForEach(Array((p?.result["items"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, x in highlight(x) }
+        Card(title: "Reports") {
+            CardRow(route: .analysis) {
+                Text("Analysis").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                Muted(text: reportDate.map { "Your data, report of \($0), and its focused reports" } ?? "Your data and its focused reports")
+            }
+            CardRow(route: .recommendations) {
+                Text("Recommendations").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                Muted(text: "What to watch or play next: shows, movies, games")
+            }
+            CardRow(route: .news) {
+                Text("Daily News").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                Muted(text: newsHeadline ?? "The news worth knowing, by topic")
+            }
+        }
     }
 
-    private func part(_ name: String, _ text: String?, _ fallback: String, _ route: Route,
-                      _ ask: InsightPage, _ section: ISection) -> some View {
-        Card(title: name) {
+    private func highlight(_ x: [String: Any]) -> some View {
+        let from = x["from"] as? String ?? "news"
+        let topic = (x["topic"] as? String).map { "news:" + $0 }
+        let route: Route = from == "analysis" ? .analysis : from == "recommendations" ? .recommendations
+            : topic.map { .newsTopic($0) } ?? .news
+        let ask: InsightPage = from == "analysis" ? .home : from == "recommendations" ? .watched("all") : .news(topic ?? "news:all")
+        let section = x["section"] as? String ?? x["title"] as? String ?? ""
+        return Card {
             CardRow(route: route) {
-                Text(text ?? fallback).font(.system(size: 14)).foregroundStyle(text == nil ? Theme.muted : Theme.text)
+                HStack(spacing: 6) {
+                    Text(from == "analysis" ? "Analysis" : from == "recommendations" ? "Recommendations" : "News")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
+                    if let l = x["label"] as? String, !l.isEmpty { Pill(text: l, kind: NewsItemRow.kind(l)) }
+                }
+                Text(x["title"] as? String ?? "").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(x["text"] as? String ?? "").font(.system(size: 14)).foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if text != nil { SectionAsk(page: ask, section: section) }
+            SectionAsk(page: ask, section: ISection(type: from, title: section, followups: x["questions"] as? [String] ?? []))
         }
     }
 }

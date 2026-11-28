@@ -197,14 +197,11 @@ struct WatchedView: View {
     }
 
     /// The AI's picks from the ranked lists, made on the PC like the report's pages (once per daily report): the
-    /// list's card (its headline and questions about the list), then a card per pick with its own (skipCard: what to skip).
+    /// a card per pick, ranked, with its own questions (skipCard: what to skip, at the bottom).
     @ViewBuilder private func aiPicks(_ list: String, title: String) -> some View {
         let ai = self.ai[list] ?? [:]
         let picks = ai["picks"] as? [[String: Any]] ?? []
         if !picks.isEmpty {
-            Card(title: title, intro: ai["headline"] as? String) {
-                SectionAsk(page: .watched(list), section: ISection(type: "picks", title: "", followups: ai["questions"] as? [String] ?? []))
-            }
             ForEach(Array(picks.enumerated()), id: \.offset) { i, p in pickCard(list, i + 1, p) }
         } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
             Card(title: title) { HStack { ProgressView(); Muted(text: "The AI is picking from your lists…") } }
