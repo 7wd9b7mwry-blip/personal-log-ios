@@ -57,7 +57,7 @@ struct FocusReportView: View {
                     }
                 }
             }
-            .reportPage()
+            .reportPage(pdf: nil)
         }
         .navigationTitle(current.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -169,6 +169,25 @@ struct PDFButton: View {
     }
 }
 
+/// A PDF of any report page as it is on screen (its cards, charts and text, laid out at the page's width), then the
+/// share sheet. Parts of the page that load their own data on appear print as they first show (e.g. loading).
+struct PagePDFButton: View {
+    @EnvironmentObject var store: Store
+    let name: String
+    let content: AnyView
+    @State private var file: SharedFile?
+
+    var body: some View {
+        Button {
+            let stamp = Date().formatted(.iso8601.year().month().day())
+            file = ReportPDF.render(content.environmentObject(store).background(Theme.page), name: "\(name) \(stamp)",
+                                    margin: 24, width: ReportPDF.pageSize.width - 48)
+        } label: { Image(systemName: "doc.richtext") }
+        .accessibilityLabel("PDF")
+        .sheet(item: $file) { f in ActivityView(items: [f.url]) }
+    }
+}
+
 struct SharedFile: Identifiable {
     let url: URL
     var id: String { url.path }
@@ -188,11 +207,16 @@ enum ReportPDF {
 
     @MainActor
     static func make(r: ReportData, focus: FocusReport?, insight: Insight?) -> SharedFile? {
-        let width = pageSize.width - 2 * margin
-        let content = PDFContent(r: r, focus: focus, insight: insight).frame(width: width, alignment: .leading)
+        render(PDFContent(r: r, focus: focus, insight: insight), name: (focus?.title ?? "Report") + " " + (r.date ?? ""),
+               margin: margin, width: pageSize.width - 2 * margin)
+    }
+
+    /// Any view, laid out at width, cut into Letter pages (margin on every side).
+    @MainActor
+    static func render<V: View>(_ view: V, name: String, margin: CGFloat, width: CGFloat) -> SharedFile? {
+        let content = view.frame(width: width, alignment: .leading)
         let renderer = ImageRenderer(content: content)
         renderer.proposedSize = ProposedViewSize(width: width, height: nil)
-        let name = (focus?.title ?? "Report") + " " + (r.date ?? "")
         let safe = name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(safe + ".pdf")
         var ok = false

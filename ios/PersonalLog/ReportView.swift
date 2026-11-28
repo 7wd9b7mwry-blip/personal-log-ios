@@ -170,7 +170,7 @@ struct ReportHome: View {
                 }
                 if let rv = r.review, !rv.sections.isEmpty { ReviewCard(review: rv) }
             }
-            .reportPage()
+            .reportPage(pdf: nil)
         }
         .refreshable { await store.refreshReport() }
         .task { store.prefetch(r.keyMetrics.map { Route.metric($0.id) } + r.timing.prefix(10).map { Route.metric($0.target) }) }
