@@ -54,18 +54,21 @@ struct NewsData {
     }
 }
 
-/// The top of the Report tab: the day across Analysis, Recommendations and News, each part opening its report.
-struct DailyOverviewCard: View {
+/// The Report tab: the day's line, then a card per report (Analysis, Recommendations, Daily News) with today's part of
+/// the overview, a link into the report and its own questions, asked against that report (the analysis, the lists, the
+/// news with web search).
+struct DailyOverview: View {
     let page: NewsData.Page?
+    let reportDate: String?
+    let newsHeadline: String?
 
     var body: some View {
+        let p = page?.headline != nil ? page : nil
+        let parts = p?.result["parts"] as? [String: [String]] ?? [:]
         Card(title: "Today") {
-            if let p = page, p.headline != nil {
+            if let p {
                 Text(p.headline ?? "").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
-                part("Analysis", p.text("analysis"), .analysis)
-                part("Recommendations", p.text("recommendations"), .recommendations)
-                part("News", p.text("news"), .news)
+                    .fixedSize(horizontal: false, vertical: true)
                 if p.result["with_analysis"] as? Bool == false {
                     Muted(text: "From the last analysis; this updates once today's is in.").padding(.top, 6)
                 }
@@ -74,14 +77,23 @@ struct DailyOverviewCard: View {
                 Muted(text: "Written each morning after the news.")
             }
         }
+        part("Analysis", p?.text("analysis"), reportDate.map { "Your data, report of \($0), and its focused reports" }
+             ?? "Your data and its focused reports", .analysis,
+             .home, ISection(type: "overview", title: "", followups: parts["analysis"]))
+        part("Recommendations", p?.text("recommendations"), "What to watch or play next: shows, movies, games", .recommendations,
+             .watched("all"), ISection(type: "picks", title: "", followups: parts["recommendations"]))
+        part("Daily News", p?.text("news"), newsHeadline ?? "The news worth knowing, by topic", .news,
+             .news("news:all"), ISection(type: "news", title: "", followups: parts["news"]))
     }
 
-    @ViewBuilder private func part(_ name: String, _ text: String?, _ route: Route) -> some View {
-        if let text {
+    private func part(_ name: String, _ text: String?, _ fallback: String, _ route: Route,
+                      _ ask: InsightPage, _ section: ISection) -> some View {
+        Card(title: name) {
             CardRow(route: route) {
-                Text(name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
-                Text(text).font(.system(size: 14)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                Text(text ?? fallback).font(.system(size: 14)).foregroundStyle(text == nil ? Theme.muted : Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            if text != nil { SectionAsk(page: ask, section: section) }
         }
     }
 }

@@ -133,6 +133,7 @@ struct WatchedView: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    skipCard("all")
                 }
                 .reportPage()
             }
@@ -174,6 +175,7 @@ struct WatchedView: View {
                     Card(title: "Ranking", intro: "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
                         ForEach(items) { t in rankRow(t) }
                     }
+                    skipCard(l["list"] as? String ?? "films")
                 }
                 .reportPage()
             }
@@ -195,23 +197,32 @@ struct WatchedView: View {
     }
 
     /// The AI's picks from the ranked lists, made on the PC like the report's pages (once per daily report): the
-    /// list's card (its headline, what to skip and questions about the list), then a card per pick with its own.
+    /// list's card (its headline and questions about the list), then a card per pick with its own (skipCard: what to skip).
     @ViewBuilder private func aiPicks(_ list: String, title: String) -> some View {
         let ai = self.ai[list] ?? [:]
         let picks = ai["picks"] as? [[String: Any]] ?? []
         if !picks.isEmpty {
             Card(title: title, intro: ai["headline"] as? String) {
-                ForEach(Array((ai["avoid"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, p in
-                    CardLine {
-                        Text("Skip: " + (p["name"] as? String ?? "?")).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                        Muted(text: p["why"] as? String ?? "")
-                    }
-                }
                 SectionAsk(page: .watched(list), section: ISection(type: "picks", title: "", followups: ai["questions"] as? [String] ?? []))
             }
             ForEach(Array(picks.enumerated()), id: \.offset) { i, p in pickCard(list, i + 1, p) }
         } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
             Card(title: title) { HStack { ProgressView(); Muted(text: "The AI is picking from your lists…") } }
+        }
+    }
+
+    /// What the AI says to skip of the list's high ranks: at the bottom of the page.
+    @ViewBuilder private func skipCard(_ list: String) -> some View {
+        let avoid = (self.ai[list] ?? [:])["avoid"] as? [[String: Any]] ?? []
+        if !avoid.isEmpty {
+            Card(title: "Skip", intro: "Ranked high, but likely not for me.") {
+                ForEach(Array(avoid.enumerated()), id: \.offset) { _, p in
+                    CardLine {
+                        Text(p["name"] as? String ?? "?").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                        Muted(text: p["why"] as? String ?? "")
+                    }
+                }
+            }
         }
     }
 

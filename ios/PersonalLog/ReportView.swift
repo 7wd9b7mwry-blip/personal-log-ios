@@ -15,22 +15,8 @@ struct ReportView: View {
                 Theme.page.ignoresSafeArea()
                 ScrollView {
                     LazyVStack(spacing: 14) {
-                        DailyOverviewCard(page: NewsData(news).page("daily"))
-                        Card(title: "Reports") {
-                            CardRow(route: .analysis) {
-                                Text("Analysis").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                                Muted(text: store.reportDate.map { "Your data, report of \($0), and its focused reports" }
-                                      ?? "Your data and its focused reports")
-                            }
-                            CardRow(route: .recommendations) {
-                                Text("Recommendations").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                                Muted(text: "What to watch or play next: shows, movies, games")
-                            }
-                            CardRow(route: .news) {
-                                Text("Daily News").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                                Muted(text: NewsData(news).page("news:all")?.headline ?? "The news worth knowing, by topic")
-                            }
-                        }
+                        DailyOverview(page: NewsData(news).page("daily"), reportDate: store.reportDate,
+                                      newsHeadline: NewsData(news).page("news:all")?.headline)
                     }
                     .reportPage()
                 }
