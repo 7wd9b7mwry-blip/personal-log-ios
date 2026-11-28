@@ -8,13 +8,14 @@ struct NewsData {
         let id: Int
         let label, title, bottomLine, whyYou, hype, confidence: String
         let topicTitle, whyTop: String
+        let topic: String          // the topic's key, on the overview's items
         let sources: [(name: String, url: URL)]
 
         init(_ i: Int, _ j: [String: Any]) {
             id = i
             let s = { (k: String) in j[k] as? String ?? "" }
             label = s("label"); title = s("title"); bottomLine = s("bottom_line"); whyYou = s("why_you"); hype = s("hype")
-            confidence = s("confidence"); topicTitle = s("topic_title"); whyTop = s("why_top")
+            confidence = s("confidence"); topicTitle = s("topic_title"); whyTop = s("why_top"); topic = s("topic")
             sources = (j["sources"] as? [[String: Any]] ?? []).compactMap { x in
                 (x["url"] as? String).flatMap(URL.init(string:)).map { (name: x["name"] as? String ?? $0.host() ?? "", url: $0) }
             }
@@ -63,10 +64,10 @@ struct DailyOverviewCard: View {
                 part("Recommendations", p.text("recommendations"), .recommendations)
                 part("News", p.text("news"), .news)
                 if p.result["with_analysis"] as? Bool == false {
-                    Muted(text: "Today's analysis isn't in yet; this updates once it is.").padding(.top, 6)
+                    Muted(text: "From the last analysis; this updates once today's is in.").padding(.top, 6)
                 }
             } else {
-                Muted(text: "Written each morning once the news and the analysis are in.")
+                Muted(text: "Written each morning after the news.")
             }
         }
     }
@@ -94,7 +95,7 @@ struct NewsView: View {
                     let all = data.page("news:all")
                     Card(title: "Top stories", intro: all?.headline) {
                         if let all, !all.items.isEmpty {
-                            ForEach(all.items) { x in NewsItemRow(x: x, showTopic: true) }
+                            ForEach(all.items) { x in NewsItemRow(x: x, showTopic: true, page: "news:" + x.topic) }
                         } else {
                             Muted(text: all == nil ? "Written each morning from 6 am, after the topics." : "Nothing worth flagging today.")
                         }
@@ -148,7 +149,7 @@ struct NewsTopicView: View {
                 LazyVStack(spacing: 14) {
                     Card(title: p?.headline ?? "Not written yet") {
                         if let p, p.items.isEmpty, p.headline != nil { Muted(text: "Nothing worth flagging today.") }
-                        ForEach(p?.items ?? []) { x in NewsItemRow(x: x, showTopic: false) }
+                        ForEach(p?.items ?? []) { x in NewsItemRow(x: x, showTopic: false, page: page) }
                         if let e = p?.error, p?.headline == nil { Muted(text: "Failed: \(e)").padding(.top, 6) }
                     }
                     if asked || p?.pending == true {
@@ -185,8 +186,20 @@ struct NewsItemRow: View {
         }
     }
 
+    @EnvironmentObject var store: Store
     let x: NewsData.Item
     let showTopic: Bool
+    let page: String
+    @State private var said: String?
+
+    /// Not interested / More like this (app_news_feedback): the next days' picks follow it.
+    private func tell(_ verdict: String) {
+        said = verdict
+        Task {
+            _ = try? await API(creds: store.creds).rpc("app_news_feedback", json: [
+                "p_page": page, "p_title": x.title, "p_label": x.label, "p_verdict": verdict])
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -195,6 +208,17 @@ struct NewsItemRow: View {
                 if showTopic, !x.topicTitle.isEmpty { Text(x.topicTitle).font(.system(size: 12)).foregroundStyle(Theme.muted) }
                 if !x.confidence.isEmpty && x.confidence != "confirmed" {
                     Text(x.confidence).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                }
+                Spacer()
+                if let said {
+                    Text(said == "less" ? "Less of these" : "More of these").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                }
+                Menu {
+                    Button("Not interested", systemImage: "hand.thumbsdown") { tell("less") }
+                    Button("More like this", systemImage: "hand.thumbsup") { tell("more") }
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.muted)
+                        .frame(width: 32, height: 24).contentShape(Rectangle())
                 }
             }
             Text(x.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
