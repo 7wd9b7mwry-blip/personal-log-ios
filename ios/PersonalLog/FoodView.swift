@@ -32,7 +32,7 @@ struct FoodView: View {
                     Section { NavigationLink { FoodTodayView() } label: { FoodTodayRow() } }
                     // categories first; tap one for its recipes
                     ForEach(store.recipes.sections(matching: ""), id: \.0) { category, names in
-                        NavigationLink(value: category) {
+                        NavigationLink { categoryPage(category) } label: {
                             LabeledContent {
                                 Text("\(names.count)")
                             } label: {
@@ -63,7 +63,11 @@ struct FoodView: View {
         }
         .navigationTitle("Food")
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: String.self) { category in
+    }
+
+    /// One category's recipes. Pushed by plain links, not value ones: Food sits in Log's stack (pushed by a plain link
+    /// too), and value links there sent Drinks back to the Food screen.
+    private func categoryPage(_ category: String) -> some View {
             VStack(spacing: 0) {
                 TimeBar()
                 List {
@@ -79,7 +83,7 @@ struct FoodView: View {
                         Section {
                             DisclosureGroup(isExpanded: expanded(category, all: usual.isEmpty)) {
                                 ForEach(groups, id: \.0) { sub, ns in
-                                    NavigationLink(value: Subgroup(category: category, name: sub)) {
+                                    NavigationLink { subgroupPage(Subgroup(category: category, name: sub)) } label: {
                                         LabeledContent { Text("\(ns.count)") } label: { Text(sub ?? "Other") }
                                     }
                                 }
@@ -90,8 +94,9 @@ struct FoodView: View {
             }
             .navigationTitle(category)
             .navigationBarTitleDisplayMode(.inline)
-        }
-        .navigationDestination(for: Subgroup.self) { g in
+    }
+
+    private func subgroupPage(_ g: Subgroup) -> some View {
             VStack(spacing: 0) {
                 TimeBar()
                 List {
@@ -104,7 +109,6 @@ struct FoodView: View {
             }
             .navigationTitle(g.name ?? "Other")
             .navigationBarTitleDisplayMode(.inline)
-        }
     }
 
     /// The recipes not used lately, folded under More (open when nothing was used lately).

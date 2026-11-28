@@ -4,6 +4,9 @@ import SwiftUI
 /// screen), with the sessions running now
 /// on top so they can be stopped in one tap. A session button shows how long it has been running; the others when
 /// they were last logged.
+/// Log's Food screen, as a value of Log's navigation.
+struct FoodPage: Hashable {}
+
 struct LogView: View {
     @EnvironmentObject var store: Store
     @State private var amountFor: ButtonSpec?
@@ -24,7 +27,7 @@ struct LogView: View {
                     }
                     Section {
                         // Food is one of the categories (its own screen, MacroFactor recipes), not a tab
-                        NavigationLink { FoodView(embedded: true) } label: {
+                        NavigationLink(value: FoodPage()) {
                             Label("Food", systemImage: "fork.knife")
                         }
                         ForEach(store.config.groups) { g in
@@ -48,6 +51,9 @@ struct LogView: View {
             }
             .navigationTitle("Log")
             .navigationBarTitleDisplayMode(.inline)
+            // Food by value, its destination here at the stack's root: pushed by a plain link from inside the list, it
+            // was rebuilt whenever the list refreshed and its categories sent you back to it
+            .navigationDestination(for: FoodPage.self) { _ in FoodView(embedded: true) }
             .navigationDestination(for: ButtonGroup.self) { g in
                 VStack(spacing: 0) {
                     TimeBar()

@@ -412,6 +412,11 @@ struct LookupSheet: View {
     @State private var meta: [String: Any] = [:]
     @State private var error: String?
 
+    private var predictedHow: String {
+        title.isGame ? "from Steam's voted tags, players' reviews and Wikipedia, fitted to my game ratings and play time."
+                     : "from what Rotten Tomatoes audience and critic reviews, Trakt comments, Wikipedia and the description say it's like, its genres and IMDb rating, fitted to my ratings."
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -445,15 +450,12 @@ struct LookupSheet: View {
                                 Text(parts[k].map { "\($0)" } ?? "–").monospacedDigit().foregroundStyle(.secondary)
                             }
                         }
-                    }
+                    } footer: { Text("My predicted score: " + predictedHow) }
                 }
-                if let p = predicted {
+                if overall == nil, let p = predicted {   // the predicted score alone, when there's no overall
                     Section {
                         Text("Predicted for you: \(p)").font(.headline)
-                    } footer: {
-                        Text(title.isGame ? "From Steam's voted tags, fitted to what you play most (0-100 among your games)."
-                                          : "From what Rotten Tomatoes audience and critic reviews, Trakt comments, Wikipedia and the description say it's like, its genres and IMDb rating, fitted to your ratings.")
-                    }
+                    } footer: { Text("Made " + predictedHow) }
                 }
                 Section("In your lists") {
                     let ranks = info["ranks"] as? [[String: Any]] ?? []
