@@ -135,7 +135,7 @@ struct WatchedView: View {
                         }
                     }
                 }
-                .reportPage()
+                .reportPage(pdf: embedded ? "Recommendations" : "Media")
             }
             .refreshable { await load() }
         }
@@ -177,7 +177,7 @@ struct WatchedView: View {
                         ForEach(items) { t in rankRow(t) }
                     }
                 }
-                .reportPage()
+                .reportPage(pdf: l["label"] as? String ?? "Recommendations")
             }
             .refreshable { await load() }
         }

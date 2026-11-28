@@ -18,7 +18,7 @@ struct ReportView: View {
                         DailyOverview(page: NewsData(news).page("daily"), reportDate: store.reportDate,
                                       newsHeadline: NewsData(news).page("news:all")?.headline)
                     }
-                    .reportPage()
+                    .reportPage(pdf: "Report")
                 }
                 .refreshable { await load() }
             }
@@ -167,7 +167,7 @@ struct ReportHome: View {
                 }
                 if let rv = r.review, !rv.sections.isEmpty { ReviewCard(review: rv) }
             }
-            .reportPage()
+            .reportPage(pdf: "Analysis")
         }
         .refreshable { await store.refreshReport() }
         .task { store.prefetch(r.keyMetrics.map { Route.metric($0.id) } + r.timing.prefix(10).map { Route.metric($0.target) }) }
@@ -712,7 +712,7 @@ struct SuggestionView: View {
                 if !t.costs.isEmpty { Card(title: "Trade-offs") { ForEach(t.costs, id: \.self) { row($0) } } }
                 Card { CardRow(route: .metric(t.lever)) { Text("About \(r.name(t.lever))").font(.system(size: 14)).foregroundStyle(Theme.text) } }
             }
-            .reportPage()
+            .reportPage(pdf: r.name(t.lever))
         }
         .navigationTitle(r.name(t.lever))
         .navigationBarTitleDisplayMode(.inline)
@@ -770,7 +770,7 @@ struct BrowseView: View {
                     }
                 }
             }
-            .reportPage()
+            .reportPage(pdf: "Explore")
         }
         .searchable(text: $search)
         .navigationTitle("Explore")
@@ -795,7 +795,7 @@ struct EntityView: View {
                     }
                 }
             }
-            .reportPage()
+            .reportPage(pdf: g.title)
         }
         .navigationTitle(g.title)
         .navigationBarTitleDisplayMode(.inline)

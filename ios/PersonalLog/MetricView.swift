@@ -63,7 +63,7 @@ struct MetricView: View {
                     }
                 }
             }
-            .reportPage()
+            .reportPage(pdf: m?.name ?? "Metric")
         }
         .navigationTitle(m?.name ?? "Metric")
         .navigationBarTitleDisplayMode(.inline)

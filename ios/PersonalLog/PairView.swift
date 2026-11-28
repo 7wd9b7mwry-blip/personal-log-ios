@@ -82,7 +82,7 @@ struct PairView: View {
                     CardRow(route: .metric(target)) { Text(r.name(target)).font(.system(size: 14)).foregroundStyle(Theme.text) }
                 }
             }
-            .reportPage()
+            .reportPage(pdf: "\(r.name(lever)) to \(r.name(target))")
         }
         .navigationTitle("\(r.name(lever)) → \(r.name(target))")
         .navigationBarTitleDisplayMode(.inline)

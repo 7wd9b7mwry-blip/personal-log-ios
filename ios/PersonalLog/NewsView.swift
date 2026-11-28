@@ -151,7 +151,7 @@ struct NewsView: View {
                     }
                     if let d = data.day { Muted(text: "News of \(d). Checked against the sources, past the headlines.") }
                 }
-                .reportPage()
+                .reportPage(pdf: "Daily News")
             }
             .refreshable { await reload() }
         }
@@ -196,7 +196,7 @@ struct NewsTopicView: View {
                         Muted(text: "The PC is writing a fresh one (a few minutes); pull to refresh.")
                     }
                 }
-                .reportPage()
+                .reportPage(pdf: p?.title ?? "News")
             }
             .refreshable { await reload() }
         }

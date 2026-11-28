@@ -38,7 +38,7 @@ struct FindView: View {
                                 }
                             }
                         }
-                        .reportPage()
+                        .reportPage(pdf: "Find")
                     }
                 }
             }

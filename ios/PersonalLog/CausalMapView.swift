@@ -139,7 +139,7 @@ struct CausalMapView: View {
                 }
                 if let s = selected, let n = nodes[s] { linksCard(n) }
             }
-            .reportPage()
+            .reportPage(pdf: "Causal map")
         }
         .navigationTitle("Causal map")
         .navigationBarTitleDisplayMode(.inline)

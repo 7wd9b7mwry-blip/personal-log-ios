@@ -57,7 +57,7 @@ struct FocusReportView: View {
                     }
                 }
             }
-            .reportPage()
+            .reportPage(pdf: current.title)
         }
         .navigationTitle(current.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -141,7 +141,7 @@ struct FocusEditSheet: View {
 
 // MARK: PDF
 
-/// A PDF of any report page as it is on screen (its cards, charts and text, laid out at the page's width), then the
+/// A PDF of any report page as it is on screen (its cards, charts and text, laid out at the paper's width), then the
 /// share sheet. Parts of the page that load their own data on appear print as they first show (e.g. loading).
 struct PagePDFButton: View {
     @EnvironmentObject var store: Store
@@ -151,9 +151,7 @@ struct PagePDFButton: View {
 
     var body: some View {
         Button {
-            let stamp = Date().formatted(.iso8601.year().month().day())
-            file = ReportPDF.render(content.environmentObject(store).background(Theme.page), name: "\(name) \(stamp)",
-                                    margin: 24, width: ReportPDF.pageSize.width - 48)
+            file = ReportPDF.render(content.environmentObject(store).background(Theme.page), name: name)
         } label: { Image(systemName: "doc.richtext") }
         .accessibilityLabel("PDF")
         .sheet(item: $file) { f in ActivityView(items: [f.url]) }
@@ -175,34 +173,119 @@ struct ActivityView: UIViewControllerRepresentable {
 
 enum ReportPDF {
     static let pageSize = CGSize(width: 612, height: 792)   // US Letter, points
+    static let margin: CGFloat = 36
+    static let header: CGFloat = 34   // the page's name and date, on the first page
+    static let footer: CGFloat = 22   // page numbers
+    static let scale = 2              // pixels per point when looking for where to break
 
-    /// Any view, laid out at width, cut into Letter pages (margin on every side).
+    /// The page laid out at the paper's width and cut into Letter pages between cards (else between lines of text,
+    /// else at the page's end), never a page under half full; its name and date on top, page numbers below.
     @MainActor
-    static func render<V: View>(_ view: V, name: String, margin: CGFloat, width: CGFloat) -> SharedFile? {
-        let content = view.frame(width: width, alignment: .leading)
-        let renderer = ImageRenderer(content: content)
+    static func render<V: View>(_ view: V, name: String) -> SharedFile? {
+        let width = pageSize.width - 2 * margin
+        let renderer = ImageRenderer(content: view.frame(width: width, alignment: .leading))
         renderer.proposedSize = ProposedViewSize(width: width, height: nil)
-        let safe = name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
+        renderer.scale = CGFloat(scale)
+        guard let image = renderer.cgImage else { return nil }
+        let first = pageSize.height - 2 * margin - header - footer, rest = pageSize.height - 2 * margin - footer
+        let parts = bands(rowKinds(image), first: first, rest: rest)
+        let date = Date().formatted(date: .abbreviated, time: .shortened)
+        let safe = (name + " " + Date().formatted(.iso8601.year().month().day()))
+            .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespaces)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(safe + ".pdf")
-        var ok = false
-        renderer.render { size, draw in
-            var box = CGRect(origin: .zero, size: pageSize)
-            guard let ctx = CGContext(url as CFURL, mediaBox: &box, nil) else { return }
-            let usable = pageSize.height - 2 * margin
-            let pages = max(1, Int(ceil(size.height / usable)))
-            for p in 0..<pages {
-                ctx.beginPDFPage(nil)
-                ctx.saveGState()
-                // clip to the page's band of the content, then shift the content up by the pages before
-                ctx.clip(to: CGRect(x: margin, y: margin, width: width, height: usable))
-                ctx.translateBy(x: margin, y: pageSize.height - margin - size.height + CGFloat(p) * usable)
-                draw(ctx)
-                ctx.restoreGState()
-                ctx.endPDFPage()
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: pageSize))
+        do {
+            try pdf.writePDF(to: url) { ctx in
+                renderer.render { size, draw in
+                    for (i, part) in parts.enumerated() {
+                        ctx.beginPage()
+                        var top = margin
+                        if i == 0 {
+                            NSAttributedString(string: name, attributes: [.font: UIFont.boldSystemFont(ofSize: 16),
+                                                                          .foregroundColor: UIColor(Theme.text)])
+                                .draw(at: CGPoint(x: margin, y: margin))
+                            NSAttributedString(string: date, attributes: [.font: UIFont.systemFont(ofSize: 9),
+                                                                          .foregroundColor: UIColor.gray])
+                                .draw(at: CGPoint(x: margin, y: margin + 19))
+                            top += header
+                        }
+                        let num = NSAttributedString(string: "\(i + 1) of \(parts.count)",
+                                                     attributes: [.font: UIFont.systemFont(ofSize: 9), .foregroundColor: UIColor.gray])
+                        num.draw(at: CGPoint(x: (pageSize.width - num.size().width) / 2, y: pageSize.height - margin - 10))
+                        let cg = ctx.cgContext
+                        cg.saveGState()
+                        cg.clip(to: CGRect(x: margin, y: top, width: width, height: part.upperBound - part.lowerBound))
+                        // this context is y-down; the renderer draws y-up with the content's top at size.height
+                        cg.translateBy(x: margin, y: top - part.lowerBound + size.height)
+                        cg.scaleBy(x: 1, y: -1)
+                        draw(cg)
+                        cg.restoreGState()
+                    }
+                }
             }
-            ctx.closePDF()
-            ok = true
+        } catch {
+            return nil
         }
-        return ok ? SharedFile(url: url) : nil
+        return SharedFile(url: url)
+    }
+
+    /// Per pixel row of the image: 2 = the page's background across (a gap between cards), 1 = one colour across the
+    /// inside (a gap between lines in a card; the outer 12 px, a card's edge or shadow, not looked at), 0 = content.
+    static func rowKinds(_ img: CGImage) -> [UInt8] {
+        let w = img.width, h = img.height
+        guard w > 48, h > 0 else { return [] }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(Theme.page).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let bgc = [Int(r * 255), Int(g * 255), Int(b * 255)]
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        return px.withUnsafeMutableBytes { buf -> [UInt8] in
+            guard let c = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+            c.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let p = buf.bindMemory(to: UInt8.self)
+            var out = [UInt8](repeating: 0, count: h)
+            for y in 0..<h {   // memory row 0 is the image's top
+                let row = y * w * 4, first = row + 12 * 4
+                let ref = [Int(p[first]), Int(p[first + 1]), Int(p[first + 2])]
+                var same = true
+                for x in 12..<(w - 12) {
+                    let i = row + x * 4
+                    if abs(Int(p[i]) - ref[0]) > 6 || abs(Int(p[i + 1]) - ref[1]) > 6 || abs(Int(p[i + 2]) - ref[2]) > 6 {
+                        same = false
+                        break
+                    }
+                }
+                if same {
+                    let edge = row + 2 * 4   // the page background reaches the edges too
+                    let isBg = (0..<3).allSatisfy { abs(ref[$0] - bgc[$0]) <= 6 && abs(Int(p[edge + $0]) - bgc[$0]) <= 6 }
+                    out[y] = isBg ? 2 : 1
+                }
+            }
+            return out
+        }
+    }
+
+    /// The content's rows (points) on each page: first / rest points of room; a break at the last gap between cards
+    /// in the page's lower half, else between lines, else where the room ends; blank rows at a page's top skipped.
+    static func bands(_ kind: [UInt8], first: CGFloat, rest: CGFloat) -> [Range<CGFloat>] {
+        let h = kind.count
+        var out: [Range<CGFloat>] = []
+        var start = 0
+        while start < h {
+            let room = Int((out.isEmpty ? first : rest) * CGFloat(scale))
+            let end = start + room
+            if end >= h {
+                out.append(CGFloat(start) / CGFloat(scale)..<CGFloat(h) / CGFloat(scale))
+                break
+            }
+            let low = start + room / 2
+            let cut = (low..<end).reversed().first { kind[$0] == 2 } ?? (low..<end).reversed().first { kind[$0] == 1 } ?? end
+            out.append(CGFloat(start) / CGFloat(scale)..<CGFloat(cut) / CGFloat(scale))
+            start = cut
+            while start < h && kind[start] == 2 { start += 1 }
+        }
+        return out.isEmpty ? [0..<1] : out
     }
 }
