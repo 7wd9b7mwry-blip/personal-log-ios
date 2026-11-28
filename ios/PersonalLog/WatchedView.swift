@@ -9,6 +9,7 @@ import SwiftUI
 /// me. Search (Stremio's catalog, Steam's store search) shows where any title sits in those lists, and rates it.
 struct WatchedView: View {
     @EnvironmentObject var store: Store
+    var embedded = false   // pushed in the Report tab's stack (Recommendations), not a tab of its own
     @State private var data: [String: Any] = [:]
     @State private var rating: Title?
     @State private var ai: [String: [String: Any]] = [:]   // the AI picks per For you list (app-insight "watched:<list>")
@@ -96,7 +97,10 @@ struct WatchedView: View {
     private func list(_ key: String) -> [Title] { (data[key] as? [[String: Any]] ?? []).map(Title.init) }
 
     var body: some View {
-        NavigationStack {
+        if embedded { page } else { NavigationStack { page } }
+    }
+
+    private var page: some View {
             List {
                 trakt
                 if let error { Text(error).font(.footnote).foregroundStyle(.red) }
@@ -134,12 +138,11 @@ struct WatchedView: View {
                 looking = nil   // one sheet at a time: the rating sheet once this one is gone
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { rating = t }
             }) }
-            .navigationTitle("Media")
+            .navigationTitle(embedded ? "Recommendations" : "Media")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await load() }
             .task { await load() }
             .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
-        }
     }
 
     private var lists: [[String: Any]] { data["lists"] as? [[String: Any]] ?? [] }

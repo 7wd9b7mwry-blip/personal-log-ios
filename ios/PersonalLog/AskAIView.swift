@@ -118,7 +118,7 @@ struct AskAIView: View {
                     }
                 }
             }
-            .navigationTitle(kind == "food" ? "Foods" : kind == "event" ? "Log with AI" : "Chores")
+            .navigationTitle(kind == "food" ? "Foods" : kind == "event" ? "Log with AI" : "Tasks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await poll() }

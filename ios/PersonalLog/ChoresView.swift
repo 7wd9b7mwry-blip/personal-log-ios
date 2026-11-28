@@ -550,7 +550,7 @@ struct ChoresView: View {
                 }
             }
             .refreshable { await chores.refresh(); mediaToRate = await MediaToRateView.titles(store).count }
-            .navigationTitle("Chores")
+            .navigationTitle("Tasks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -613,7 +613,7 @@ struct ChoresView: View {
                 Label(b.label, systemImage: b.icon)
                 if b.kind == "busy" {
                     Text(b.cutHome ? "Away, ended when you got home" : b.away ? "Away: stops blocking once you're home"
-                         : "At home: blocks chores throughout").font(.caption2)
+                         : "At home: blocks tasks throughout").font(.caption2)
                 }
             }
             Spacer()
@@ -623,7 +623,7 @@ struct ChoresView: View {
         .foregroundStyle(.secondary)
         .contextMenu {
             if b.kind == "busy", let key = b.key {
-                Button("At home (blocks chores)", systemImage: "house") { Task { await chores.markEvent(key, away: false) } }
+                Button("At home (blocks tasks)", systemImage: "house") { Task { await chores.markEvent(key, away: false) } }
                 Button("Away (stops when I'm home)", systemImage: "car") { Task { await chores.markEvent(key, away: true) } }
                 Button("Guess from the location", systemImage: "wand.and.stars") { Task { await chores.markEvent(key, away: nil) } }
             }
@@ -698,7 +698,7 @@ struct ChoreListView: View {
                 }
             }
         }
-        .navigationTitle("All chores")
+        .navigationTitle("All tasks")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { Button { editing = Chore() } label: { Image(systemName: "plus") } }
         }
@@ -804,11 +804,11 @@ struct ChoreEditView: View {
                     }
                     ConditionEditor(cond: $chore.deadline)
                 } header: { Text("Deadline") } footer: {
-                    Text("Past it once these hold, e.g. I get into bed. A 'must' chore past its deadline sets off an alarm; the others only buzz.")
+                    Text("Past it once these hold, e.g. I get into bed. A 'must' task past its deadline sets off an alarm; the others only buzz.")
                 }
                 Section {
                     let others = chores.chores.map(\.name).filter { $0 != chore.name }.sorted()
-                    if others.isEmpty { Text("No other chores yet").foregroundStyle(.secondary) }
+                    if others.isEmpty { Text("No other tasks yet").foregroundStyle(.secondary) }
                     ForEach(others, id: \.self) { n in
                         Button {
                             if chore.dependsOn.contains(n) { chore.dependsOn.removeAll { $0 == n } } else { chore.dependsOn.append(n) }
@@ -825,7 +825,7 @@ struct ChoreEditView: View {
                     ConditionEditor(cond: $chore.done)
                     TextField("Or when this event is logged", text: $chore.doneEvent)
                 } header: { Text("Done when") } footer: {
-                    Text("It happened since the chore was due, e.g. the dishwasher door opened, or I was in the bathroom and its humidity rose. Leave empty to tap Done yourself.")
+                    Text("It happened since the task was due, e.g. the dishwasher door opened, or I was in the bathroom and its humidity rose. Leave empty to tap Done yourself.")
                 }
                 Section {
                     Toggle("Active", isOn: $chore.active)
@@ -837,7 +837,7 @@ struct ChoreEditView: View {
                     }
                 }
             }
-            .navigationTitle(chore.id == nil ? "New chore" : chore.name)
+            .navigationTitle(chore.id == nil ? "New task" : chore.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

@@ -1,70 +1,125 @@
 import Charts
 import SwiftUI
 
-/// The latest report to browse, styled like the email: the AI's picks, summary and key metrics first, each opening into
-/// its chart, drivers and relationships, and each of those into the evidence and the two metrics side by side.
+/// The Report tab: the daily overview across its three reports (written on the PC each morning, scripts/news_daily.py),
+/// then the reports themselves: Analysis (the daily report of my own data, with its focused reports), Recommendations
+/// (what to watch or play next) and Daily News (a page per topic and its own overview).
 struct ReportView: View {
     @EnvironmentObject var store: Store
-    @State private var loading = false
     @State private var path = NavigationPath()
+    @State private var news: [String: Any] = [:]
 
     var body: some View {
         NavigationStack(path: $path) {
             ZStack {
                 Theme.page.ignoresSafeArea()
-                if let r = store.report {
-                    VStack(spacing: 0) {
-                        if let e = store.reportError {
-                            UnsyncedNote(text: "Saved on this phone\(store.reportDate.map { " (report of \($0))" } ?? "") · not synced", detail: e)
-                                .padding(.horizontal, 16).padding(.vertical, 6)
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        DailyOverviewCard(page: NewsData(news).page("daily"))
+                        Card(title: "Reports") {
+                            CardRow(route: .analysis) {
+                                Text("Analysis").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                                Muted(text: store.reportDate.map { "Your data, report of \($0), and its focused reports" }
+                                      ?? "Your data and its focused reports")
+                            }
+                            CardRow(route: .recommendations) {
+                                Text("Recommendations").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                                Muted(text: "What to watch or play next: shows, movies, games")
+                            }
+                            CardRow(route: .news) {
+                                Text("Daily News").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                                Muted(text: NewsData(news).page("news:all")?.headline ?? "The news worth knowing, by topic")
+                            }
                         }
-                        ReportHome(r: r)
                     }
-                } else {
-                    VStack(spacing: 12) {
-                        if loading { ProgressView() }
-                        Muted(text: store.reportError ?? (store.reportDate != nil
-                              ? "The browsable version starts with the next report."
-                              : "It downloads when connected."))
-                    }
-                    .padding(32)
+                    .reportPage()
                 }
+                .refreshable { await load() }
             }
-            .navigationTitle(store.reportDate.map { "Report · \($0)" } ?? "Report")
+            .navigationTitle("Report")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: Route.self) { route in
-                ZStack {
-                    Theme.page.ignoresSafeArea()
-                    if let r = store.report {
-                        switch route {
-                        case let .metric(id): MetricView(r: r, id: id)
-                        case let .pair(lever, target): PairView(r: r, lever: lever, target: target)
-                        case let .suggestion(t): SuggestionView(r: r, t: t)
-                        case .browse: BrowseView(r: r)
-                        case let .entity(g): EntityView(r: r, g: g)
-                        case let .focus(f): FocusReportView(r: r, focus: f)
-                        case let .causal(f): CausalMapView(report: f)
+                switch route {
+                case .analysis: AnalysisView()
+                case .recommendations: WatchedView(embedded: true)
+                case .news: NewsView(data: NewsData(news), reload: load)
+                case let .newsTopic(p): NewsTopicView(data: NewsData(news), page: p, reload: load)
+                default:
+                    ZStack {
+                        Theme.page.ignoresSafeArea()
+                        if let r = store.report {
+                            switch route {
+                            case let .metric(id): MetricView(r: r, id: id)
+                            case let .pair(lever, target): PairView(r: r, lever: lever, target: target)
+                            case let .suggestion(t): SuggestionView(r: r, t: t)
+                            case .browse: BrowseView(r: r)
+                            case let .entity(g): EntityView(r: r, g: g)
+                            case let .focus(f): FocusReportView(r: r, focus: f)
+                            case let .causal(f): CausalMapView(report: f)
+                            default: EmptyView()
+                            }
                         }
                     }
                 }
             }
-            .toolbar {
-                if let r = store.report {
-                    ToolbarItem(placement: .topBarLeading) { PDFButton(r: r) }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { Task { loading = true; await store.refreshReport(); loading = false } } label: {
-                        if loading { ProgressView() } else { Image(systemName: "arrow.clockwise") }
-                    }
-                }
-            }
-            .task { loading = true; await store.refreshReport(); loading = false }
+            .task { await load(); if store.report == nil { await store.refreshReport() } }
         }
         // the AI's inline links (pdb://m/<id>, pdb://p/<lever>/<target>) open those pages
         .environment(\.openURL, OpenURLAction { url in
             if let route = Route(url: url) { path.append(route); return .handled }
             return .systemAction
         })
+    }
+
+    private func load() async {
+        if let d = try? await API(creds: store.creds).rpc("app_news"),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            news = j
+        }
+    }
+}
+
+/// The analysis: the latest report to browse, styled like the email: the AI's picks, summary and key metrics first,
+/// each opening into its chart, drivers and relationships, and each of those into the evidence and the two metrics
+/// side by side.
+struct AnalysisView: View {
+    @EnvironmentObject var store: Store
+    @State private var loading = false
+
+    var body: some View {
+        ZStack {
+            Theme.page.ignoresSafeArea()
+            if let r = store.report {
+                VStack(spacing: 0) {
+                    if let e = store.reportError {
+                        UnsyncedNote(text: "Saved on this phone\(store.reportDate.map { " (report of \($0))" } ?? "") · not synced", detail: e)
+                            .padding(.horizontal, 16).padding(.vertical, 6)
+                    }
+                    ReportHome(r: r)
+                }
+            } else {
+                VStack(spacing: 12) {
+                    if loading { ProgressView() }
+                    Muted(text: store.reportError ?? (store.reportDate != nil
+                          ? "The browsable version starts with the next report."
+                          : "It downloads when connected."))
+                }
+                .padding(32)
+            }
+        }
+        .navigationTitle(store.reportDate.map { "Analysis · \($0)" } ?? "Analysis")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let r = store.report {
+                ToolbarItem(placement: .topBarLeading) { PDFButton(r: r) }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { Task { loading = true; await store.refreshReport(); loading = false } } label: {
+                    if loading { ProgressView() } else { Image(systemName: "arrow.clockwise") }
+                }
+            }
+        }
+        .task { loading = true; await store.refreshReport(); loading = false }
     }
 }
 
