@@ -174,7 +174,7 @@ struct LoggedEvent: Codable, Hashable, Identifiable {
     let from: String          // app | sensor | other
     let guava: Bool
     var notes: String?
-    var source: String?       // manual | app | watch | chore | sensor | place | music | device | auto | other
+    var source: String?       // manual | app | watch | chore | sensor | place | music | device | email | auto | other
 
     var title: String { name + (kind == "start" ? " started" : kind == "end" ? " stopped" : "") }
 }

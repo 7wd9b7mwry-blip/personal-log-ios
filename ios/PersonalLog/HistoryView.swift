@@ -31,7 +31,7 @@ struct RecentView: View {
 
     static let sources: [(String, String)] = [
         ("manual", "Added by hand"), ("app", "Logged in the app"), ("chore", "Tasks"), ("sensor", "Sensors"),
-        ("watch", "Watch"), ("device", "Devices"), ("place", "Places"), ("music", "Music"), ("auto", "Automatic"),
+        ("watch", "Watch"), ("device", "Devices"), ("place", "Places"), ("music", "Music"), ("email", "From email (Muse)"), ("auto", "Automatic"),
         ("other", "Shortcuts and other"),
     ]
 
