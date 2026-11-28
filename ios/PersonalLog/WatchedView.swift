@@ -101,48 +101,54 @@ struct WatchedView: View {
     }
 
     private var page: some View {
-            List {
-                trakt
-                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-                if !query.isEmpty && !results.isEmpty {
-                    Section("Search") {
-                        ForEach(results) { t in
-                            Button { looking = t } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(t.name).font(.subheadline.weight(.semibold))
-                                    Text([t.subtitle, t.scores].filter { !$0.isEmpty }.joined(separator: " · "))
-                                        .font(.caption).foregroundStyle(.secondary)
+        ZStack {
+            Theme.page.ignoresSafeArea()
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    trakt
+                    if let error { Muted(text: error) }
+                    if !query.isEmpty && !results.isEmpty {
+                        Card(title: "Search") {
+                            ForEach(results) { t in
+                                Button { looking = t } label: {
+                                    CardLine {
+                                        Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                                        Muted(text: [t.subtitle, t.scores].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    aiPicks("all", title: "For you")
+                    Card(title: "Reports") {
+                        ForEach(lists.indices, id: \.self) { k in
+                            NavigationLink(value: k) {
+                                CardLine(chevron: true) {
+                                    Label(lists[k]["label"] as? String ?? "?", systemImage: Self.icon(lists[k]["list"] as? String))
+                                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                                    Muted(text: "\((lists[k]["items"] as? [Any])?.count ?? 0) ranked · AI picks and questions")
                                 }
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
-                aiPicks("all", title: "For you")
-                Section("Reports") {
-                    ForEach(lists.indices, id: \.self) { k in
-                        NavigationLink(value: k) {
-                            LabeledContent {
-                                Text("\((lists[k]["items"] as? [Any])?.count ?? 0)")
-                            } label: {
-                                Label(lists[k]["label"] as? String ?? "?", systemImage: Self.icon(lists[k]["list"] as? String))
-                            }
-                        }
-                    }
-                }
+                .reportPage()
             }
-            .navigationDestination(for: Int.self) { k in report(k) }
-            .searchable(text: $query, prompt: "Any movie, show or game")
-            .onSubmit(of: .search) { Task { await search() } }
-            .sheet(item: $looking) { t in LookupSheet(title: t, rate: {
-                looking = nil   // one sheet at a time: the rating sheet once this one is gone
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { rating = t }
-            }) }
-            .navigationTitle(embedded ? "Recommendations" : "Media")
-            .navigationBarTitleDisplayMode(.inline)
             .refreshable { await load() }
-            .task { await load() }
-            .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
+        }
+        .navigationDestination(for: Int.self) { k in report(k) }
+        .searchable(text: $query, prompt: "Any movie, show or game")
+        .onSubmit(of: .search) { Task { await search() } }
+        .sheet(item: $looking) { t in LookupSheet(title: t, rate: {
+            looking = nil   // one sheet at a time: the rating sheet once this one is gone
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { rating = t }
+        }) }
+        .navigationTitle(embedded ? "Recommendations" : "Media")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
     }
 
     private var lists: [[String: Any]] { data["lists"] as? [[String: Any]] ?? [] }
@@ -156,92 +162,114 @@ struct WatchedView: View {
         }
     }
 
-    /// One kind's report: its AI picks, then its overall ranking.
+    /// One kind's report: its AI picks (a card each, with its questions), then its overall ranking.
     private func report(_ k: Int) -> some View {
         let l = k < lists.count ? lists[k] : [:]
         let items = (l["items"] as? [[String: Any]] ?? []).map(Title.init)
-        return List {
-            aiPicks(l["list"] as? String ?? "films", title: "AI picks")
-            Section {
-                ForEach(items) { t in rankRow(t) }
-            } footer: {
-                Text("Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%; it weighs critics and audiences as much as my own ratings show they matter), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; swipe one you've seen to rate it.")
+        return ZStack {
+            Theme.page.ignoresSafeArea()
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    aiPicks(l["list"] as? String ?? "films", title: "AI picks")
+                    Card(title: "Ranking", intro: "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
+                        ForEach(items) { t in rankRow(t) }
+                    }
+                }
+                .reportPage()
             }
+            .refreshable { await load() }
         }
         .navigationTitle(l["label"] as? String ?? "")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load() }
     }
 
     @ViewBuilder private var trakt: some View {
         let t = data["trakt"] as? [String: Any] ?? [:]
         if let code = t["user_code"] as? String, (t["connected"] as? Bool) != true {
-            Section {
+            Card(title: "Connect Trakt", intro: "Ratings go to Trakt once it's connected. The code changes every 10 minutes; pull to refresh.") {
                 Link(destination: URL(string: t["url"] as? String ?? "https://trakt.tv/activate")!) {
-                    Label("Connect Trakt: enter \(code) at trakt.tv/activate", systemImage: "link")
+                    Label("Enter \(code) at trakt.tv/activate", systemImage: "link")
                 }
-            } footer: { Text("Ratings go to Trakt once it's connected. The code changes every 10 minutes; pull to refresh.") }
+            }
         }
     }
 
-    /// The AI's picks from the ranked lists, made on the PC like the report's pages (once per daily report).
+    /// The AI's picks from the ranked lists, made on the PC like the report's pages (once per daily report): the
+    /// list's card (its headline, what to skip and questions about the list), then a card per pick with its own.
     @ViewBuilder private func aiPicks(_ list: String, title: String) -> some View {
         let ai = self.ai[list] ?? [:]
         let picks = ai["picks"] as? [[String: Any]] ?? []
         if !picks.isEmpty {
-            Section {
-                if let h = ai["headline"] as? String, !h.isEmpty { Text(h).font(.subheadline.weight(.semibold)) }
-                ForEach(Array(picks.enumerated()), id: \.offset) { _, p in
-                    Button { looking = Title(p) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(p["name"] as? String ?? "?").font(.subheadline.weight(.semibold))
-                                Spacer()
-                                if let c = p["combined"] as? Int { Text("\(c)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary) }
-                            }
-                            Text(p["why"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+            Card(title: title, intro: ai["headline"] as? String) {
+                ForEach(Array((ai["avoid"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, p in
+                    CardLine {
+                        Text("Skip: " + (p["name"] as? String ?? "?")).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                        Muted(text: p["why"] as? String ?? "")
+                    }
+                }
+                SectionAsk(page: .watched(list), section: ISection(type: "picks", title: "", followups: ai["questions"] as? [String] ?? []))
+            }
+            ForEach(Array(picks.enumerated()), id: \.offset) { i, p in pickCard(list, i + 1, p) }
+        } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
+            Card(title: title) { HStack { ProgressView(); Muted(text: "The AI is picking from your lists…") } }
+        }
+    }
+
+    private func pickCard(_ list: String, _ n: Int, _ p: [String: Any]) -> some View {
+        let t = Title(p)
+        return Card {
+            Button { looking = t } label: {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(n). \(t.name)").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
+                        Muted(text: t.subtitle)
+                    }
+                    Spacer()
+                    if let c = t.combined {
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text("\(c)").font(.title3.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
+                            Text("overall").font(.caption2).foregroundStyle(Theme.muted)
                         }
                     }
-                    .buttonStyle(.plain)
                 }
-                ForEach(Array((ai["avoid"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, p in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Skip: " + (p["name"] as? String ?? "?")).font(.subheadline)
-                        Text(p["why"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                // questions about this list and its picks (the PC's AI, with my ratings and the ranking)
-                SectionAsk(page: .watched(list), section: ISection(type: "picks", title: "", followups: ai["questions"] as? [String] ?? []))
-            } header: { Label(title, systemImage: "sparkles") }
-        } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
-            Section { HStack { ProgressView(); Text("The AI is picking from your lists…").foregroundStyle(.secondary) } }
-                header: { Label(title, systemImage: "sparkles") }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Text(p["why"] as? String ?? "").font(.system(size: 14)).foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+            HStack(spacing: 14) {
+                Button("Details") { looking = t }
+                Button("Seen it: rate") { rating = t }
+            }
+            .font(.system(size: 13, weight: .medium)).tint(Theme.accent).buttonStyle(.borderless).padding(.top, 6)
+            SectionAsk(page: .watched(list), section: ISection(type: "pick", title: t.name, followups: p["questions"] as? [String] ?? []))
         }
     }
 
     private func rankRow(_ t: Title) -> some View {
         Button { looking = t } label: {
-            HStack(alignment: .top) {
-                Text("\(t.rank ?? 0)").font(.subheadline.monospacedDigit().weight(.semibold))
-                    .frame(width: 30, alignment: .trailing)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(t.name).font(.subheadline.weight(.semibold))
-                    Text(([t.year].compactMap { $0 } + t.genres.prefix(3)).joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
-                    if !t.scores.isEmpty { Text(t.scores).font(.caption2).foregroundStyle(.secondary) }
-                    if let w = t.why { Text(w).font(.caption2).foregroundStyle(.tertiary).lineLimit(1) }
-                }
-                Spacer()
-                if let c = t.combined {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text("\(c)").font(.title3.monospacedDigit().weight(.semibold))
-                        Text("overall").font(.caption2).foregroundStyle(.secondary)
+            CardLine {
+                HStack(alignment: .top) {
+                    Text("\(t.rank ?? 0)").font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.muted)
+                        .frame(width: 28, alignment: .trailing)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                        Muted(text: ([t.year].compactMap { $0 } + t.genres.prefix(3)).joined(separator: " · "))
+                        if !t.scores.isEmpty { Text(t.scores).font(.caption2).foregroundStyle(Theme.muted) }
+                        if let w = t.why { Text(w).font(.caption2).foregroundStyle(Theme.muted.opacity(0.8)).lineLimit(1) }
+                    }
+                    Spacer()
+                    if let c = t.combined {
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text("\(c)").font(.title3.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
+                            Text("overall").font(.caption2).foregroundStyle(Theme.muted)
+                        }
                     }
                 }
             }
         }
         .buttonStyle(.plain)
-        .swipeActions { Button("Seen it") { rating = t }.tint(.blue) }
+        .contextMenu { Button("Seen it: rate", systemImage: "star") { rating = t } }
     }
 
     /// Stremio's catalog (movies, shows) and Steam's store search (games), no keys.
@@ -616,4 +644,20 @@ struct MediaToRateView: View {
     }
 
     private func load() async { titles = await Self.titles(store) }
+}
+
+/// A row in a card: a hairline above it, like CardRow, for rows that are their own button or link.
+struct CardLine<Content: View>: View {
+    var chevron = false
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) { content }.frame(maxWidth: .infinity, alignment: .leading)
+            if chevron { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted.opacity(0.6)) }
+        }
+        .padding(.vertical, 9)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .contentShape(Rectangle())
+    }
 }
