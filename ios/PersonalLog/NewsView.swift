@@ -103,7 +103,10 @@ struct DailyOverview: View {
         return Card {
             CardRow(route: route) {
                 HStack(spacing: 6) {
-                    Text(from == "analysis" ? "Analysis" : from == "recommendations" ? "Recommendations" : "News")
+                    // the reports it draws on (a card can connect several), the main one first
+                    let name = ["analysis": "Analysis", "recommendations": "Recommendations", "news": "News"]
+                    let on = [from] + (x["draws_on"] as? [String] ?? []).filter { $0 != from }
+                    Text(on.compactMap { name[$0] }.joined(separator: " + "))
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
                     if let l = x["label"] as? String, !l.isEmpty { Pill(text: l, kind: NewsItemRow.kind(l)) }
                 }
