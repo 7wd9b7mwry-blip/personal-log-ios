@@ -19,7 +19,7 @@ struct CondLeaf: Identifiable, Hashable {
     var raw = ""
 
     static let kinds: [(String, String)] = [
-        ("sensor", "A sensor reading"), ("room", "I'm in a room"), ("time", "Time of day"), ("weekday", "Weekdays"),
+        ("sensor", "A sensor reading"), ("room", "I'm in a zone"), ("time", "Time of day"), ("weekday", "Weekdays"),
         ("event", "An event was logged"), ("no_event", "Nothing logged for a while"), ("chore", "Another chore is done"),
         ("weight", "I weighed in"), ("photos", "The morning photos are taken"),
         ("at", "I'm at a place"), ("ble", "A Bluetooth device was heard"),
@@ -134,7 +134,7 @@ struct CondLeaf: Identifiable, Hashable {
             let who = sensors.first { $0.entity == entity }?.name ?? entity
             let word = ["<": "below", ">": "above", "=": "is", "!=": "is not"][op] ?? op
             s = entity.isEmpty ? "Choose a sensor" : "\(who) \(word) \(value)\(held)"
-        case "room": s = room.isEmpty ? "Choose a room" : "I'm in the \(room)\(held)"
+        case "room": s = room.isEmpty ? "Choose a zone" : room == "away" ? "I'm away\(held)" : "I'm in the \(room)\(held)"
         case "time":
             let parts = [after.isEmpty ? nil : "after \(after)", before.isEmpty ? nil : "before \(before)"].compactMap { $0 }
             s = parts.isEmpty ? "Set a time" : parts.joined(separator: " and ")
@@ -277,9 +277,9 @@ struct LeafEditor: View {
                 .keyboardType(numeric ? .decimalPad : .default).textInputAutocapitalization(.never)
             held
         case "room":
-            Picker("Room", selection: $leaf.room) {
+            Picker("Zone", selection: $leaf.room) {
                 Text("Choose").tag("")
-                ForEach(Array(Set(chores.rooms + ["kitchen", "bathroom", "bedroom", "living room", "office"])).sorted(), id: \.self) { r in
+                ForEach(chores.zones + ["away"], id: \.self) { r in
                     Text(r).tag(r)
                 }
             }

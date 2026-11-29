@@ -274,6 +274,7 @@ final class Chores: ObservableObject {
     @Published var days: [PlanDay] = []
     @Published var chores: [Chore] = []
     @Published var rooms: [String] = []
+    @Published var zones: [String] = []   // the home's zones (Couch, Left desk, Bed right...): where a chore is, "I'm in"
     @Published var doneToday: [DoneChore] = []
     @Published var progress: [Int: GoalProgress] = [:]   // goal chores: where they are today
     @Published var holdUntil: Date?
@@ -380,6 +381,7 @@ final class Chores: ObservableObject {
         holdUntil = ((plan["claim"] as? [String: Any])?["end"] as? String).flatMap(ChoreTime.instant)
         chores = ((r["chores"] as? [[String: Any]]) ?? []).map(Chore.init)
         rooms = r["rooms"] as? [String] ?? []
+        zones = r["zones"] as? [String] ?? []
         progress = Dictionary(uniqueKeysWithValues: ((r["progress"] as? [String: Any]) ?? [:]).compactMap { k, v in
             Int(k).flatMap { id in GoalProgress(v).map { (id, $0) } }
         })
@@ -731,7 +733,7 @@ struct ChoreListView: View {
         List {
             let rooms = Array(Set(chores.chores.map(\.room))).sorted { ($0.isEmpty ? "~" : $0) < ($1.isEmpty ? "~" : $1) }
             ForEach(rooms, id: \.self) { room in
-                Section(room.isEmpty ? "Anywhere" : room.capitalized) {
+                Section(room.isEmpty ? "Anywhere" : room) {
                     ForEach(chores.chores.filter { $0.room == room }) { c in
                         Button { editing = c } label: {
                             VStack(alignment: .leading, spacing: 2) {
@@ -775,9 +777,9 @@ struct ChoreEditView: View {
                 Section {
                     TextField("Name", text: $chore.name)
                     HStack {
-                        TextField("Room", text: $chore.room).textInputAutocapitalization(.never)
-                        Menu {
-                            ForEach(Array(Set(chores.rooms + ["kitchen", "bathroom", "bedroom", "living room", "outside"])).sorted(),
+                        TextField("Zone", text: $chore.room)
+                        Menu {   // the home's zones, then the places outside it already used (gym, outside...)
+                            ForEach(chores.zones + Array(Set(chores.rooms).subtracting(chores.zones)).sorted(),
                                     id: \.self) { r in Button(r) { chore.room = r } }
                         } label: { Image(systemName: "chevron.down.circle") }
                     }
