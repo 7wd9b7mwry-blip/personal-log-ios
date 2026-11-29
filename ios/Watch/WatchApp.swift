@@ -25,6 +25,7 @@ struct HomeView: View {
     @ObservedObject var up = Uploader.shared
     @ObservedObject var chores = ChoreAlerts.shared
     @ObservedObject var vibes = VibePlayer.shared
+    @ObservedObject var beacons = Beacons.shared
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -71,6 +72,9 @@ struct HomeView: View {
                     if mon.running {
                         LabeledContent("Hand", value: mon.liveRegion == .none ? "—" : mon.liveRegion.label)
                         LabeledContent("Episodes", value: "\(mon.episodesToday)")
+                        LabeledContent("Beacons", value: beacons.lastHeard.isEmpty ? beacons.state
+                                       : beacons.lastHeard.sorted { $0.value > $1.value }.prefix(2)
+                                           .map { "\($0.key): \($0.value)" }.joined(separator: ", "))
                     }
                 }
                 Section {

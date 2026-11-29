@@ -81,6 +81,7 @@ final class Monitor: NSObject, ObservableObject {
             s.startActivity(with: Date())
             try await b.beginCollection(at: Date())
             startMotion()
+            Beacons.shared.start()
             running = true
             status = "Watching"
             record("session_start", ["battery": battery])
@@ -94,6 +95,7 @@ final class Monitor: NSObject, ObservableObject {
         guard running else { return }
         motion.stopDeviceMotionUpdates()
         VibePlayer.shared.stop(why: "session_end")
+        Beacons.shared.stop()
         session?.end()
         let b = builder
         Task { try? await b?.endCollection(at: Date()); b?.discardWorkout() }   // not a workout: keep it out of Health
@@ -279,6 +281,8 @@ final class Monitor: NSObject, ObservableObject {
                                 "state": running ? "watching" : "off"]
         let hr = mHrN > 0 ? Int((Double(mHr) / Double(mHrN)).rounded()) : nil
         if let hr { m["hr"] = hr }
+        let b = Beacons.shared.take()
+        if !b.isEmpty { m["beacons"] = b }
         Uploader.shared.add(minute: m)
         if running { smartMinute(hr: hr, motion: mMotion / mN) }
         mMotion = 0; mGyro = 0; mN = 0; mNear = 0; mGrav = [0, 0, 0]; mHr = 0; mHrN = 0

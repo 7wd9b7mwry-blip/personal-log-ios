@@ -79,3 +79,4 @@ targets:
         NSHealthShareUsageDescription: The habit watch reads your heart rate during its session, to log it with the detections.
         NSHealthUpdateUsageDescription: The habit watch runs as a workout session so it keeps sensing with the screen off; the workout is discarded, not saved.
         NSMotionUsageDescription: The habit watch reads the wrist's motion to detect nail biting and skin picking.
+        NSBluetoothAlwaysUsageDescription: The habit watch listens for the home's Bluetooth beacons a few seconds a minute, to tell which room you're in.
