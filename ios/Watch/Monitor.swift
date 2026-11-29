@@ -18,6 +18,7 @@ final class Monitor: NSObject, ObservableObject {
     @Published private(set) var episodesToday = 0
     @Published private(set) var liveRegion = HabitRegion.none
     @Published var vibrate: Bool { didSet { defaults.set(vibrate, forKey: "vibrate"); response.enabled = vibrate } }
+    @Published var smartVibesOn: Bool { didSet { defaults.set(smartVibesOn, forKey: "smartVibes") } }
 
     private let defaults = UserDefaults.standard
     private let health = HKHealthStore()
@@ -37,6 +38,8 @@ final class Monitor: NSObject, ObservableObject {
     private var minuteStart = Date()
     private var mMotion = 0, mGyro = 0, mN = 0, mNear = 0
     private var mGrav = [0, 0, 0]
+    private var mHr = 0, mHrN = 0
+    private var smart: SmartVibes
 
     override init() {
         let cfg = (try? JSONDecoder().decode(HabitConfig.self, from: defaults.data(forKey: "habitConfig") ?? Data()))
@@ -45,6 +48,8 @@ final class Monitor: NSObject, ObservableObject {
         negatives = (try? JSONDecoder().decode(HabitNegatives.self, from: defaults.data(forKey: "negatives") ?? Data()))
             ?? HabitNegatives()
         vibrate = defaults.object(forKey: "vibrate") as? Bool ?? true
+        smartVibesOn = defaults.object(forKey: "smartVibes") as? Bool ?? true
+        smart = (try? JSONDecoder().decode(SmartVibes.self, from: defaults.data(forKey: "smart") ?? Data())) ?? SmartVibes()
         super.init()
         detector.negatives = negatives
         response.enabled = vibrate
@@ -88,6 +93,7 @@ final class Monitor: NSObject, ObservableObject {
     func stop(_ why: String = "user") {
         guard running else { return }
         motion.stopDeviceMotionUpdates()
+        VibePlayer.shared.stop(why: "session_end")
         session?.end()
         let b = builder
         Task { try? await b?.endCollection(at: Date()); b?.discardWorkout() }   // not a workout: keep it out of Health
@@ -169,6 +175,7 @@ final class Monitor: NSObject, ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { dev.play(.notification) }
         }
         vibratingUntil = t + (level >= 3 ? 1400 : 700)   // the motor shakes the accelerometer: not motion
+        VibePlayer.shared.quietUntil = Date().addingTimeInterval(level >= 3 ? 1.6 : 0.9)   // over a wave; it carries on
         lastAlert = (Date(), region)
         lastAlertRegion = region
         record("alert", ["level": level, "region": region.name])
@@ -218,6 +225,26 @@ final class Monitor: NSObject, ObservableObject {
         objectWillChange.send()
     }
 
+    // MARK: smart vibes
+
+    private func smartMinute(hr: Int?, motion: Int) {
+        if let hr { VibePlayer.shared.heartBpm = hr }
+        let req = smart.onMinute(at: Date(), hr: hr, motion: motion)
+        defaults.set(try? JSONEncoder().encode(smart), forKey: "smart")
+        guard let req, smartVibesOn, VibePlayer.shared.playing == nil else { return }
+        let program: WaveProgram = req == .calm ? .calm : .sleep
+        let fields: [String: Any] = ["program": program.rawValue, "source": "smart", "hr": hr ?? 0, "motion": motion,
+                                     "rest_hr": Int(smart.restHr), "sleep_hr": Int(smart.sleepHr), "asleep": smart.asleep]
+        if Double.random(in: 0..<1) < SmartVibes.holdout {
+            record("holdout", fields)   // the trial's other arm: logged, nothing played
+        } else {
+            record("smart", fields)
+            VibePlayer.shared.play(program, minutes: req == .calm ? 3 : 2, source: "smart")
+        }
+    }
+
+    var smartBaselines: (rest: Int, sleep: Int, asleep: Bool) { (Int(smart.restHr), Int(smart.sleepHr), smart.asleep) }
+
     private func saveConfig() { defaults.set(try? JSONEncoder().encode(detector.cfg), forKey: "habitConfig") }
 
     /// Motion sensing for calibrating while the session is off.
@@ -229,7 +256,15 @@ final class Monitor: NSObject, ObservableObject {
         if !running { motion.stopDeviceMotionUpdates() }
     }
 
+    /// The motor is about to run for `ms` (a wave's tap, a chore buzz): its shake isn't the wearer's motion.
+    func motorBusy(ms: Int) {
+        let t = Int(Date().timeIntervalSince(t0) * 1000)
+        vibratingUntil = max(vibratingUntil, t + ms)
+    }
+
     // MARK: logging
+
+    func log(_ kind: String, _ fields: [String: Any]) { record(kind, fields) }
 
     private func record(_ kind: String, _ fields: [String: Any]) {
         seq += 1
@@ -242,10 +277,13 @@ final class Monitor: NSObject, ObservableObject {
                                 "gx": mGrav[0] / mN, "gy": mGrav[1] / mN, "gz": mGrav[2] / mN,
                                 "battery": battery, "charging": charging, "near_s": mNear / detector.cfg.sampleHz,
                                 "state": running ? "watching" : "off"]
-        if let hr = heartRate { m["hr"] = hr }
+        let hr = mHrN > 0 ? Int((Double(mHr) / Double(mHrN)).rounded()) : nil
+        if let hr { m["hr"] = hr }
         Uploader.shared.add(minute: m)
-        mMotion = 0; mGyro = 0; mN = 0; mNear = 0; mGrav = [0, 0, 0]
+        if running { smartMinute(hr: hr, motion: mMotion / mN) }
+        mMotion = 0; mGyro = 0; mN = 0; mNear = 0; mGrav = [0, 0, 0]; mHr = 0; mHrN = 0
         minuteStart = Date()
+        Uploader.shared.poll()   // chore nudges
         if Calendar.current.component(.minute, from: minuteStart) % 5 == 0 { Uploader.shared.flush() }
     }
 }
@@ -269,6 +307,6 @@ extension Monitor: HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
         guard types.contains(hrType),
               let q = b.statistics(for: hrType)?.mostRecentQuantity() else { return }
         let bpm = Int(q.doubleValue(for: HKUnit.count().unitDivided(by: .minute())).rounded())
-        Task { @MainActor in self.heartRate = bpm }
+        Task { @MainActor in self.heartRate = bpm; self.mHr += bpm; self.mHrN += 1 }
     }
 }

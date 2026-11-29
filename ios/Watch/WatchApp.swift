@@ -18,51 +18,137 @@ struct HabitWatchApp: App {
     }
 }
 
+/// Home: the time big (a wrist raise lands here while the habit watch runs: watchOS brings a workout app forward),
+/// then a chore nudge, "Not a habit" after a buzz, and the rest a scroll down.
 struct HomeView: View {
     @ObservedObject var mon = Monitor.shared
     @ObservedObject var up = Uploader.shared
+    @ObservedObject var chores = ChoreAlerts.shared
+    @ObservedObject var vibes = VibePlayer.shared
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        List {
-            if let a = mon.lastAlert {
-                TimelineView(.periodic(from: .now, by: 5)) { ctx in
-                    if ctx.date.timeIntervalSince(a.at) < 60 {
-                        Button(role: .destructive) { mon.falseAlarm() } label: {
-                            Label("Not a habit", systemImage: "hand.raised.slash")
+        ScrollViewReader { proxy in
+            List {
+                ClockRow().id("clock").listRowBackground(Color.clear)
+                if let n = chores.showing {
+                    Section {
+                        Text(n.message).font(.headline)
+                        Button { chores.act("done") } label: { Label("Done", systemImage: "checkmark.circle") }
+                            .handGestureShortcut(.primaryAction, isEnabled: mon.lastAlert == nil)
+                        Button { chores.act("later", minutes: 30) } label: { Label("In 30 min", systemImage: "clock") }
+                    }
+                } else if let m = chores.message {
+                    Text(m).font(.footnote)
+                }
+                if let a = mon.lastAlert {
+                    TimelineView(.periodic(from: .now, by: 5)) { ctx in
+                        if ctx.date.timeIntervalSince(a.at) < 60 {
+                            Button(role: .destructive) { mon.falseAlarm() } label: {
+                                Label("Not a habit", systemImage: "hand.raised.slash")
+                            }
+                            .handGestureShortcut(.primaryAction)   // double tap marks it
                         }
-                        .handGestureShortcut(.primaryAction)   // double tap marks it
+                    }
+                }
+                if let p = vibes.playing {
+                    Button { vibes.stop() } label: { Label("Stop \(p.label)", systemImage: "stop.circle") }
+                }
+                Section {
+                    NavigationLink { FoodView() } label: { Label("Food", systemImage: "fork.knife") }
+                    NavigationLink { VibesView() } label: { Label("Vibes", systemImage: "water.waves") }
+                }
+                Section {
+                    Button {
+                        if mon.running { mon.stop() } else { Task { await mon.start() } }
+                    } label: {
+                        Label(mon.running ? "Stop habit watch" : "Start habit watch",
+                              systemImage: mon.running ? "stop.circle" : "play.circle")
+                    }
+                    LabeledContent("Status", value: mon.status)
+                    if let hr = mon.heartRate { LabeledContent("Heart rate", value: "\(hr)") }
+                    if mon.running {
+                        LabeledContent("Hand", value: mon.liveRegion == .none ? "—" : mon.liveRegion.label)
+                        LabeledContent("Episodes", value: "\(mon.episodesToday)")
+                    }
+                }
+                Section {
+                    Toggle("Habit buzz", isOn: $mon.vibrate)
+                    Toggle("Smart vibes", isOn: $mon.smartVibesOn)
+                    Toggle("Chore buzz", isOn: $chores.buzz)
+                    NavigationLink("Calibrate") { CalibrateView() }
+                }
+                Section("Upload") {
+                    if !up.configured {
+                        Text("Open the Log app on the iPhone once to send the database settings.").font(.footnote)
+                    } else {
+                        LabeledContent("Waiting", value: "\(up.pending)")
+                        if let s = up.lastSent { LabeledContent("Sent", value: s.formatted(date: .omitted, time: .shortened)) }
+                        if let e = up.lastError { Text(e).font(.footnote).foregroundStyle(.red) }
                     }
                 }
             }
-            Section {
-                Button {
-                    if mon.running { mon.stop() } else { Task { await mon.start() } }
-                } label: {
-                    Label(mon.running ? "Stop" : "Start habit watch",
-                          systemImage: mon.running ? "stop.circle" : "play.circle")
-                }
-                LabeledContent("Status", value: mon.status)
-                if let hr = mon.heartRate { LabeledContent("Heart rate", value: "\(hr)") }
-                if mon.running {
-                    LabeledContent("Hand", value: mon.liveRegion == .none ? "—" : mon.liveRegion.label)
-                    LabeledContent("Episodes", value: "\(mon.episodesToday)")
-                }
-            }
-            Section {
-                Toggle("Vibrate", isOn: $mon.vibrate)
-                NavigationLink("Calibrate") { CalibrateView() }
-            }
-            Section("Upload") {
-                if !up.configured {
-                    Text("Open the Log app on the iPhone once to send the database settings.").font(.footnote)
-                } else {
-                    LabeledContent("Waiting", value: "\(up.pending)")
-                    if let s = up.lastSent { LabeledContent("Sent", value: s.formatted(date: .omitted, time: .shortened)) }
-                    if let e = up.lastError { Text(e).font(.footnote).foregroundStyle(.red) }
+            .onChange(of: phase) { _, p in
+                if p == .active {
+                    proxy.scrollTo("clock", anchor: .top)
+                    Uploader.shared.poll()
                 }
             }
         }
-        .navigationTitle("Habits")
+    }
+}
+
+struct ClockRow: View {
+    @ObservedObject var mon = Monitor.shared
+    @ObservedObject var vibes = VibePlayer.shared
+
+    var body: some View {
+        TimelineView(.everyMinute) { ctx in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ctx.date, format: .dateTime.hour().minute())
+                    .font(.system(size: 60, weight: .semibold, design: .rounded))
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                Text(ctx.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text(statusLine).font(.caption2).foregroundStyle(mon.running ? Color.green : Color.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var statusLine: String {
+        var parts = [mon.running ? "Watching" : "Habit watch off"]
+        if let hr = mon.heartRate, mon.running { parts.append("\(hr) bpm") }
+        if let p = vibes.playing { parts.append(p.label) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The wave programs by hand (the Pebble's Vibes app), for a few minutes.
+struct VibesView: View {
+    @ObservedObject var vibes = VibePlayer.shared
+    @State private var minutes = 3
+
+    var body: some View {
+        List {
+            if let p = vibes.playing {
+                Button { vibes.stop() } label: { Label("Stop \(p.label)", systemImage: "stop.circle") }
+            }
+            Picker("Minutes", selection: $minutes) {
+                ForEach([1, 3, 5, 10, 15, 30], id: \.self) { Text("\($0) min").tag($0) }
+            }
+            ForEach(WaveProgram.allCases) { p in
+                Button { vibes.play(p, minutes: Double(minutes), source: "app") } label: {
+                    VStack(alignment: .leading) {
+                        Text(p.label)
+                        Text(p.detail).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button("Chore buzz") { VibePlayer.shared.chore(level: 1) }
+        }
+        .navigationTitle("Vibes")
     }
 }
 

@@ -3,7 +3,9 @@ import Security
 import WatchConnectivity
 
 /// The database's URL, key and ingest token arrive from the iPhone app (WatchConnectivity application context) and stay
-/// in the watch's Keychain. Records and minutes wait in a file until a post (public.app_applewatch_log) succeeds.
+/// in the watch's Keychain. Records, minutes and food logs wait in a file until a post (public.app_applewatch_log)
+/// succeeds. Also: the food list (public.app_applewatch_foods, kept for offline), the chore nudges once a minute
+/// (public.app_applewatch_poll) and a chore's Done / Later (public.app_chore_action).
 @MainActor
 final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = Uploader()
@@ -15,6 +17,11 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
 
     private var records: [[String: Any]] = []
     private var minutes: [[String: Any]] = []
+    private var foodLogs: [[String: Any]] = []
+    @Published private(set) var foods: [WatchFood] = []
+    @Published private(set) var foodCategories: [String] = []
+    private var lastNudge: Int?
+    private var polling = false
     private var sending = false
     private let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("queue.json")
@@ -24,8 +31,13 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         if let d = try? Data(contentsOf: file), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
             records = j["records"] as? [[String: Any]] ?? []
             minutes = j["minutes"] as? [[String: Any]] ?? []
+            foodLogs = j["foods"] as? [[String: Any]] ?? []
         }
-        pending = records.count + minutes.count
+        if let d = try? Data(contentsOf: foodsFile), let b = try? JSONDecoder().decode(FoodBook.self, from: d) {
+            foods = b.recipes
+            foodCategories = b.categories ?? []
+        }
+        pending = records.count + minutes.count + foodLogs.count
         configured = Self.creds() != nil
         if WCSession.isSupported() {
             WCSession.default.delegate = self
@@ -42,48 +54,105 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     func add(record: [String: Any]) { records.append(record); save() }
     func add(minute: [String: Any]) { minutes.append(minute); save() }
 
+    func logFood(_ name: String, servings: Double) {
+        foodLogs.append(["id": UUID().uuidString, "name": name, "servings": servings, "at": Self.iso(Date())])
+        save()
+        flush()
+    }
+
     private func save() {
         // a day offline at most: the oldest go first
         if records.count > 5000 { records.removeFirst(records.count - 5000) }
         if minutes.count > 2000 { minutes.removeFirst(minutes.count - 2000) }
-        pending = records.count + minutes.count
-        if let d = try? JSONSerialization.data(withJSONObject: ["records": records, "minutes": minutes]) {
+        pending = records.count + minutes.count + foodLogs.count
+        if let d = try? JSONSerialization.data(withJSONObject: ["records": records, "minutes": minutes, "foods": foodLogs]) {
             try? d.write(to: file, options: .atomic)
         }
     }
 
     func flush() {
-        guard !sending, !(records.isEmpty && minutes.isEmpty), let c = Self.creds() else { return }
+        guard !sending, !(records.isEmpty && minutes.isEmpty && foodLogs.isEmpty), Self.creds() != nil else { return }
         sending = true
-        let r = Array(records.prefix(500)), m = Array(minutes.prefix(500))
+        let r = Array(records.prefix(500)), m = Array(minutes.prefix(500)), f = Array(foodLogs.prefix(50))
         Task {
             defer { sending = false }
             do {
-                var base = c.url
-                while base.hasSuffix("/") { base.removeLast() }
-                guard let url = URL(string: base + "/rest/v1/rpc/app_applewatch_log") else { return }
-                var req = URLRequest(url: url)
-                req.httpMethod = "POST"
-                req.timeoutInterval = 30
-                req.setValue(c.key, forHTTPHeaderField: "apikey")
-                req.setValue(c.token, forHTTPHeaderField: "x-ingest-token")
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.httpBody = try JSONSerialization.data(withJSONObject: ["p": ["records": r, "minutes": m]])
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                guard (200..<300).contains(code) else {
-                    lastError = "HTTP \(code): \(String(data: data, encoding: .utf8)?.prefix(120) ?? "")"
-                    return
-                }
+                let data = try await rpc("app_applewatch_log", ["p": ["records": r, "minutes": m, "foods": f]])
                 records.removeFirst(min(r.count, records.count))
                 minutes.removeFirst(min(m.count, minutes.count))
+                foodLogs.removeFirst(min(f.count, foodLogs.count))   // refused ones too (a recipe gone): not retried
                 save()
+                if let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let bad = j["refused"] as? [[String: Any]], let e = bad.first?["error"] as? String {
+                    lastSent = Date()
+                    lastError = "Food refused: \(e)"
+                    return
+                }
                 lastSent = Date()
                 lastError = nil
             } catch {
                 lastError = error.localizedDescription
             }
         }
+    }
+
+    struct HTTPError: LocalizedError {
+        let code: Int, body: String
+        var errorDescription: String? { "HTTP \(code): \(body.prefix(120))" }
+    }
+
+    func rpc(_ name: String, _ body: [String: Any] = [:]) async throws -> Data {
+        guard let c = Self.creds() else { throw HTTPError(code: 0, body: "not set up") }
+        var base = c.url
+        while base.hasSuffix("/") { base.removeLast() }
+        guard let url = URL(string: base + "/rest/v1/rpc/" + name) else { throw HTTPError(code: 0, body: "bad URL") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue(c.key, forHTTPHeaderField: "apikey")
+        req.setValue(c.token, forHTTPHeaderField: "x-ingest-token")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw HTTPError(code: code, body: String(data: data, encoding: .utf8) ?? "") }
+        return data
+    }
+
+    // MARK: food list
+
+    private var foodsFile: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("foods.json")
+    }
+
+    func refreshFoods() async {
+        guard let d = try? await rpc("app_applewatch_foods"),
+              let b = try? JSONDecoder().decode(FoodBook.self, from: d) else { return }
+        foods = b.recipes
+        foodCategories = b.categories ?? []
+        try? d.write(to: foodsFile, options: .atomic)
+    }
+
+    // MARK: chores
+
+    /// New chore nudges since the last poll (the first poll only learns the newest id: nothing old replayed).
+    func poll() {
+        guard !polling, Self.creds() != nil else { return }
+        polling = true
+        Task {
+            defer { polling = false }
+            let body: [String: Any] = lastNudge.map { ["p_after": $0] } ?? [:]
+            guard let d = try? await rpc("app_applewatch_poll", body),
+                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+            for n in j["nudges"] as? [[String: Any]] ?? [] { ChoreAlerts.shared.nudged(n) }
+            if let id = j["last_id"] as? Int { lastNudge = max(id, lastNudge ?? 0) }
+        }
+    }
+
+    func choreAction(_ choreId: Int, _ action: String, minutes: Int? = nil) async throws {
+        var b: [String: Any] = ["p_id": choreId, "p_action": action]
+        if let minutes { b["p_minutes"] = minutes }
+        _ = try await rpc("app_chore_action", b)
     }
 
     // MARK: credentials from the iPhone
