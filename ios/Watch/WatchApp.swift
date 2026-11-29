@@ -55,6 +55,7 @@ struct HomeView: View {
                     Button { vibes.stop() } label: { Label("Stop \(p.label)", systemImage: "stop.circle") }
                 }
                 Section {
+                    NavigationLink { ChoresListView() } label: { Label("Chores", systemImage: "checklist") }
                     NavigationLink { FoodView() } label: { Label("Food", systemImage: "fork.knife") }
                     NavigationLink { VibesView() } label: { Label("Vibes", systemImage: "water.waves") }
                 }
