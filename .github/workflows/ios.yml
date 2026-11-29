@@ -74,6 +74,9 @@ jobs:
           tail -3 archive.log
           # the archive is unsigned (no development profile), so its entitlements (HealthKit) go on with an ad-hoc
           # signature here; the export re-signs for distribution with them, and automatic signing adds the capability
+          # the watch app inside first (HealthKit for its workout session), then the app around it
+          WATCH="$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app/Watch/HabitWatch.app"
+          if [ -d "$WATCH" ]; then codesign -f -s - --entitlements Watch/Watch.entitlements "$WATCH"; else echo "no watch app in the archive"; ls "$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app"; fi
           codesign -f -s - --entitlements PersonalLog/PersonalLog.entitlements             "$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app"
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>

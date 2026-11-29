@@ -3,6 +3,7 @@ import SwiftUI
 /// The setup: the database connection, the send queue, the MacroFactor Shortcut. History is in HistoryView.swift.
 struct SettingsView: View {
     @EnvironmentObject var store: Store
+    @ObservedObject private var watch = AppleWatch.shared
     @State private var draft = Credentials()
     @State private var testing = false
 
@@ -42,6 +43,17 @@ struct SettingsView: View {
                 .font(.footnote)
             } header: {
                 Text("MacroFactor")
+            }
+            Section {
+                LabeledContent("Watch app", value: watch.installed ? "installed" : (watch.paired ? "not installed" : "no watch"))
+                Button("Start habit watch on the watch") { watch.startOnWatch() }.disabled(!watch.installed)
+                Button("Send Apple Watch ECGs now") { watch.sync(store.creds) }
+                if watch.ecgSent > 0 { LabeledContent("ECGs sent", value: "\(watch.ecgSent)") }
+                if let m = watch.message { Text(m).font(.footnote) }
+            } header: {
+                Text("Apple Watch")
+            } footer: {
+                Text("The watch app gets the database settings from here. ECGs taken on the watch are copied from Apple Health each time the app opens.")
             }
             Section {
                 Text("Buttons come from the database (analysis.setting 'app'); change them there and refresh.")

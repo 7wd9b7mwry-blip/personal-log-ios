@@ -16,6 +16,7 @@ struct PersonalLogApp: App {
         .onChange(of: phase) { _, p in
             if p == .active {
                 store.askForHealth()
+                AppleWatch.shared.sync(store.creds)   // the watch app's database settings, new watch ECGs
                 Task { await store.refresh(); await store.flush(); await store.flushPhotos() }
                 Task {   // the Tasks tab's plan and goal progress (water, calories): not last night's when reopened
                     let c = Chores.shared
