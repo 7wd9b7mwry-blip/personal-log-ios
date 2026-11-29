@@ -14,7 +14,14 @@ struct PersonalLogApp: App {
                 .onOpenURL { store.handle(url: $0) }
         }
         .onChange(of: phase) { _, p in
-            if p == .active { store.askForHealth(); Task { await store.refresh(); await store.flush(); await store.flushPhotos() } }
+            if p == .active {
+                store.askForHealth()
+                Task { await store.refresh(); await store.flush(); await store.flushPhotos() }
+                Task {   // the Tasks tab's plan and goal progress (water, calories): not last night's when reopened
+                    let c = Chores.shared
+                    if c.loadedAt == nil || Date().timeIntervalSince(c.loadedAt!) > 60 { await c.refresh() }
+                }
+            }
             if p == .background { Self.scheduleMorningRefresh() }
         }
         // the wake alarms follow Home Assistant's wake-up schedule without the app opened: iOS wakes the app now and
