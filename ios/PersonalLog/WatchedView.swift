@@ -120,7 +120,7 @@ struct WatchedView: View {
                             }
                         }
                     }
-                    aiPicks("all", title: "For you")
+                    aiPicks("all", title: "For you", live: lists.flatMap { $0["items"] as? [[String: Any]] ?? [] })
                     skipCard("all")
                     Card(title: "Reports") {
                         ForEach(lists.indices, id: \.self) { k in
@@ -171,7 +171,7 @@ struct WatchedView: View {
             Theme.page.ignoresSafeArea()
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    aiPicks(l["list"] as? String ?? "films", title: "AI picks")
+                    aiPicks(l["list"] as? String ?? "films", title: "AI picks", live: l["items"] as? [[String: Any]] ?? [])
                     skipCard(l["list"] as? String ?? "films")
                     Card(title: "Ranking", intro: "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
                         ForEach(items) { t in rankRow(t) }
@@ -198,14 +198,28 @@ struct WatchedView: View {
 
     /// The AI's picks from the ranked lists, made on the PC like the report's pages (once per daily report): the
     /// a card per pick, ranked, with its own questions (skipCard: what to skip, right after them).
-    @ViewBuilder private func aiPicks(_ list: String, title: String) -> some View {
+    /// The picks keep the AI's words but take their scores from the live ranking (`live`): the AI wrote them at the
+    /// daily report, and a refit since (new ratings, the game model) moves the overall; ordered by that live overall.
+    @ViewBuilder private func aiPicks(_ list: String, title: String, live: [[String: Any]] = []) -> some View {
         let ai = self.ai[list] ?? [:]
-        let picks = ai["picks"] as? [[String: Any]] ?? []
+        let picks = Self.livePicks(ai["picks"] as? [[String: Any]] ?? [], live)
         if !picks.isEmpty {
             ForEach(Array(picks.enumerated()), id: \.offset) { i, p in pickCard(list, i + 1, p) }
         } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
             Card(title: title) { HStack { ProgressView(); Muted(text: "The AI is picking from your lists…") } }
         }
+    }
+
+    static func livePicks(_ picks: [[String: Any]], _ live: [[String: Any]]) -> [[String: Any]] {
+        var now: [String: [String: Any]] = [:]
+        for j in live { if let id = j["imdb"] as? String, now[id] == nil { now[id] = j } }
+        let merged: [[String: Any]] = picks.map { p in
+            guard let id = p["imdb"] as? String, var j = now[id] else { return p }
+            j["why"] = p["why"]
+            j["questions"] = p["questions"]
+            return j
+        }
+        return merged.sorted { (($0["combined"] as? Int) ?? -1) > (($1["combined"] as? Int) ?? -1) }
     }
 
     /// What the AI says to skip of the list's high ranks: after the AI picks, before the ranked list.
