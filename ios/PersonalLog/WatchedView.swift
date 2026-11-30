@@ -173,6 +173,7 @@ struct WatchedView: View {
                 LazyVStack(spacing: 14) {
                     aiPicks(l["list"] as? String ?? "films", title: "AI picks", live: l["items"] as? [[String: Any]] ?? [])
                     skipCard(l["list"] as? String ?? "films")
+                    crossCard(l["list"] as? String ?? "")
                     Card(title: "Ranking", intro: "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
                         ForEach(items) { t in rankRow(t) }
                     }
@@ -220,6 +221,33 @@ struct WatchedView: View {
             return j
         }
         return merged.sorted { (($0["combined"] as? Int) ?? -1) > (($1["combined"] as? Int) ?? -1) }
+    }
+
+    /// Labs: titles like what I rated high in the other kind (app_watched 'cross', when the lab is on).
+    @ViewBuilder private func crossCard(_ list: String) -> some View {
+        let cross = data["cross"] as? [String: Any] ?? [:]
+        let (key, kind, title, intro): (String, String?, String, String) = switch list {
+        case "games": ("games_like_films", nil, "Like your movies and shows", "Games closest to the movies and shows you rated high, on the traits both share.")
+        case "movies": ("films_like_games", "movie", "Like your games", "Movies closest to the games you rated high, on the traits both share.")
+        case "shows": ("films_like_games", "series", "Like your games", "Shows closest to the games you rated high, on the traits both share.")
+        default: ("", nil, "", "")
+        }
+        let items = (cross[key] as? [[String: Any]] ?? []).filter { kind == nil || $0["kind"] as? String == kind }.prefix(8)
+        if !items.isEmpty {
+            Card(title: title, intro: intro + " Labs.") {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, j in
+                    let t = Title(j)
+                    Button { looking = t } label: {
+                        CardLine {
+                            Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                            Muted(text: [j["why"] as? String, t.predicted.map { "predicted \($0)" }]
+                                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     /// What the AI says to skip of the list's high ranks: after the AI picks, before the ranked list.

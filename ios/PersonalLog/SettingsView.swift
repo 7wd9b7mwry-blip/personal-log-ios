@@ -56,6 +56,11 @@ struct SettingsView: View {
                 Text("The watch app gets the database settings from here. ECGs taken on the watch are copied from Apple Health each time the app opens.")
             }
             Section {
+                NavigationLink { LabsView() } label: { Label("Labs", systemImage: "flask") }
+            } footer: {
+                Text("Experiments behind a switch: compare their evidence, turn them on or off.")
+            }
+            Section {
                 Text("Buttons come from the database (analysis.setting 'app'); change them there and refresh.")
                     .font(.footnote)
             }
