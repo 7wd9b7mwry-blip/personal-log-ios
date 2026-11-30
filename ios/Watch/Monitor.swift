@@ -23,7 +23,8 @@ final class Monitor: NSObject, ObservableObject {
     private let defaults = UserDefaults.standard
     private let health = HKHealthStore()
     private let motion = CMMotionManager()
-    private let motionQueue = OperationQueue()
+    private let motionQueue: OperationQueue = { let q = OperationQueue(); q.maxConcurrentOperationCount = 1; return q }()
+    nonisolated(unsafe) private var batch: [(HVec, HVec)] = []   // touched only on motionQueue (serial)
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
     private let detector: HabitDetector
@@ -134,7 +135,15 @@ final class Monitor: NSObject, ObservableObject {
             let k = 180 / Double.pi * 10
             let g = HVec(x: Int((m.rotationRate.x * k).rounded()), y: Int((m.rotationRate.y * k).rounded()),
                          z: Int((m.rotationRate.z * k).rounded()))
-            Task { @MainActor in self?.sample(a, g) }
+            // to the main actor five at a time (every 200 ms), not one task per sample: 25 tasks a second kept the
+            // main thread busy enough that the app sometimes wouldn't open while watching (2026-11-30)
+            guard let self else { return }
+            self.batch.append((a, g))
+            if self.batch.count >= 5 {
+                let b = self.batch
+                self.batch.removeAll(keepingCapacity: true)
+                Task { @MainActor in for (a, g) in b { self.sample(a, g) } }
+            }
         }
     }
 

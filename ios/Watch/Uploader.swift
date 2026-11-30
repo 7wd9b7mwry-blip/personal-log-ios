@@ -58,17 +58,36 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
 
     func logFood(_ name: String, servings: Double) {
         foodLogs.append(["id": UUID().uuidString, "name": name, "servings": servings, "at": Self.iso(Date())])
-        save()
+        save(now: true)
         flush()
     }
 
-    private func save() {
+    /// The queue file is written at most every 30 s, off the main thread: rewriting thousands of queued records on the
+    /// main thread at every record kept the app from opening while the uploads were failing (2026-11-30). A crash
+    /// loses up to 30 s; a food log is written at once.
+    private var saveScheduled = false
+    private static let io = DispatchQueue(label: "uploader.io", qos: .utility)
+
+    private func save(now: Bool = false) {
         // a day offline at most: the oldest go first
         if records.count > 5000 { records.removeFirst(records.count - 5000) }
         if minutes.count > 2000 { minutes.removeFirst(minutes.count - 2000) }
         pending = records.count + minutes.count + foodLogs.count
-        if let d = try? JSONSerialization.data(withJSONObject: ["records": records, "minutes": minutes, "foods": foodLogs]) {
-            try? d.write(to: file, options: .atomic)
+        if now { write(); return }
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self else { return }
+            self.saveScheduled = false
+            self.write()
+        }
+    }
+
+    private func write() {
+        let snapshot: [String: Any] = ["records": records, "minutes": minutes, "foods": foodLogs]
+        let file = self.file
+        Self.io.async {
+            if let d = try? JSONSerialization.data(withJSONObject: snapshot) { try? d.write(to: file, options: .atomic) }
         }
     }
 
