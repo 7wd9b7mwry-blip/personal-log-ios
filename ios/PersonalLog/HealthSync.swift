@@ -97,7 +97,7 @@ final class HealthSync {
     private func perMinute(_ id: HKQuantityTypeIdentifier, _ unit: HKUnit, _ from: Date, _ to: Date,
                            sum: Bool) async throws -> [[String: Any]]? {
         let type = HKQuantityType(id)
-        let pred = HKQuery.predicateForSamples(withStart: from, end: to)
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
         let opts: HKStatisticsOptions = sum ? .cumulativeSum : [.discreteAverage, .discreteMax, .discreteMin]
         return try await withCheckedThrowingContinuation { cont in
             let q = HKStatisticsCollectionQuery(quantityType: type, quantitySamplePredicate: pred, options: opts,
@@ -130,7 +130,7 @@ final class HealthSync {
     /// each sample with its start, end and source (the device's name)
     private func samples(_ id: HKQuantityTypeIdentifier, _ unit: HKUnit, _ from: Date, _ to: Date) async throws -> [[String: Any]] {
         let type = HKQuantityType(id)
-        let pred = HKQuery.predicateForSamples(withStart: from, end: to)
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
         return try await withCheckedThrowingContinuation { cont in
             let q = HKSampleQuery(sampleType: type, predicate: pred, limit: HKObjectQueryNoLimit,
                                   sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) { _, s, error in
