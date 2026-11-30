@@ -7,6 +7,9 @@ struct RecipeEditView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     let name: String
+    var isNew = false   // a new recipe: named here, created on Save (public.app_recipe_create)
+    @State private var newName = ""
+    @State private var confirmDelete = false
     @State private var items: [[String: Any]] = []
     @State private var category = ""
     @State private var askServings = true
@@ -28,12 +31,23 @@ struct RecipeEditView: View {
                 Button("Add an item") { adding = true }
             }
             Section("Recipe") {
+                if isNew { TextField("Name", text: $newName) }
                 TextField("Category", text: $category)
                 Toggle("Ask how many servings", isOn: $askServings)
                 if askServings { TextField("Question", text: $prompt) }
             }
+            if !isNew {
+                Section {
+                    Button("Delete recipe", role: .destructive) { confirmDelete = true }
+                } footer: {
+                    Text("What you logged with it stays logged.")
+                }
+            }
         }
-        .navigationTitle("Edit \(name)")
+        .confirmationDialog("Delete \(name)?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { Task { await delete() } }
+        }
+        .navigationTitle(isNew ? "New recipe" : "Edit \(name)")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { EditButton() }
@@ -110,12 +124,14 @@ struct RecipeEditView: View {
     private func load() async {
         do {
             let api = API(creds: store.creds)
-            let d = try await api.rpc("app_recipe_get", json: ["p_name": name])
-            if let r = try JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                items = r["items"] as? [[String: Any]] ?? []
-                category = r["category"] as? String ?? ""
-                askServings = r["ask_servings"] as? Bool ?? true
-                prompt = r["servings_prompt"] as? String ?? ""
+            if !isNew {
+                let d = try await api.rpc("app_recipe_get", json: ["p_name": name])
+                if let r = try JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                    items = r["items"] as? [[String: Any]] ?? []
+                    category = r["category"] as? String ?? ""
+                    askServings = r["ask_servings"] as? Bool ?? true
+                    prompt = r["servings_prompt"] as? String ?? ""
+                }
             }
             let f = try await api.rpc("app_recipe_foods")
             if let j = try JSONSerialization.jsonObject(with: f) as? [String: Any] {
@@ -127,15 +143,25 @@ struct RecipeEditView: View {
         }
     }
 
+    private func delete() async {
+        do {
+            _ = try await API(creds: store.creds).rpc("app_recipe_delete", json: ["p_name": name])
+            await store.refresh()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func save() async {
         saving = true
         defer { saving = false }
         do {
-            var p: [String: Any] = ["name": name, "items": items.map { $0.filter { !($0.value is NSNull) } },
+            var p: [String: Any] = ["name": isNew ? newName : name, "items": items.map { $0.filter { !($0.value is NSNull) } },
                                     "ask_servings": askServings]
             if !category.isEmpty { p["category"] = category }
-            if askServings { p["servings_prompt"] = prompt }
-            _ = try await API(creds: store.creds).rpc("app_recipe_save", json: ["p": p])
+            if askServings { p["servings_prompt"] = prompt.isEmpty ? "How many?" : prompt }
+            _ = try await API(creds: store.creds).rpc(isNew ? "app_recipe_create" : "app_recipe_save", json: ["p": p])
             await store.refresh()   // the recipe list the Log tab uses
             dismiss()
         } catch {

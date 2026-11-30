@@ -16,6 +16,7 @@ struct DosesView: View {
         var with: String
         var dose: Double
         let since: String?
+        let addedInApp: Bool
         var id: String { key }
         init(_ j: [String: Any]) {
             key = j["key"] as? String ?? ""
@@ -25,6 +26,7 @@ struct DosesView: View {
             with = j["with"] as? String ?? "Morning Supplements"
             dose = (j["dose"] as? NSNumber)?.doubleValue ?? 0
             since = j["since"] as? String
+            addedInApp = j["added_in_app"] as? Bool ?? false
         }
     }
 
@@ -112,6 +114,9 @@ struct DoseEdit: View {
                 Picker("Taken with", selection: $with) { ForEach(events, id: \.self) { Text($0).tag($0) } }
                 if let d = dose, d.dose > 0 {
                     Button("Stop it from this date", role: .destructive) { Task { await save(["key": d.key, "dose": 0, "from": day]) } }
+                }
+                if let d = dose, d.addedInApp {
+                    Button("Remove (added by mistake)", role: .destructive) { Task { await save(["key": d.key, "remove": true]) } }
                 }
             }
             .navigationTitle(dose?.name ?? "New dose")

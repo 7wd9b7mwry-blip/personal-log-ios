@@ -60,6 +60,9 @@ struct FoodView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { askAI = true } label: { Image(systemName: "sparkles") }
             }
+            ToolbarItem(placement: .topBarLeading) {
+                NavigationLink { RecipeEditView(name: "", isNew: true) } label: { Image(systemName: "plus") }
+            }
         }
         .navigationTitle("Food")
         .navigationBarTitleDisplayMode(.inline)
