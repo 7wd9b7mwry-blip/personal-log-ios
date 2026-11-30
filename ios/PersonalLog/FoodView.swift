@@ -177,6 +177,7 @@ struct RecipeSheet: View {
                     ForEach(Array((recipe?.items ?? []).enumerated()), id: \.offset) { _, it in
                         line(it)
                     }
+                    NavigationLink("Edit recipe") { RecipeEditView(name: name) }
                 }
                 Section { TimeBar() }
             }
