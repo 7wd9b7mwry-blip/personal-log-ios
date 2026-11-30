@@ -80,6 +80,7 @@ struct RootView: View {
             VibesView().tabItem { Label("Vibes", systemImage: "water.waves") }   // the Pebble's waves, smooth, on the phone
             NavigationStack { AlarmsView() }.tabItem { Label("Alarms", systemImage: "alarm") }   // wake-ups, bed or phone / watch
             NavigationStack { DosesView() }.tabItem { Label("Doses", systemImage: "pills") }   // supplement / medication regimen
+            NavigationStack { DevicesView() }.tabItem { Label("Devices", systemImage: "sensor.tag.radiowaves.forward") }   // tracked devices and tags
             NavigationStack { LabsView() }.tabItem { Label("Labs", systemImage: "flask") }   // experiments behind a switch
             NavigationStack { SettingsView() }.tabItem { Label("Settings", systemImage: "gearshape") }
         }
