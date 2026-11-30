@@ -82,10 +82,19 @@ extension Beacons: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any],
                                     rssi: NSNumber) {
-        guard let d = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, d.count >= 5,
-              d[d.startIndex] == 0xFF, d[d.startIndex + 1] == 0xFF, d[d.startIndex + 2] == 0x50, d[d.startIndex + 3] == 0x44
-        else { return }
-        let id = Int(d[d.startIndex + 4]), r = rssi.intValue
+        // the beacon's id: its manufacturer data (FFFF 'P' 'D' id), else its name ("atom-lite-proxy" 1,
+        // "atom-lite-proxy-N" N): only the first Atom's broadcast carried the data, the others' had the service only
+        // (too long for one advertisement, 2026-11-30), so the watch heard none of them
+        var id: Int?
+        if let d = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, d.count >= 5,
+           d[d.startIndex] == 0xFF, d[d.startIndex + 1] == 0xFF, d[d.startIndex + 2] == 0x50, d[d.startIndex + 3] == 0x44 {
+            id = Int(d[d.startIndex + 4])
+        } else if let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? p.name,
+                  name.hasPrefix("atom-lite-proxy") {
+            id = name == "atom-lite-proxy" ? 1 : Int(name.split(separator: "-").last ?? "")
+        }
+        guard let id else { return }
+        let r = rssi.intValue
         guard r < 0 else { return }   // 127: not available
         Task { @MainActor in self.discovered(id: id, rssi: r) }
     }

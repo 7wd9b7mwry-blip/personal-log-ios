@@ -192,26 +192,53 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     struct Creds { let url: String, key: String, token: String }
 
     static func creds() -> Creds? {
-        guard let u = Keychain.get("url"), let k = Keychain.get("key"), let t = Keychain.get("token"),
-              !u.isEmpty, !k.isEmpty, !t.isEmpty else { return nil }
-        return Creds(url: u, key: k, token: t)
+        if let u = Keychain.get("url"), let k = Keychain.get("key"), let t = Keychain.get("token"),
+           !u.isEmpty, !k.isEmpty, !t.isEmpty { return Creds(url: u, key: k, token: t) }
+        if let d = UserDefaults.standard.dictionary(forKey: "dbSettings") as? [String: String],
+           let u = d["url"], let k = d["key"], let t = d["token"], !u.isEmpty, !k.isEmpty, !t.isEmpty {
+            return Creds(url: u, key: k, token: t)
+        }
+        return nil
     }
 
     private func take(_ ctx: [String: Any]) {
         guard let u = ctx["url"] as? String, let k = ctx["key"] as? String, let t = ctx["token"] as? String,
               !u.isEmpty, !k.isEmpty, !t.isEmpty else { return }
         Keychain.set("url", u); Keychain.set("key", k); Keychain.set("token", t)
-        configured = true
+        // a copy outside the Keychain too, in case the watch's Keychain refuses them (the read falls back to it)
+        UserDefaults.standard.set(["url": u, "key": k, "token": t], forKey: "dbSettings")
+        configured = Self.creds() != nil
         flush()
+        poll()
+    }
+
+    /// open without settings: ask the phone directly (its app answers from its own Keychain)
+    func askPhone() {
+        guard !configured, WCSession.isSupported(), WCSession.default.activationState == .activated,
+              WCSession.default.isReachable else { return }
+        WCSession.default.sendMessage(["want": "settings"], replyHandler: { r in
+            Task { @MainActor in self.take(r) }
+        }, errorHandler: { e in
+            Task { @MainActor in self.pollError = "phone: \(e.localizedDescription)" }
+        })
     }
 
     nonisolated func session(_ s: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         let ctx = s.receivedApplicationContext
-        Task { @MainActor in self.take(ctx) }
+        Task { @MainActor in self.take(ctx); self.askPhone() }
     }
 
     nonisolated func session(_ s: WCSession, didReceiveApplicationContext ctx: [String: Any]) {
         Task { @MainActor in self.take(ctx) }
+    }
+
+    nonisolated func session(_ s: WCSession, didReceiveUserInfo info: [String: Any]) {
+        Task { @MainActor in self.take(info) }
+    }
+
+    nonisolated func session(_ s: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        Task { @MainActor in self.take(message) }
+        replyHandler(["ok": true])
     }
 }
 

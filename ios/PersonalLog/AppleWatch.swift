@@ -14,6 +14,7 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var installed = false
     @Published private(set) var ecgSent = 0
     @Published var message: String?
+    @Published var watchSettings: String?   // how the last hand-off of the database settings went
 
     private let health = HKHealthStore()
     private var creds = Credentials()
@@ -40,7 +41,28 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
         paired = s.isPaired
         installed = s.isWatchAppInstalled
         guard s.isPaired, s.isWatchAppInstalled else { return }
-        try? s.updateApplicationContext(["url": creds.url, "key": creds.key, "token": creds.token])
+        // three ways, since the context alone never reached the watch (2026-11-30: its Upload row still asked for the
+        // settings): the latest context, a queued user info (delivered even if the watch app isn't running) and, when
+        // the watch app is open, a direct message
+        let c: [String: Any] = ["url": creds.url, "key": creds.key, "token": creds.token]
+        do {
+            try s.updateApplicationContext(c)
+            watchSettings = "sent"
+        } catch {
+            watchSettings = "context failed: \(error.localizedDescription)"
+        }
+        s.transferUserInfo(c)
+        if s.isReachable {
+            s.sendMessage(c, replyHandler: { _ in Task { @MainActor in self.watchSettings = "received by the watch" } },
+                          errorHandler: { e in Task { @MainActor in self.watchSettings = "message failed: \(e.localizedDescription)" } })
+        }
+    }
+
+    /// the watch asks for the settings when it's open without them
+    nonisolated func session(_ s: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        let c = Credentials.load()
+        replyHandler(message["want"] as? String == "settings" && c.isComplete ? ["url": c.url, "key": c.key, "token": c.token] : [:])
+        Task { @MainActor in self.watchSettings = "asked for by the watch" }
     }
 
     func startOnWatch() {

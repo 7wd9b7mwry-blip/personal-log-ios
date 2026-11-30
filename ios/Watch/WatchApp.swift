@@ -100,6 +100,7 @@ struct HomeView: View {
                     proxy.scrollTo("clock", anchor: .top)
                     Uploader.shared.poll()
                     Uploader.shared.flush()   // what's waiting goes on every open too, not only while watching
+                    Uploader.shared.askPhone()   // no settings yet: ask the phone
                 }
             }
         }

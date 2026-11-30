@@ -1,5 +1,6 @@
 import Foundation
 import HealthKit
+import UIKit
 
 /// Apple Health read by the app itself (2026-11-30, the user: Health Auto Export no longer needed). Each sync sends
 /// yesterday and today whole, in Health Auto Export's payload shape, to the same endpoint
@@ -28,6 +29,9 @@ final class HealthSync {
 
     func sync(_ creds: Credentials, force: Bool = false) async {
         guard !running, creds.isComplete, HKHealthStore.isHealthDataAvailable() else { return }
+        // Health can't be read while the phone is locked ("Protected health data is inaccessible": a background
+        // refresh then failed): skipped, the next unlocked open does it
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
         if !force, let l = lastRun, Date().timeIntervalSince(l) < 15 * 60 { return }
         running = true
         defer { running = false }
@@ -57,9 +61,10 @@ final class HealthSync {
             }
             UserDefaults.standard.set(true, forKey: "healthBackfilled")
             lastRun = Date()
-            lastResult = sent.isEmpty ? "nothing to send" : "sent " + sent.joined(separator: ", ")
+            lastResult = (sent.isEmpty ? "nothing to send" : "sent " + sent.joined(separator: ", "))
+                + " · " + Date().formatted(date: .omitted, time: .shortened)
         } catch {
-            lastResult = "failed: \(error.localizedDescription)"
+            lastResult = "failed: \(error.localizedDescription) · " + Date().formatted(date: .omitted, time: .shortened)
         }
     }
 
