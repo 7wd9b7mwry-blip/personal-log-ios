@@ -6,6 +6,12 @@ struct PersonalLogApp: App {
     @StateObject private var store = Store.shared
     @Environment(\.scenePhase) private var phase
 
+    init() {
+        // a background relaunch for a location event (visit, significant change, a key place's geofence) needs the
+        // location manager and its delegate back before iOS hands the event over
+        MainActor.assumeIsolated { LocationSync.shared.resume(Credentials.load()) }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -18,6 +24,7 @@ struct PersonalLogApp: App {
                 store.askForHealth()
                 AppleWatch.shared.sync(store.creds)   // the watch app's database settings, new watch ECGs
                 Task { await HealthSync.shared.sync(store.creds) }   // Apple Health, in place of Health Auto Export
+                LocationSync.shared.resume(store.creds)   // location, in place of Overland
                 Task { await store.refresh(); await store.flush(); await store.flushPhotos() }
                 Task {   // the Tasks tab's plan and goal progress (water, calories): not last night's when reopened
                     let c = Chores.shared
@@ -70,6 +77,8 @@ struct RootView: View {
             MaintenanceView().tabItem { Label("Maintenance", systemImage: "wrench.and.screwdriver") }
             IntegrationsView().tabItem { Label("Integrations", systemImage: "link") }   // what's connected, fix what isn't
             VibesView().tabItem { Label("Vibes", systemImage: "water.waves") }   // the Pebble's waves, smooth, on the phone
+            NavigationStack { AlarmsView() }.tabItem { Label("Alarms", systemImage: "alarm") }   // wake-ups, bed or phone / watch
+            NavigationStack { LabsView() }.tabItem { Label("Labs", systemImage: "flask") }   // experiments behind a switch
             NavigationStack { SettingsView() }.tabItem { Label("Settings", systemImage: "gearshape") }
         }
     }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What needs looking after (public.app_maintenance): the water bottles' water and batteries, the robot vacuum's
+/// What needs looking after (public.app_maintenance_with_integrations: app_maintenance plus the broken integrations): the water bottles' water and batteries, the robot vacuum's
 /// filter / brushes / sensors / tanks, the bed's water, what charges, every battery sensor, and how long each
 /// supplement / medication lasts (food.supplement_left, from the amount set here less what's logged since). Most
 /// pressing first; each says which task takes care of it (the Tasks tab adds it when it's low).
@@ -119,7 +119,7 @@ struct MaintenanceView: View {
 
     private func load() async {
         do {
-            let data = try await API(creds: store.creds).rpc("app_maintenance")
+            let data = try await API(creds: store.creds).rpc("app_maintenance_with_integrations")
             let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             items = j["items"] as? [[String: Any]] ?? []
             supplements = j["supplements"] as? [[String: Any]] ?? []

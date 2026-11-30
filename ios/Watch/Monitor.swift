@@ -190,13 +190,11 @@ final class Monitor: NSObject, ObservableObject {
             record("alert_quiet", ["level": level, "region": region.name, "why": why])
             return
         }
+        // taps, not the haptics that bring a sound with them (.notification, .retry: "too noisy", the user 2026-11-30):
+        // one tap, then two, then three as the episode escalates
         let dev = WKInterfaceDevice.current()
-        switch level {
-        case 1: dev.play(.directionUp)
-        case 2: dev.play(.retry)
-        default:
-            dev.play(.notification)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { dev.play(.notification) }
+        for k in 0..<min(max(level, 1), 3) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35 * Double(k)) { dev.play(.click) }
         }
         vibratingUntil = t + (level >= 3 ? 1400 : 700)   // the motor shakes the accelerometer: not motion
         VibePlayer.shared.quietUntil = Date().addingTimeInterval(level >= 3 ? 1.6 : 0.9)   // over a wave; it carries on

@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var watch = AppleWatch.shared
+    @ObservedObject private var location = LocationSync.shared
     @State private var draft = Credentials()
     @State private var testing = false
     @State private var healthSyncing = false
@@ -26,6 +27,14 @@ struct SettingsView: View {
                 Text("Database")
             } footer: {
                 Text("The same URL, key and token as the Shortcuts. Stored in the Keychain on this phone.")
+            }
+            Section {
+                LabeledContent("Location", value: location.status)
+                if let t = location.lastSent { LabeledContent("Last sent", value: Fmt.ago(t)) }
+            } header: {
+                Text("Location")
+            } footer: {
+                Text("Visits, big moves and a fence around each of your places, sent to the database in place of Overland (you can delete Overland).")
             }
             Section("Status") {
                 if let m = store.message { Text(m).font(.footnote) }
@@ -66,11 +75,6 @@ struct SettingsView: View {
                 Text("Apple Watch")
             } footer: {
                 Text("The watch app gets the database settings from here. ECGs, active energy, heart rate, headphone audio and physical effort are copied from Apple Health each time the app opens (Health Auto Export isn't needed).")
-            }
-            Section {
-                NavigationLink { LabsView() } label: { Label("Labs", systemImage: "flask") }
-            } footer: {
-                Text("Experiments behind a switch: compare their evidence, turn them on or off.")
             }
             Section {
                 Text("Buttons come from the database (analysis.setting 'app'); change them there and refresh.")
