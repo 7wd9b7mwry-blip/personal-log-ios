@@ -14,6 +14,9 @@ struct HomeView: View {
     @State private var feet: Double = 0
     @State private var brightness: [String: Double] = [:]
     @State private var bigMap = false
+    @StateObject private var mapFeed = MapFeed()
+    @State private var allLights: Double = 80
+    @State private var allBlinds: Double = 100
     // the nightly profile's levels as last set here (the integration doesn't report them back)
     @AppStorage("bedProfileBedtime") private var bedtimeLevel = 0.0
     @AppStorage("bedProfileEarly") private var earlyLevel = 0.0
@@ -35,12 +38,12 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load(map: true) }
         .task {
-            await load(map: true)
-            var tick = 0
-            while !Task.isCancelled {   // live while it's open: states every 5 s, the map every 30 s
+            await load(map: false)
+            await loadMap(plan: true)
+            while !Task.isCancelled {   // live while it's open: states and the map every 5 s
                 try? await Task.sleep(for: .seconds(5))
-                tick += 1
-                await load(map: tick % 6 == 0)
+                await load(map: false)
+                await loadMap(plan: false)
             }
         }
         .sheet(isPresented: $bigMap) {
@@ -54,16 +57,14 @@ struct HomeView: View {
 
     @ViewBuilder private var mapSection: some View {
         Section {
-            if let map {
-                Image(uiImage: map).resizable().scaledToFit().onTapGesture { bigMap = true }
-            } else {
-                Text("No map yet").foregroundStyle(.secondary)
-            }
+            MapWebView(feed: mapFeed)
+                .frame(height: 420)
+                .listRowInsets(EdgeInsets())
         } header: {
             Text("Map")
         } footer: {
-            Text([state("sensor.personaldb_zone").map { "You: \($0)" }, mapAt.map { "updated \(Fmt.ago($0))" }]
-                    .compactMap { $0 }.joined(separator: " · "))
+            Text([state("sensor.personaldb_zone").map { "You: \($0)" }, mapFeed.at.map { "updated \(Fmt.ago($0))" },
+                  "drag, pinch, tap anything"].compactMap { $0 }.joined(separator: " · "))
         }
     }
 
@@ -154,6 +155,13 @@ struct HomeView: View {
         Section("Lights") {
             Toggle("All lights", isOn: Binding(get: { state("light.all_lights") == "on" },
                                                set: { call($0 ? "light.turn_on" : "light.turn_off", "light.all_lights") }))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Brightness \(Int(allLights))%").font(.footnote).monospacedDigit()
+                Slider(value: $allLights, in: 1...100, step: 1) { editing in
+                    if !editing { call("light.turn_on", "light.all_lights", ["brightness_pct": Int(allLights)]) }
+                }
+            }
+            DisclosureGroup("Each light") {
             ForEach(lights, id: \.self) { e in
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle(name(e), isOn: Binding(get: { state(e) == "on" },
@@ -165,14 +173,23 @@ struct HomeView: View {
                     }
                 }
             }
+            }
         }
     }
 
     @ViewBuilder private var blindsSection: some View {
         Section("Blinds") {
-            blindRow("cover.all_blinds", "All blinds")
-            ForEach(entities.keys.filter { $0.hasPrefix("cover.") && $0 != "cover.all_blinds" }.sorted { name($0) < name($1) }, id: \.self) {
-                blindRow($0, name($0))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("All blinds: \(Int(allBlinds))% open").font(.footnote).monospacedDigit()
+                Slider(value: $allBlinds, in: 0...100, step: 5) { editing in
+                    // the tilt: 0 closed (slats down) .. 50 open
+                    if !editing { call("cover.set_cover_tilt_position", "cover.all_blinds", ["tilt_position": Int(allBlinds / 2)]) }
+                }
+            }
+            DisclosureGroup("Each blind") {
+                ForEach(entities.keys.filter { $0.hasPrefix("cover.") && $0 != "cover.all_blinds" }.sorted { name($0) < name($1) }, id: \.self) {
+                    blindRow($0, name($0))
+                }
             }
         }
     }
@@ -190,15 +207,16 @@ struct HomeView: View {
     @ViewBuilder private var otherSection: some View {
         Section("Other") {
             if let v = state("vacuum.l50_ultra") {
-                HStack {
-                    Text("Vacuum: \(v)")
-                    Spacer()
-                    Button("Start") { call("vacuum.start", "vacuum.l50_ultra") }
-                    Button("Pause") { call("vacuum.pause", "vacuum.l50_ultra") }
-                    Button("Dock") { call("vacuum.return_to_base", "vacuum.l50_ultra") }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Vacuum: \(v.replacingOccurrences(of: "_", with: " "))")
+                    HStack {   // as the vacuum's smart button: vacuum + mop each
+                        Button("Clean kitchen") { call("script.turn_on", "script.vacuum_clean_kitchen") }
+                        Button("Clean all") { call("script.turn_on", "script.vacuum_clean_all") }
+                        Button("Return to dock") { call("vacuum.return_to_base", "vacuum.l50_ultra") }
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.footnote)
                 }
-                .buttonStyle(.bordered)
-                .font(.footnote)
             }
             ForEach(entities.keys.filter { $0.hasPrefix("humidifier.") }.sorted(), id: \.self) { e in
                 Toggle(name(e), isOn: Binding(get: { state(e) == "on" },
@@ -230,6 +248,13 @@ struct HomeView: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+
+    private func loadMap(plan: Bool) async {
+        guard let d = try? await API(creds: store.creds).rpc("app_home_map", json: ["p_plan": plan]),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let page = j["page"], !(page is NSNull) else { return }
+        mapFeed.feed(page: page, plan: j["plan"] as? String)
+        if let at = j["at"] as? String { mapFeed.at = ISO8601DateFormatter.withFractions.date(from: at) ?? ISO8601DateFormatter().date(from: at) }
     }
 
     private func load(map withMap: Bool) async {
