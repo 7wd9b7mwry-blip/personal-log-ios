@@ -36,7 +36,7 @@ struct HomeView: View {
         }
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load(map: true) }
+        .refreshable { await load(map: false); await loadMap(plan: true) }
         .task {
             await load(map: false)
             await loadMap(plan: true)

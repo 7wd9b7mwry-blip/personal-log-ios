@@ -13,7 +13,9 @@ final class MapFeed: ObservableObject {
 
     /// the page's data; the plan (a data URL) once
     func feed(page: Any, plan planB64: String?) {
-        if let p = planB64 { plan = "data:image/png;base64," + p }
+        if let p = planB64 {   // no line breaks: one inside the JavaScript string breaks the call
+            plan = "data:image/png;base64," + p.components(separatedBy: .newlines).joined()
+        }
         guard let d = try? JSONSerialization.data(withJSONObject: page), let json = String(data: d, encoding: .utf8) else { return }
         let planArg = plan.map { "\"\($0)\"" } ?? "null"
         let js = "window.pdbFeed && pdbFeed(\(json), \(planArg));"
