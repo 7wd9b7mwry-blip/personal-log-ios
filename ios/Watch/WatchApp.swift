@@ -125,6 +125,7 @@ struct ClockRow: View {
     private var statusLine: String {
         var parts = [mon.running ? "Watching" : "Habit watch off"]
         if let hr = mon.heartRate, mon.running { parts.append("\(hr) bpm") }
+        if mon.running, let q = mon.quietReason { parts.append("quiet: " + q) }
         if let p = vibes.playing { parts.append(p.label) }
         return parts.joined(separator: " · ")
     }

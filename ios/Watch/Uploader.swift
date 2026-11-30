@@ -21,6 +21,8 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var foods: [WatchFood] = []
     @Published private(set) var foodCategories: [String] = []
     private var lastNudge: Int?
+    /// Home Assistant's reason to keep habit buzzes quiet ("bed", "bathroom"), from the last poll; stale after 3 min.
+    @Published private(set) var serverQuiet: (reason: String, at: Date)?
     private var polling = false
     private var sending = false
     private let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -146,6 +148,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
             for n in j["nudges"] as? [[String: Any]] ?? [] { ChoreAlerts.shared.nudged(n) }
             if let id = j["last_id"] as? Int { lastNudge = max(id, lastNudge ?? 0) }
+            if let q = j["quiet"] as? String { serverQuiet = (reason: q, at: Date()) } else { serverQuiet = nil }
         }
     }
 

@@ -167,7 +167,20 @@ final class Monitor: NSObject, ObservableObject {
         if Date().timeIntervalSince(minuteStart) >= 60 { flushMinute() }
     }
 
+    /// Why habit buzzes are quiet now: asleep (the smart-vibes rule), or in bed / the bathroom (Home Assistant, polled
+    /// every minute; a poll older than 3 min doesn't count). nil: buzz.
+    var quietReason: String? {
+        if smart.asleep { return "asleep" }
+        if let q = Uploader.shared.serverQuiet, Date().timeIntervalSince(q.at) < 180 { return q.reason }
+        return nil
+    }
+
     private func alert(_ level: Int, region: HabitRegion, t: Int) {
+        if let why = quietReason {   // still logged, so the episode counts; no buzz
+            lastAlertRegion = region
+            record("alert_quiet", ["level": level, "region": region.name, "why": why])
+            return
+        }
         let dev = WKInterfaceDevice.current()
         switch level {
         case 1: dev.play(.directionUp)
