@@ -6,6 +6,8 @@ struct SettingsView: View {
     @ObservedObject private var watch = AppleWatch.shared
     @State private var draft = Credentials()
     @State private var testing = false
+    @State private var healthSyncing = false
+    @State private var healthResult: String?
 
     var body: some View {
         Form {
@@ -48,12 +50,22 @@ struct SettingsView: View {
                 LabeledContent("Watch app", value: watch.installed ? "installed" : (watch.paired ? "not installed" : "no watch"))
                 Button("Start habit watch on the watch") { watch.startOnWatch() }.disabled(!watch.installed)
                 Button("Send Apple Watch ECGs now") { watch.sync(store.creds) }
+                Button(healthSyncing ? "Syncing Apple Health…" : "Sync Apple Health now") {
+                    healthSyncing = true
+                    Task {
+                        await HealthSync.shared.sync(store.creds, force: true)
+                        healthResult = HealthSync.shared.lastResult
+                        healthSyncing = false
+                    }
+                }
+                .disabled(healthSyncing)
+                if let r = healthResult ?? HealthSync.shared.lastResult { Text(r).font(.footnote) }
                 if watch.ecgSent > 0 { LabeledContent("ECGs sent", value: "\(watch.ecgSent)") }
                 if let m = watch.message { Text(m).font(.footnote) }
             } header: {
                 Text("Apple Watch")
             } footer: {
-                Text("The watch app gets the database settings from here. ECGs taken on the watch are copied from Apple Health each time the app opens.")
+                Text("The watch app gets the database settings from here. ECGs, active energy, heart rate, headphone audio and physical effort are copied from Apple Health each time the app opens (Health Auto Export isn't needed).")
             }
             Section {
                 NavigationLink { LabsView() } label: { Label("Labs", systemImage: "flask") }

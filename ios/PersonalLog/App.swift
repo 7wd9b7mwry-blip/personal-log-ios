@@ -17,6 +17,7 @@ struct PersonalLogApp: App {
             if p == .active {
                 store.askForHealth()
                 AppleWatch.shared.sync(store.creds)   // the watch app's database settings, new watch ECGs
+                Task { await HealthSync.shared.sync(store.creds) }   // Apple Health, in place of Health Auto Export
                 Task { await store.refresh(); await store.flush(); await store.flushPhotos() }
                 Task {   // the Tasks tab's plan and goal progress (water, calories): not last night's when reopened
                     let c = Chores.shared
@@ -30,6 +31,7 @@ struct PersonalLogApp: App {
         .backgroundTask(.appRefresh(Self.morningTask)) {
             Self.scheduleMorningRefresh()
             await Chores.shared.refreshMorning()
+            await HealthSync.shared.sync(Credentials.load(), force: true)
         }
     }
 
