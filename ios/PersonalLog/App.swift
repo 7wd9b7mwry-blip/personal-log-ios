@@ -69,6 +69,7 @@ struct RootView: View {
         TabView {
             LogView().tabItem { Label("Log", systemImage: "square.grid.2x2") }
             ChoresView().tabItem { Label("Tasks", systemImage: "checklist") }
+            NavigationStack { HomeView() }.tabItem { Label("Home", systemImage: "house") }   // the map and the controls
             // Report holds the analysis, the media recommendations and the daily news; Food is a category of Log
             ReportView().tabItem { Label("Report", systemImage: "chart.xyaxis.line") }
             FindView().tabItem { Label("Find", systemImage: "magnifyingglass") }

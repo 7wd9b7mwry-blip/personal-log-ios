@@ -1,0 +1,240 @@
+import SwiftUI
+
+/// Home: the live people map and the controls used most, so the Home Assistant and Eight Sleep apps aren't needed
+/// (public.app_home_state / app_home_control; Home Assistant gets each call through the logger within ~2 s).
+/// The map is the logger's copy (home.map_image, every 30 s), so it shows away from home too.
+struct HomeView: View {
+    @EnvironmentObject var store: Store
+    @State private var entities: [String: [String: Any]] = [:]
+    @State private var map: UIImage?
+    @State private var mapAt: Date?
+    @State private var error: String?
+    @State private var level: Double = 0
+    @State private var head: Double = 0
+    @State private var feet: Double = 0
+    @State private var brightness: [String: Double] = [:]
+    @State private var bigMap = false
+
+    private static let bed = "sensor.daniel_s_eight_sleep_side_bed_temperature"
+
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            mapSection
+            quickSection
+            bedSection
+            lightsSection
+            blindsSection
+            otherSection
+        }
+        .navigationTitle("Home")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load(map: true) }
+        .task {
+            await load(map: true)
+            var tick = 0
+            while !Task.isCancelled {   // live while it's open: states every 5 s, the map every 30 s
+                try? await Task.sleep(for: .seconds(5))
+                tick += 1
+                await load(map: tick % 6 == 0)
+            }
+        }
+        .sheet(isPresented: $bigMap) {
+            if let map {
+                ScrollView([.horizontal, .vertical]) { Image(uiImage: map) }
+            }
+        }
+    }
+
+    // MARK: sections
+
+    @ViewBuilder private var mapSection: some View {
+        Section {
+            if let map {
+                Image(uiImage: map).resizable().scaledToFit().onTapGesture { bigMap = true }
+            } else {
+                Text("No map yet").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Map")
+        } footer: {
+            Text([state("sensor.personaldb_zone").map { "You: \($0)" }, mapAt.map { "updated \(Fmt.ago($0))" }]
+                    .compactMap { $0 }.joined(separator: " · "))
+        }
+    }
+
+    @ViewBuilder private var quickSection: some View {
+        Section {
+            HStack {
+                Button("Go to sleep") { call("script.turn_on", "script.go_to_sleep") }
+                Spacer()
+                Button("Wake up now") { call("script.turn_on", "script.wake_up_now") }
+            }
+            .buttonStyle(.bordered)
+            Toggle("Away for a few days", isOn: Binding(get: { state("input_boolean.personaldb_away") == "on" },
+                                                        set: { call($0 ? "input_boolean.turn_on" : "input_boolean.turn_off", "input_boolean.personaldb_away") }))
+        }
+    }
+
+    @ViewBuilder private var bedSection: some View {
+        Section {
+            let on = !(state("sensor.daniel_s_eight_sleep_side_bed_state_type") ?? "off").hasPrefix("off")
+            LabeledContent("Bed", value: [state("sensor.daniel_s_eight_sleep_side_bed_state_type")?.replacingOccurrences(of: ":", with: ", "),
+                                          state(Self.bed).map { "\($0)°F now" },
+                                          state("sensor.daniel_s_eight_sleep_side_target_temperature").map { "target \($0)°F" }]
+                                            .compactMap { $0 }.joined(separator: " · "))
+            HStack {
+                Button(on ? "Turn off" : "Turn on") { call(on ? "eight_sleep.side_off" : "eight_sleep.side_on", Self.bed) }
+                    .buttonStyle(.bordered)
+                Spacer()
+                Text("Level \(Int(level))").monospacedDigit()
+            }
+            Slider(value: $level, in: -100...100, step: 5) { editing in
+                if !editing { call("eight_sleep.heat_set", Self.bed, ["target": Int(level), "duration": 8 * 3600, "sleep_stage": "current"]) }
+            }
+            Picker("Base", selection: Binding(get: { state("select.sleep_pod_base_bed_preset") ?? "" },
+                                              set: { call("select.select_option", "select.sleep_pod_base_bed_preset", ["option": $0]) })) {
+                Text("Sleep").tag("sleep"); Text("Relaxing").tag("relaxing"); Text("Reading").tag("reading")
+            }
+            .pickerStyle(.segmented)
+            angle("Head", $head, 45, "number.sleep_pod_base_head_angle")
+            angle("Feet", $feet, 20, "number.sleep_pod_base_feet_angle")
+            HStack {
+                Button("Stop alarm") { call("eight_sleep.alarm_stop", Self.bed) }
+                Spacer()
+                Button("Snooze") { call("eight_sleep.alarm_snooze", Self.bed, ["duration": 9]) }
+                Spacer()
+                Button("Skip next") { call("eight_sleep.alarm_dismiss", Self.bed) }
+            }
+            .buttonStyle(.bordered)
+            .font(.footnote)
+        } header: {
+            Text("Bed")
+        } footer: {
+            Text("Level -100 (coolest) to 100 (warmest), held 8 h. Next alarm: \(nextAlarm).")
+        }
+    }
+
+    private func angle(_ label: String, _ v: Binding<Double>, _ max: Double, _ entity: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(label) \(Int(v.wrappedValue))°").font(.footnote)
+            Slider(value: v, in: 0...max, step: 1) { editing in
+                if !editing { call("number.set_value", entity, ["value": Int(v.wrappedValue)]) }
+            }
+        }
+    }
+
+    /// the room lights (the sensors' own LEDs left out)
+    private var lights: [String] {
+        entities.keys.filter { $0.hasPrefix("light.") && $0 != "light.all_lights" && !$0.contains("apollo") && !$0.contains("atom_lite") }
+            .sorted { name($0) < name($1) }
+    }
+
+    @ViewBuilder private var lightsSection: some View {
+        Section("Lights") {
+            Toggle("All lights", isOn: Binding(get: { state("light.all_lights") == "on" },
+                                               set: { call($0 ? "light.turn_on" : "light.turn_off", "light.all_lights") }))
+            ForEach(lights, id: \.self) { e in
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(name(e), isOn: Binding(get: { state(e) == "on" },
+                                                  set: { call($0 ? "light.turn_on" : "light.turn_off", e) }))
+                    if state(e) == "on" {
+                        Slider(value: Binding(get: { brightness[e] ?? 80 }, set: { brightness[e] = $0 }), in: 1...100, step: 1) { editing in
+                            if !editing { call("light.turn_on", e, ["brightness_pct": Int(brightness[e] ?? 80)]) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var blindsSection: some View {
+        Section("Blinds") {
+            blindRow("cover.all_blinds", "All blinds")
+            ForEach(entities.keys.filter { $0.hasPrefix("cover.") && $0 != "cover.all_blinds" }.sorted { name($0) < name($1) }, id: \.self) {
+                blindRow($0, name($0))
+            }
+        }
+    }
+
+    private func blindRow(_ e: String, _ label: String) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(state(e) ?? "").font(.footnote).foregroundStyle(.secondary)
+            Button("Open") { call("cover.set_cover_tilt_position", e, ["tilt_position": 50]) }.buttonStyle(.bordered)
+            Button("Close") { call("cover.close_cover_tilt", e) }.buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder private var otherSection: some View {
+        Section("Other") {
+            if let v = state("vacuum.l50_ultra") {
+                HStack {
+                    Text("Vacuum: \(v)")
+                    Spacer()
+                    Button("Start") { call("vacuum.start", "vacuum.l50_ultra") }
+                    Button("Pause") { call("vacuum.pause", "vacuum.l50_ultra") }
+                    Button("Dock") { call("vacuum.return_to_base", "vacuum.l50_ultra") }
+                }
+                .buttonStyle(.bordered)
+                .font(.footnote)
+            }
+            ForEach(entities.keys.filter { $0.hasPrefix("humidifier.") }.sorted(), id: \.self) { e in
+                Toggle(name(e), isOn: Binding(get: { state(e) == "on" },
+                                              set: { call($0 ? "humidifier.turn_on" : "humidifier.turn_off", e) }))
+            }
+        }
+    }
+
+    // MARK: data
+
+    private func state(_ e: String) -> String? { entities[e]?["state"] as? String }
+    private func name(_ e: String) -> String { (entities[e]?["name"] as? String) ?? e }
+
+    private var nextAlarm: String {
+        guard let s = state("sensor.daniel_s_eight_sleep_side_next_alarm"), let d = ISO8601DateFormatter().date(from: s) else { return "none" }
+        return d.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
+
+    private func call(_ service: String, _ entity: String, _ data: [String: Any]? = nil) {
+        Task {
+            do {
+                var args: [String: Any] = ["p_service": service, "p_entity": entity]
+                if let data { args["p_data"] = data }
+                _ = try await API(creds: store.creds).rpc("app_home_control", json: args)
+                error = nil
+                try? await Task.sleep(for: .seconds(2.5))
+                await load(map: false)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func load(map withMap: Bool) async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_home_state", json: ["p_map": withMap])
+            guard let j = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+            entities = j["entities"] as? [String: [String: Any]] ?? [:]
+            if let m = j["map"] as? [String: Any], let b = m["png"] as? String, let data = Data(base64Encoded: b, options: .ignoreUnknownCharacters) {
+                map = UIImage(data: data)
+                if let at = m["at"] as? String { mapAt = ISO8601DateFormatter.withFractions.date(from: at) ?? ISO8601DateFormatter().date(from: at) }
+            }
+            if let h = Double(state("number.sleep_pod_base_head_angle") ?? "") { head = h }
+            if let f = Double(state("number.sleep_pod_base_feet_angle") ?? "") { feet = f }
+            if let l = Double(state("sensor.daniel_s_eight_sleep_side_bed_state") ?? "") { level = l }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private extension ISO8601DateFormatter {
+    static let withFractions: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+}
