@@ -14,6 +14,8 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var pending = 0
     @Published private(set) var lastSent: Date?
     @Published private(set) var lastError: String?
+    @Published private(set) var lastPoll: Date?
+    @Published private(set) var pollError: String?
 
     private var records: [[String: Any]] = []
     private var minutes: [[String: Any]] = []
@@ -163,8 +165,16 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         Task {
             defer { polling = false }
             let body: [String: Any] = lastNudge.map { ["p_after": $0] } ?? [:]
-            guard let d = try? await rpc("app_applewatch_poll", body),
-                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+            let d: Data
+            do {
+                d = try await rpc("app_applewatch_poll", body)
+                lastPoll = Date()
+                pollError = nil
+            } catch {
+                pollError = error.localizedDescription   // shown on the Upload row (it failed silently before)
+                return
+            }
+            guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
             for n in j["nudges"] as? [[String: Any]] ?? [] { ChoreAlerts.shared.nudged(n) }
             if let id = j["last_id"] as? Int { lastNudge = max(id, lastNudge ?? 0) }
             if let q = j["quiet"] as? String { serverQuiet = (reason: q, at: Date()) } else { serverQuiet = nil }

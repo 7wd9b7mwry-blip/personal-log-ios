@@ -90,6 +90,8 @@ struct HomeView: View {
                         LabeledContent("Waiting", value: "\(up.pending)")
                         if let s = up.lastSent { LabeledContent("Sent", value: s.formatted(date: .omitted, time: .shortened)) }
                         if let e = up.lastError { Text(e).font(.footnote).foregroundStyle(.red) }
+                        if let p = up.lastPoll { LabeledContent("Server", value: p.formatted(date: .omitted, time: .shortened)) }
+                        if let e = up.pollError { Text("Server: \(e)").font(.footnote).foregroundStyle(.red) }
                     }
                 }
             }
