@@ -10,6 +10,7 @@ import HealthKit
 ///   heart_rate                per minute: average and max (workout heart rate, issue 16), de-duplicated
 ///   headphone_audio_exposure  each sample with its start and end (the audio day metrics are time-weighted)
 ///   physical_effort           each sample
+///   dietary_water             each entry (fl oz) with its app: the HidrateSpark bottles and the drinks logged here
 /// Runs on every foreground (at most every 15 min) and in the app's background refresh.
 @MainActor
 final class HealthSync {
@@ -22,6 +23,7 @@ final class HealthSync {
     private static let types: [(HKQuantityTypeIdentifier, String)] = [
         (.activeEnergyBurned, "active_energy"), (.heartRate, "heart_rate"),
         (.headphoneAudioExposure, "headphone_audio_exposure"), (.physicalEffort, "physical_effort"),
+        (.dietaryWater, "dietary_water"),
     ]
 
     func sync(_ creds: Credentials, force: Bool = false) async {
@@ -33,28 +35,49 @@ final class HealthSync {
             let read = Set(Self.types.map { HKQuantityType($0.0) as HKObjectType })
             try await health.requestAuthorization(toShare: [], read: read)
             let cal = Calendar.current
-            let from = cal.date(byAdding: .day, value: -1, to: cal.startOfDay(for: Date()))!
-            let to = Date()
-            var metrics: [[String: Any]] = []
-            if let d = try await perMinute(.activeEnergyBurned, .kilocalorie(), from, to, sum: true), !d.isEmpty {
-                metrics.append(["name": "active_energy", "units": "kcal", "data": d])
+            let today = cal.startOfDay(for: Date())
+            // the first time: the last 21 days (water had nothing since 2026-11-14; Auto Export's payloads failed from
+            // 11-21), in 3-day payloads; after that yesterday and today
+            let backfilled = UserDefaults.standard.bool(forKey: "healthBackfilled")
+            var from = cal.date(byAdding: .day, value: backfilled ? -1 : -21, to: today)!
+            var sent: [String] = []
+            while from < Date() {
+                let to = min(cal.date(byAdding: .day, value: 3, to: from)!, Date())
+                let metrics = try await payload(from, to)
+                if !metrics.isEmpty {
+                    _ = try await API(creds: creds).rpc("ingest_health_auto_export", json: ["data": ["metrics": metrics]])
+                    sent += metrics.map { "\($0["name"]!) \(($0["data"] as? [Any])?.count ?? 0)" }
+                }
+                from = to
             }
-            if let d = try await perMinute(.heartRate, HKUnit.count().unitDivided(by: .minute()), from, to, sum: false), !d.isEmpty {
-                metrics.append(["name": "heart_rate", "units": "count/min", "data": d])
-            }
-            let audio = try await samples(.headphoneAudioExposure, .decibelAWeightedSoundPressureLevel(), from, to)
-            if !audio.isEmpty { metrics.append(["name": "headphone_audio_exposure", "units": "dBASPL", "data": audio]) }
-            let effort = try await samples(.physicalEffort,
-                                           HKUnit.kilocalorie().unitDivided(by: HKUnit.hour().unitMultiplied(by: .gramUnit(with: .kilo))),
-                                           from, to)
-            if !effort.isEmpty { metrics.append(["name": "physical_effort", "units": "kcal/hr·kg", "data": effort]) }
+            UserDefaults.standard.set(true, forKey: "healthBackfilled")
             lastRun = Date()
-            guard !metrics.isEmpty else { lastResult = "nothing to send"; return }
-            _ = try await API(creds: creds).rpc("ingest_health_auto_export", json: ["data": ["metrics": metrics]])
-            lastResult = "sent \(metrics.map { "\($0["name"]!) \(($0["data"] as? [Any])?.count ?? 0)" }.joined(separator: ", "))"
+            lastResult = sent.isEmpty ? "nothing to send" : "sent " + sent.joined(separator: ", ")
         } catch {
             lastResult = "failed: \(error.localizedDescription)"
         }
+    }
+
+    /// One payload's metrics for [from, to): whole days (a payload replaces what it covers).
+    private func payload(_ from: Date, _ to: Date) async throws -> [[String: Any]] {
+        var metrics: [[String: Any]] = []
+        if let d = try await perMinute(.activeEnergyBurned, .kilocalorie(), from, to, sum: true), !d.isEmpty {
+            metrics.append(["name": "active_energy", "units": "kcal", "data": d])
+        }
+        if let d = try await perMinute(.heartRate, HKUnit.count().unitDivided(by: .minute()), from, to, sum: false), !d.isEmpty {
+            metrics.append(["name": "heart_rate", "units": "count/min", "data": d])
+        }
+        let audio = try await samples(.headphoneAudioExposure, .decibelAWeightedSoundPressureLevel(), from, to)
+        if !audio.isEmpty { metrics.append(["name": "headphone_audio_exposure", "units": "dBASPL", "data": audio]) }
+        let effort = try await samples(.physicalEffort,
+                                       HKUnit.kilocalorie().unitDivided(by: HKUnit.hour().unitMultiplied(by: .gramUnit(with: .kilo))),
+                                       from, to)
+        if !effort.isEmpty { metrics.append(["name": "physical_effort", "units": "kcal/hr·kg", "data": effort]) }
+        // water: the HidrateSpark bottles' sips and the drinks logged here, each saved to Health by its app (the
+        // water metrics had nothing since Guava stopped on 2026-11-14)
+        let water = try await samples(.dietaryWater, .fluidOunceUS(), from, to)
+        if !water.isEmpty { metrics.append(["name": "dietary_water", "units": "fl_oz_us", "data": water]) }
+        return metrics
     }
 
     /// Health Auto Export's time format, e.g. "2026-11-28 01:12:31 -0500"

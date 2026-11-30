@@ -46,7 +46,7 @@ targets:
         NSHealthUpdateUsageDescription: Water you log here (a drink's water) is saved to Apple Health, without the Shortcut.
         NSLocationWhenInUseUsageDescription: Where you are, for your places (home, work, the gym) and how long you spend there.
         NSLocationAlwaysAndWhenInUseUsageDescription: Arrivals and departures at your places in the background (iOS visits, big moves and a fence around each place; low power), in place of Overland.
-        NSHealthShareUsageDescription: The app copies the Apple Watch's ECG recordings, active energy, heart rate, headphone audio exposure and physical effort into your database.
+        NSHealthShareUsageDescription: The app copies the Apple Watch's ECG recordings, active energy, heart rate, headphone audio exposure, physical effort and water into your database.
         NSAlarmKitUsageDescription: The wake alarm rings until the morning face and hand photos are taken.
         NSRemindersFullAccessUsageDescription: The Chores tab keeps a Reminders list "Chores" with the next days' plan, to share, and marks a chore done when it is checked off there.
         NSCalendarsFullAccessUsageDescription: The Chores tab plans chores in your free time, so it reads when your calendar events are (busy times only).

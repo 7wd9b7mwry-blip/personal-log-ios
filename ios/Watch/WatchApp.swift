@@ -97,6 +97,7 @@ struct HomeView: View {
                 if p == .active {
                     proxy.scrollTo("clock", anchor: .top)
                     Uploader.shared.poll()
+                    Uploader.shared.flush()   // what's waiting goes on every open too, not only while watching
                 }
             }
         }
