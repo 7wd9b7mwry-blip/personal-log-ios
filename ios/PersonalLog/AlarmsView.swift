@@ -8,6 +8,7 @@ struct AlarmsView: View {
     @EnvironmentObject var store: Store
     @State private var data: [String: Any] = [:]
     @State private var error: String?
+    @State private var pending: [String: Task<Void, Never>] = [:]
 
     private static let names = ["monday": "Monday", "tuesday": "Tuesday", "wednesday": "Wednesday", "thursday": "Thursday",
                                 "friday": "Friday", "saturday": "Saturday", "sunday": "Sunday"]
@@ -104,14 +105,42 @@ struct AlarmsView: View {
         })
     }
 
+    /// A change is shown at once and sent after 1.2 s without another to the same field (a time wheel reports every
+    /// step it scrolls through; only where it stops goes to Home Assistant).
     private func set(_ p: [String: Any]) {
-        Task {
+        applyLocally(p)
+        let field = p.keys.sorted().joined(separator: ",") + "|" + (p["day"] as? String ?? "")
+            + ((p["minutes"] as? [String: Any])?.keys.sorted().joined(separator: ",") ?? "")
+        pending[field]?.cancel()
+        pending[field] = Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            if Task.isCancelled { return }
             do {
                 _ = try await API(creds: store.creds).rpc("app_alarm_set", json: ["p": p])
-                await load()
+                pending[field] = nil
+                if pending.isEmpty { await load() }
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+
+    /// the screen's own copy, so a picker doesn't jump back while its change waits to be sent
+    private func applyLocally(_ p: [String: Any]) {
+        if let day = p["day"] as? String, var days = data["days"] as? [[String: Any]], let i = days.firstIndex(where: { $0["day"] as? String == day }) {
+            for (k, v) in p where k != "day" { days[i][k] = v }
+            data["days"] = days
+        } else if p["one_off"] != nil, var o = data["one_off"] as? [String: Any] {
+            for (k, v) in p where k != "one_off" { o[k] = v }
+            data["one_off"] = o
+        } else if p["one_off_wind_down"] != nil, var o = data["one_off_wind_down"] as? [String: Any] {
+            for (k, v) in p where k != "one_off_wind_down" { o[k] = v }
+            data["one_off_wind_down"] = o
+        } else if let m = p["minutes"] as? [String: Any], var cur = data["minutes"] as? [String: Any] {
+            for (k, v) in m { cur[k] = v }
+            data["minutes"] = cur
+        } else if let v = p["smart_wake"] {
+            data["smart_wake"] = v
         }
     }
 
