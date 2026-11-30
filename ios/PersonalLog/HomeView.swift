@@ -25,15 +25,19 @@ struct HomeView: View {
     private static let bed = "sensor.daniel_s_eight_sleep_side_bed_temperature"
 
     var body: some View {
-        List {
+        // the map sits above the list, not in it: dragging it moved the page (2026-11-30)
+        VStack(spacing: 0) {
+            mapPane
+            List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
-            mapSection
             quickSection
             bedSection
             lightsSection
             blindsSection
             otherSection
+            }
         }
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load(map: false); await loadMap(plan: true) }
@@ -46,26 +50,33 @@ struct HomeView: View {
                 await loadMap(plan: false)
             }
         }
-        .sheet(isPresented: $bigMap) {
-            if let map {
-                ScrollView([.horizontal, .vertical]) { Image(uiImage: map) }
+        .fullScreenCover(isPresented: $bigMap) {
+            ZStack(alignment: .topTrailing) {
+                MapWebView(feed: mapFeed).ignoresSafeArea(edges: .bottom)
+                Button { bigMap = false } label: { Image(systemName: "xmark.circle.fill").font(.title) }
+                    .padding()
             }
         }
     }
 
     // MARK: sections
 
-    @ViewBuilder private var mapSection: some View {
-        Section {
+    private var mapPane: some View {
+        VStack(alignment: .leading, spacing: 4) {
             MapWebView(feed: mapFeed)
-                .frame(height: 420)
-                .listRowInsets(EdgeInsets())
-        } header: {
-            Text("Map")
-        } footer: {
-            Text([state("sensor.personaldb_zone").map { "You: \($0)" }, mapFeed.at.map { "updated \(Fmt.ago($0))" },
-                  "drag, pinch, tap anything"].compactMap { $0 }.joined(separator: " · "))
+                .frame(height: 300)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            HStack {
+                Text([state("sensor.personaldb_zone").map { "You: \($0)" }, mapFeed.at.map { "updated \(Fmt.ago($0))" }]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { bigMap = true } label: { Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right") }
+                    .font(.caption)
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
     }
 
     @ViewBuilder private var quickSection: some View {

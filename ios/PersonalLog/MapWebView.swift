@@ -6,25 +6,26 @@ import WebKit
 /// 5 s and the floor plan), so it works away from home too. Pan, pinch / double-tap to zoom, tap a person, item, tag
 /// or sensor for what's known about it, chips to show / hide kinds.
 final class MapFeed: ObservableObject {
-    weak var web: WKWebView?
+    private final class Ref { weak var web: WKWebView?; init(_ w: WKWebView) { web = w } }
+    private var webs: [Ref] = []   // the pinned map and the full-screen one share the feed
     private var plan: String?
-    private var pending: String?
+    private var last: String?
     @Published var at: Date?
 
-    /// the page's data; the plan (a data URL) once
+    func attach(_ web: WKWebView) { webs = webs.filter { $0.web != nil } + [Ref(web)] }
+
+    /// the page's data; the plan (a data URL) once, then sent along each time
     func feed(page: Any, plan planB64: String?) {
         if let p = planB64 {   // no line breaks: one inside the JavaScript string breaks the call
             plan = "data:image/png;base64," + p.components(separatedBy: .newlines).joined()
         }
         guard let d = try? JSONSerialization.data(withJSONObject: page), let json = String(data: d, encoding: .utf8) else { return }
         let planArg = plan.map { "\"\($0)\"" } ?? "null"
-        let js = "window.pdbFeed && pdbFeed(\(json), \(planArg));"
-        if let web, !web.isLoading { web.evaluateJavaScript(js) } else { pending = js }
+        last = "window.pdbFeed && pdbFeed(\(json), \(planArg));"
+        for r in webs { if let w = r.web, !w.isLoading, let js = last { w.evaluateJavaScript(js) } }
     }
 
-    func loaded() {
-        if let js = pending { web?.evaluateJavaScript(js); pending = nil }
-    }
+    func loaded(_ web: WKWebView) { if let js = last { web.evaluateJavaScript(js) } }
 }
 
 struct MapWebView: UIViewRepresentable {
@@ -41,7 +42,7 @@ struct MapWebView: UIViewRepresentable {
         web.scrollView.isScrollEnabled = false   // the page pans and zooms itself
         web.isOpaque = false
         web.backgroundColor = .clear
-        feed.web = web
+        feed.attach(web)
         if let url = Bundle.main.url(forResource: "map", withExtension: "html") {
             web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
@@ -53,6 +54,6 @@ struct MapWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         let feed: MapFeed
         init(_ feed: MapFeed) { self.feed = feed }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { feed.loaded() }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { feed.loaded(webView) }
     }
 }
