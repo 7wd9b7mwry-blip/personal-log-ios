@@ -16,7 +16,7 @@ struct IntegrationsView: View {
         let key, kind, name, detail: String
         let ok: Bool
         let last: Date?
-        let fixKind, fixNote, fixURL: String?
+        let fixKind, fixNote, fixURL, fixLabel: String?
         var id: String { key }
     }
 
@@ -24,6 +24,10 @@ struct IntegrationsView: View {
         NavigationStack {
             List {
                 if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                Section {
+                    NavigationLink { GamesView() } label: { Label("Games: who played", systemImage: "gamecontroller") }
+                    NavigationLink { AddPSNView(reload: load) } label: { Label("Add a PlayStation account", systemImage: "plus.circle") }
+                }
                 let bad = items.filter { !$0.ok }
                 if !bad.isEmpty {
                     Section("Needs attention") { ForEach(bad) { row($0) } }
@@ -77,7 +81,8 @@ struct IntegrationsView: View {
                 let fix = x["fix"] as? [String: Any]
                 return Item(key: key, kind: x["kind"] as? String ?? "", name: x["name"] as? String ?? key,
                             detail: x["detail"] as? String ?? "", ok: x["ok"] as? Bool ?? false, last: date(x["last"]),
-                            fixKind: fix?["kind"] as? String, fixNote: fix?["note"] as? String, fixURL: fix?["url"] as? String)
+                            fixKind: fix?["kind"] as? String, fixNote: fix?["note"] as? String, fixURL: fix?["url"] as? String,
+                            fixLabel: fix?["label"] as? String)
             }
             checked = date(j["checked"]) ?? Date()
             error = nil
@@ -135,6 +140,7 @@ struct IntegrationDetailView: View {
                     return
                 }
                 payload = ["code": try await PSNSignIn.code(npsso: npsso)]
+                if let l = item.fixLabel { payload["label"] = l }
             } else {
                 let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
                 payload = ["key": key]
@@ -144,6 +150,57 @@ struct IntegrationDetailView: View {
             let j = (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             let st = j["status"] as? String ?? "?"
             result = st == "success" ? "Connected, and a sync ran." : "Signed in, but the sync said: \(j["error"] as? String ?? st)"
+            await reload()
+        } catch {
+            result = "Couldn't connect: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// Another PlayStation account (e.g. a shared one): a short label, then the same sign-in as the first; it syncs as
+/// psn_<label>, and its games join the Who played list.
+struct AddPSNView: View {
+    @EnvironmentObject var store: Store
+    let reload: () async -> Void
+    @State private var label = ""
+    @State private var busy = false
+    @State private var result: String?
+    @Environment(\.openURL) private var openURL
+
+    private var valid: Bool { label.wholeMatch(of: #/[a-z][a-z0-9]{0,19}/#) != nil }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Label, e.g. brother", text: $label)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            } footer: { Text("Lowercase letters and digits.") }
+            Section("Sign in") {
+                Text("Sign in to playstation.com as that account (a private tab if another one is signed in), open the sign-in page, copy what it shows, then Paste & connect.")
+                Button("Open sign-in page") { openURL(URL(string: "https://ca.account.sony.com/api/v1/ssocookie")!) }
+                Button(busy ? "Connecting…" : "Paste & connect") { Task { await connect() } }.disabled(busy || !valid)
+            }
+            if let result { Section { Text(result) } }
+        }
+        .navigationTitle("Add PlayStation")
+    }
+
+    private func connect() async {
+        busy = true
+        defer { busy = false }
+        let raw = UIPasteboard.general.string ?? ""
+        guard let npsso = raw.firstMatch(of: #/"?npsso"?\s*:\s*"([A-Za-z0-9]+)"/#).map({ String($0.1) })
+                ?? raw.wholeMatch(of: #/\s*([A-Za-z0-9]{40,})\s*/#).map({ String($0.1) }) else {
+            result = "No npsso on the clipboard."
+            return
+        }
+        do {
+            let code = try await PSNSignIn.code(npsso: npsso)
+            let d = try await API(creds: store.creds).rpc("app_integration_connect",
+                                                          json: ["p_source": "psn", "p": ["code": code, "label": label]])
+            let j = (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            result = (j["status"] as? String) == "success" ? "Connected as PlayStation (\(label)), and a sync ran."
+                : "Signed in, but the sync said: \(j["error"] as? String ?? "?")"
             await reload()
         } catch {
             result = "Couldn't connect: \(error.localizedDescription)"

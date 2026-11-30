@@ -1,0 +1,86 @@
+import SwiftUI
+
+/// Who played each game (public.app_games / app_game_player_set): me, my brother or both, most recently played first.
+/// A brother's game is left out of my play sessions; both / unmarked count as mine.
+struct GamesView: View {
+    @EnvironmentObject var store: Store
+    @State private var games: [Game] = []
+    @State private var error: String?
+    @State private var onlyUnmarked = false
+
+    struct Game: Identifiable {
+        let family, itemId, name: String
+        let hours: Double
+        let last: Date?
+        let accounts: [String]
+        var player: String?
+        var id: String { family + ":" + itemId }
+    }
+
+    var body: some View {
+        List {
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            Toggle("Only unmarked", isOn: $onlyUnmarked)
+            ForEach($games) { $g in
+                if !onlyUnmarked || g.player == nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(g.name).font(.headline)
+                        Text(detail(g)).font(.caption).foregroundStyle(.secondary)
+                        Picker("Who", selection: Binding(get: { g.player ?? "" }, set: { v in
+                            g.player = v.isEmpty ? nil : v
+                            let game = g
+                            Task { await set(game, v) }
+                        })) {
+                            Text("Me").tag("me")
+                            Text("Brother").tag("brother")
+                            Text("Both").tag("both")
+                            Text("?").tag("")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .navigationTitle("Who played")
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func detail(_ g: Game) -> String {
+        var p = [g.family == "psn" ? "PlayStation" : "Steam", "\(g.hours.formatted(.number.precision(.fractionLength(0...1)))) h"]
+        if let l = g.last { p.append("last " + l.formatted(date: .abbreviated, time: .omitted)) }
+        let extra = g.accounts.filter { $0.hasPrefix("psn_") }.map { String($0.dropFirst(4)) }
+        if !extra.isEmpty { p.append("accounts: " + ((g.accounts.contains("psn") ? ["first"] : []) + extra).joined(separator: ", ")) }
+        return p.joined(separator: " · ")
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_games")
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let iso2 = ISO8601DateFormatter()
+            let rows = (try JSONSerialization.jsonObject(with: d)) as? [[String: Any]] ?? []
+            games = rows.compactMap { x in
+                guard let f = x["family"] as? String, let i = x["item_id"] as? String else { return nil }
+                let last = (x["last"] as? String).flatMap { iso.date(from: $0) ?? iso2.date(from: $0) }
+                return Game(family: f, itemId: i, name: x["name"] as? String ?? i,
+                            hours: (x["hours"] as? NSNumber)?.doubleValue ?? 0, last: last,
+                            accounts: x["accounts"] as? [String] ?? [], player: x["player"] as? String)
+            }
+            error = nil
+        } catch {
+            self.error = "Couldn't load: \(error.localizedDescription)"
+        }
+    }
+
+    private func set(_ g: Game, _ v: String) async {
+        do {
+            _ = try await API(creds: store.creds).rpc("app_game_player_set",
+                                                      json: ["p_family": g.family, "p_item_id": g.itemId, "p_player": v])
+        } catch {
+            self.error = "Couldn't save: \(error.localizedDescription)"
+        }
+    }
+}
