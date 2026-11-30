@@ -37,17 +37,22 @@ final class HealthSync {
             let cal = Calendar.current
             let today = cal.startOfDay(for: Date())
             // the first time: the last 21 days (water had nothing since 2026-11-14; Auto Export's payloads failed from
-            // 11-21), in 3-day payloads; after that yesterday and today
+            // 11-21), a day per payload, the progress kept after each (a big upload can outlast the reply's wait while
+            // the server takes it: before, a timeout meant starting over); after that yesterday and today
+            let doneThrough = UserDefaults.standard.object(forKey: "healthBackfilledThrough") as? Date
             let backfilled = UserDefaults.standard.bool(forKey: "healthBackfilled")
-            var from = cal.date(byAdding: .day, value: backfilled ? -1 : -21, to: today)!
+            var from = backfilled ? cal.date(byAdding: .day, value: -1, to: today)!
+                                  : max(doneThrough ?? .distantPast, cal.date(byAdding: .day, value: -21, to: today)!)
             var sent: [String] = []
             while from < Date() {
-                let to = min(cal.date(byAdding: .day, value: 3, to: from)!, Date())
+                let to = min(cal.date(byAdding: .day, value: backfilled ? 2 : 1, to: from)!, Date())
                 let metrics = try await payload(from, to)
                 if !metrics.isEmpty {
-                    _ = try await API(creds: creds).rpc("ingest_health_auto_export", json: ["data": ["metrics": metrics]])
+                    _ = try await API(creds: creds).post("/rest/v1/rpc/ingest_health_auto_export",
+                                                         json: ["data": ["metrics": metrics]], timeout: 90)
                     sent += metrics.map { "\($0["name"]!) \(($0["data"] as? [Any])?.count ?? 0)" }
                 }
+                if !backfilled, to < today { UserDefaults.standard.set(to, forKey: "healthBackfilledThrough") }
                 from = to
             }
             UserDefaults.standard.set(true, forKey: "healthBackfilled")

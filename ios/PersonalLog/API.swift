@@ -65,7 +65,7 @@ struct API {
         try await post("/functions/v1/" + name, json: json, timeout: timeout)
     }
 
-    private func post(_ path: String, json: Any, timeout: TimeInterval) async throws -> Data {
+    func post(_ path: String, json: Any, timeout: TimeInterval) async throws -> Data {
         var base = creds.url.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         guard creds.isComplete, let url = URL(string: base + path) else { throw APIError.notConfigured }
