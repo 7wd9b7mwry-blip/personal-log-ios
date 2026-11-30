@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Who played each game (public.app_games / app_game_player_set): me, my brother or both, most recently played first.
-/// A brother's game is left out of my play sessions; both / unmarked count as mine.
+/// Who played each game (public.app_games / app_game_player_set): me, someone else or both, most recently played first.
+/// Someone else's game is left out of my play sessions; both / unmarked count as mine.
 struct GamesView: View {
     @EnvironmentObject var store: Store
     @State private var games: [Game] = []
@@ -32,7 +32,7 @@ struct GamesView: View {
                             Task { await set(game, v) }
                         })) {
                             Text("Me").tag("me")
-                            Text("Brother").tag("brother")
+                            Text("Other").tag("other")
                             Text("Both").tag("both")
                             Text("?").tag("")
                         }

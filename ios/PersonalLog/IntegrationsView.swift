@@ -172,7 +172,7 @@ struct AddPSNView: View {
     var body: some View {
         Form {
             Section {
-                TextField("Label, e.g. brother", text: $label)
+                TextField("Label, e.g. shared", text: $label)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
             } footer: { Text("Lowercase letters and digits.") }
             Section("Sign in") {
