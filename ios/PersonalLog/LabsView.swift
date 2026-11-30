@@ -38,8 +38,16 @@ struct LabsView: View {
                             .foregroundStyle(v == value ? Color.accentColor : .secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(o["label"] as? String ?? v).foregroundStyle(.primary)
-                            if let s = (results[v] as? [String: Any])?["summary"] as? String {
-                                Text(s).font(.caption).foregroundStyle(.secondary)
+                            if let r = results[v] as? [String: Any] {
+                                if let top = r["top"] as? [String], !top.isEmpty {
+                                    Text((r["summary"] as? String)?.components(separatedBy: " Strongest:").first ?? "")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    ForEach(top.prefix(5), id: \.self) { t in
+                                        Text("• " + t).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                } else if let s = r["summary"] as? String {
+                                    Text(s).font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                         Spacer()

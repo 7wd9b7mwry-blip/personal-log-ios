@@ -14,6 +14,10 @@ struct HomeView: View {
     @State private var feet: Double = 0
     @State private var brightness: [String: Double] = [:]
     @State private var bigMap = false
+    // the nightly profile's levels as last set here (the integration doesn't report them back)
+    @AppStorage("bedProfileBedtime") private var bedtimeLevel = 0.0
+    @AppStorage("bedProfileEarly") private var earlyLevel = 0.0
+    @AppStorage("bedProfileLate") private var lateLevel = 0.0
 
     private static let bed = "sensor.daniel_s_eight_sleep_side_bed_temperature"
 
@@ -92,6 +96,13 @@ struct HomeView: View {
             Slider(value: $level, in: -100...100, step: 5) { editing in
                 if !editing { call("eight_sleep.heat_set", Self.bed, ["target": Int(level), "duration": 8 * 3600, "sleep_stage": "current"]) }
             }
+            DisclosureGroup("Nightly profile") {
+                profile("Bedtime", $bedtimeLevel, "bedTimeLevel")
+                profile("Early sleep", $earlyLevel, "initialSleepLevel")
+                profile("Late sleep", $lateLevel, "finalSleepLevel")
+                Text("The levels the bed follows through the night, as in the Eight Sleep app (shown as last set here).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Picker("Base", selection: Binding(get: { state("select.sleep_pod_base_bed_preset") ?? "" },
                                               set: { call("select.select_option", "select.sleep_pod_base_bed_preset", ["option": $0]) })) {
                 Text("Sleep").tag("sleep"); Text("Relaxing").tag("relaxing"); Text("Reading").tag("reading")
@@ -112,6 +123,15 @@ struct HomeView: View {
             Text("Bed")
         } footer: {
             Text("Level -100 (coolest) to 100 (warmest), held 8 h. Next alarm: \(nextAlarm).")
+        }
+    }
+
+    private func profile(_ label: String, _ v: Binding<Double>, _ stage: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(label) \(Int(v.wrappedValue))").font(.footnote).monospacedDigit()
+            Slider(value: v, in: -100...100, step: 5) { editing in
+                if !editing { call("eight_sleep.heat_set", Self.bed, ["target": Int(v.wrappedValue), "duration": 0, "sleep_stage": stage]) }
+            }
         }
     }
 
