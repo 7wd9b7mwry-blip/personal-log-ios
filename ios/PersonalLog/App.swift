@@ -66,6 +66,7 @@ struct RootView: View {
             IssuesView().tabItem { Label("Issues", systemImage: "ladybug") }
             RatingsView().tabItem { Label("Ratings", systemImage: "star") }   // my movie / show / game ratings
             MaintenanceView().tabItem { Label("Maintenance", systemImage: "wrench.and.screwdriver") }
+            IntegrationsView().tabItem { Label("Integrations", systemImage: "link") }   // what's connected, fix what isn't
             VibesView().tabItem { Label("Vibes", systemImage: "water.waves") }   // the Pebble's waves, smooth, on the phone
             NavigationStack { SettingsView() }.tabItem { Label("Settings", systemImage: "gearshape") }
         }

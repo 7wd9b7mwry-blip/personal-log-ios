@@ -1,0 +1,182 @@
+import SwiftUI
+import UIKit
+
+/// Every connection, problems first (public.app_integrations): the database's syncs (PlayStation, Oura, Withings...),
+/// the feeds that push (Pebble, Apple Watch, location) and Home Assistant's integrations. Tap one to fix it: a Home
+/// Assistant one opens its page in the Home Assistant app (Reconfigure / Re-authenticate there); PlayStation and
+/// Stremio sign in right here (public.app_integration_connect); the rest say what to do.
+struct IntegrationsView: View {
+    @EnvironmentObject var store: Store
+    @State private var items: [Item] = []
+    @State private var checked: Date?
+    @State private var error: String?
+    @State private var loading = false
+
+    struct Item: Identifiable, Hashable {
+        let key, kind, name, detail: String
+        let ok: Bool
+        let last: Date?
+        let fixKind, fixNote, fixURL: String?
+        var id: String { key }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                let bad = items.filter { !$0.ok }
+                if !bad.isEmpty {
+                    Section("Needs attention") { ForEach(bad) { row($0) } }
+                }
+                ForEach(["sync", "feed", "ha"], id: \.self) { k in
+                    let ok = items.filter { $0.ok && $0.kind == k }
+                    if !ok.isEmpty {
+                        Section(k == "sync" ? "Syncs" : k == "feed" ? "Devices" : "Home Assistant") {
+                            ForEach(ok) { row($0) }
+                        }
+                    }
+                }
+                if let checked {
+                    Text("Checked \(checked.formatted(date: .omitted, time: .shortened))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Integrations")
+            .navigationDestination(for: Item.self) { IntegrationDetailView(item: $0, reload: load) }
+            .refreshable { await load() }
+            .task { await load() }
+            .overlay { if loading && items.isEmpty { ProgressView() } }
+        }
+    }
+
+    private func row(_ i: Item) -> some View {
+        NavigationLink(value: i) {
+            HStack(spacing: 10) {
+                Image(systemName: i.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(i.ok ? Color.green : Color.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(i.name)
+                    Text(i.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+        }
+    }
+
+    func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let d = try await API(creds: store.creds).rpc("app_integrations")
+            guard let j = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let iso2 = ISO8601DateFormatter()
+            func date(_ v: Any?) -> Date? { (v as? String).flatMap { iso.date(from: $0) ?? iso2.date(from: $0) } }
+            items = (j["items"] as? [[String: Any]] ?? []).compactMap { x in
+                guard let key = x["key"] as? String else { return nil }
+                let fix = x["fix"] as? [String: Any]
+                return Item(key: key, kind: x["kind"] as? String ?? "", name: x["name"] as? String ?? key,
+                            detail: x["detail"] as? String ?? "", ok: x["ok"] as? Bool ?? false, last: date(x["last"]),
+                            fixKind: fix?["kind"] as? String, fixNote: fix?["note"] as? String, fixURL: fix?["url"] as? String)
+            }
+            checked = date(j["checked"]) ?? Date()
+            error = nil
+        } catch {
+            self.error = "Couldn't load: \(error.localizedDescription)"
+        }
+    }
+}
+
+struct IntegrationDetailView: View {
+    @EnvironmentObject var store: Store
+    let item: IntegrationsView.Item
+    let reload: () async -> Void
+    @State private var busy = false
+    @State private var result: String?
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        List {
+            Section {
+                Label(item.ok ? "Connected" : "Needs attention",
+                      systemImage: item.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(item.ok ? Color.green : Color.orange)
+                Text(item.detail)
+                if let l = item.last {
+                    LabeledContent("Last", value: l.formatted(date: .abbreviated, time: .shortened))
+                }
+            }
+            if let note = item.fixNote {
+                Section("To fix") {
+                    Text(note)
+                    if let u = item.fixURL, let url = URL(string: u) {
+                        Button(item.fixKind == "ha" ? "Open in Home Assistant" : "Open sign-in page") { openURL(url) }
+                    }
+                    if item.fixKind == "psn" || item.fixKind == "stremio" {
+                        Button(busy ? "Connecting…" : "Paste & connect") { Task { await connect() } }.disabled(busy)
+                    }
+                }
+            }
+            if let result { Section { Text(result) } }
+        }
+        .navigationTitle(item.name)
+    }
+
+    private func connect() async {
+        busy = true
+        defer { busy = false }
+        let raw = UIPasteboard.general.string ?? ""
+        do {
+            var payload: [String: Any]
+            if item.fixKind == "psn" {
+                guard let npsso = raw.firstMatch(of: #/"?npsso"?\s*:\s*"([A-Za-z0-9]+)"/#).map({ String($0.1) })
+                        ?? raw.wholeMatch(of: #/\s*([A-Za-z0-9]{40,})\s*/#).map({ String($0.1) }) else {
+                    result = "No npsso on the clipboard: open the sign-in page while signed in to playstation.com and copy what it shows."
+                    return
+                }
+                payload = ["code": try await PSNSignIn.code(npsso: npsso)]
+            } else {
+                let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                payload = ["key": key]
+            }
+            let src = item.fixKind == "psn" ? "psn" : "stremio"
+            let d = try await API(creds: store.creds).rpc("app_integration_connect", json: ["p_source": src, "p": payload])
+            let j = (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            let st = j["status"] as? String ?? "?"
+            result = st == "success" ? "Connected, and a sync ran." : "Signed in, but the sync said: \(j["error"] as? String ?? st)"
+            await reload()
+        } catch {
+            result = "Couldn't connect: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// Sony's authorize step: the npsso cookie for an authorization code (the PlayStation app's public client id; the
+/// code goes to the database, which does the token step).
+enum PSNSignIn {
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ s: URLSession, task: URLSessionTask, willPerformHTTPRedirection r: HTTPURLResponse,
+                        newRequest: URLRequest) async -> URLRequest? { nil }
+    }
+
+    struct Failed: LocalizedError { var errorDescription: String? }
+
+    static func code(npsso: String) async throws -> String {
+        var c = URLComponents(string: "https://ca.account.sony.com/api/authz/v3/oauth/authorize")!
+        c.queryItems = [.init(name: "access_type", value: "offline"),
+                        .init(name: "client_id", value: "09515159-7237-4370-9b40-3806e67c0891"),
+                        .init(name: "redirect_uri", value: "com.scee.psxandroid.scecompcall://redirect"),
+                        .init(name: "response_type", value: "code"),
+                        .init(name: "scope", value: "psn:mobile.v2.core psn:clientapp")]
+        var req = URLRequest(url: c.url!)
+        req.setValue("npsso=\(npsso)", forHTTPHeaderField: "Cookie")
+        req.httpShouldHandleCookies = false
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+        let (_, resp) = try await session.data(for: req)
+        guard let loc = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location"),
+              let code = URLComponents(string: loc)?.queryItems?.first(where: { $0.name == "code" })?.value else {
+            throw Failed(errorDescription: "PlayStation didn't accept the npsso (expired? sign in to playstation.com again and copy a fresh one)")
+        }
+        return code
+    }
+}
