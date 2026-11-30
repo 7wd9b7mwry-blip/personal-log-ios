@@ -457,11 +457,14 @@ final class Store: ObservableObject {
 
     /// Calories of the logs not sent yet (so Today counts them already).
     var pendingFoodEnergy: Double {
-        foodLogs.reduce(0) { sum, l in
-            sum + (recipes.recipes[l.name]?.items ?? []).reduce(0) { s, it in
-                guard it.kind == "food", let g = it.grams, let kcal = it.per_g?["energy"] else { return s }
-                return s + kcal * g * (it.count ?? 1) * l.servings
-            }
+        foodLogs.reduce(0) { $0 + recipeEnergy($1.name, servings: $1.servings) }
+    }
+
+    /// A recipe's calories for so many servings, from its foods (nil: none of them has calories).
+    func recipeEnergy(_ name: String, servings: Double) -> Double {
+        (recipes.recipes[name]?.items ?? []).reduce(0) { s, it in
+            guard it.kind == "food", let g = it.grams, let kcal = it.per_g?["energy"] else { return s }
+            return s + kcal * g * (it.count ?? 1) * servings
         }
     }
 

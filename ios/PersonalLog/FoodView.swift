@@ -172,6 +172,7 @@ struct RecipeSheet: View {
                             .font(.title3.monospacedDigit())
                     }
                 }
+                Section { preview }
                 Section("Logs") {
                     ForEach(Array((recipe?.items ?? []).enumerated()), id: \.offset) { _, it in
                         line(it)
@@ -190,6 +191,34 @@ struct RecipeSheet: View {
                         if let url { openURL(url) }
                     }
                 }
+            }
+        }
+    }
+
+    /// Today's calories with this log against the goal, before logging it.
+    @ViewBuilder
+    private var preview: some View {
+        let add = store.recipeEnergy(name, servings: servings)
+        let now = (store.foodDay?.totals["energy"] ?? 0) + store.pendingFoodEnergy
+        let after = now + add
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("+\(Int(add.rounded())) kcal").font(.headline.monospacedDigit())
+                Spacer()
+                if let goal = store.foodDay?.goal("energy") {
+                    Text("\(Int(now.rounded())) → \(Int(after.rounded())) / \(Int(goal))").monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    Text("\(Int(now.rounded())) → \(Int(after.rounded())) kcal").monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            if let goal = store.foodDay?.goal("energy"), goal > 0 {
+                ZStack(alignment: .leading) {
+                    ProgressView(value: min(after / goal, 1)).tint(after > goal ? Color.orange : Color.accentColor.opacity(0.45))
+                    ProgressView(value: min(now / goal, 1)).tint(Color.accentColor)
+                }
+                Text(after <= goal ? "\(Int((goal - after).rounded())) kcal left after this"
+                                   : "\(Int((after - goal).rounded())) kcal over after this")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
