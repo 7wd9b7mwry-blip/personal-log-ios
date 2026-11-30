@@ -37,6 +37,22 @@ struct AlarmsView: View {
                 Text("Replaces the next morning's time once, then turns itself off.")
             }
             Section {
+                let o = data["one_off_wind_down"] as? [String: Any] ?? [:]
+                Toggle("Use for the next evening", isOn: binding(o["on"] as? Bool ?? false) { set(["one_off_wind_down": true, "on": $0]) })
+                DatePicker("Time", selection: timeBinding(o["time"] as? String) { set(["one_off_wind_down": true, "time": $0]) },
+                           displayedComponents: .hourAndMinute)
+            } header: {
+                Text("One-off wind-down")
+            } footer: {
+                Text("Wind-down: the lights start dimming and the blinds close; a time after midnight counts for the evening before.")
+            }
+            Section("Ramps") {
+                let m = data["minutes"] as? [String: Any] ?? [:]
+                minutes("Wind-down dimming", m["wind_down"], "wind_down", 5...180)
+                minutes("Wake light", m["wake_light"], "wake_light", 0...120)
+                minutes("Blinds open before", m["blinds"], "blinds", 0...120)
+            }
+            Section {
                 Toggle("Smart wake", isOn: binding(data["smart_wake"] as? Bool ?? true) { set(["smart_wake": $0]) })
             } footer: {
                 Text("Rings a little early in light sleep, or waits out deep / REM sleep (bed mornings).")
@@ -55,12 +71,22 @@ struct AlarmsView: View {
         return VStack(alignment: .leading, spacing: 6) {
             DatePicker(Self.names[day] ?? day, selection: timeBinding(d["time"] as? String) { set(["day": day, "time": $0]) },
                        displayedComponents: .hourAndMinute)
+            DatePicker("Wind-down", selection: timeBinding(d["wind_down"] as? String) { set(["day": day, "wind_down": $0]) },
+                       displayedComponents: .hourAndMinute)
+                .font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 18) {
                 Toggle("Bed", isOn: binding(d["bed"] as? Bool ?? true) { set(["day": day, "bed": $0]) }).fixedSize()
                 Toggle("Flexible", isOn: binding(d["flexible"] as? Bool ?? false) { set(["day": day, "flexible": $0]) }).fixedSize()
             }
             .font(.footnote)
             .toggleStyle(.button)
+        }
+    }
+
+    private func minutes(_ label: String, _ v: Any?, _ key: String, _ range: ClosedRange<Int>) -> some View {
+        let n = (v as? NSNumber)?.intValue ?? 15
+        return Stepper(value: Binding(get: { n }, set: { set(["minutes": [key: $0]]) }), in: range, step: 5) {
+            LabeledContent(label, value: "\(n) min")
         }
     }
 
