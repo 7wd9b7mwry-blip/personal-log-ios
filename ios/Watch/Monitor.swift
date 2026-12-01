@@ -37,6 +37,10 @@ final class Monitor: NSObject, ObservableObject {
     private var vibratingUntil = 0
     private var lastWindow: [Int]?
     private var lastAlertRegion = HabitRegion.none
+    // Labs 'watch_habit_bouts': episodes less than boutGapMs apart are one bout, buzzed at most boutMaxBuzzes times
+    private let boutGapMs = 60_000, boutMaxBuzzes = 3
+    private var boutBuzzes = 0
+    private var lastEpisodeEndMs = Int.min / 2
     private var seq = 0
     // the current minute's sums
     private var minuteStart = Date()
@@ -168,10 +172,12 @@ final class Monitor: NSObject, ObservableObject {
             switch e {
             case .start:
                 episodesToday += 1
+                if t - lastEpisodeEndMs > boutGapMs { boutBuzzes = 0 }   // a new bout
                 var f: [String: Any] = ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence]
                 if let w = lastWindow { f["features"] = w }
                 record("episode_start", f)
             case .end:
+                lastEpisodeEndMs = t
                 record("episode_end", ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence])
             default: break
             }
@@ -194,9 +200,18 @@ final class Monitor: NSObject, ObservableObject {
             record("alert_quiet", ["level": level, "region": region.name, "why": why])
             return
         }
+        // Labs 'watch_habit_bouts' (2026-12-01): a bout of episodes (gaps under a minute) buzzes at most 3 times,
+        // rising across the bout; the first evening's 231 buzzes would have been 105. The rest are logged, not buzzed.
+        let bouts = Uploader.shared.labs["habit_bouts"] == "on"
+        if bouts && boutBuzzes >= boutMaxBuzzes {
+            lastAlertRegion = region
+            record("alert_quiet", ["level": level, "region": region.name, "why": "bout_cap"])
+            return
+        }
         // one tap, then two, then three as the episode escalates (Strong: the old rising / retry / notification)
         let dev = WKInterfaceDevice.current()
-        let n = min(max(level, 1), 3)
+        let n = bouts ? boutBuzzes + 1 : min(max(level, 1), 3)
+        if bouts { boutBuzzes += 1 }
         let p = buzzStrength.pattern(level: n)
         for (k, h) in p.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + buzzStrength.gap * Double(k)) { dev.play(h) }
@@ -206,7 +221,9 @@ final class Monitor: NSObject, ObservableObject {
         VibePlayer.shared.quietUntil = Date().addingTimeInterval(Double(ms) / 1000 + 0.2)   // over a wave; it carries on
         lastAlert = (Date(), region)
         lastAlertRegion = region
-        record("alert", ["level": level, "region": region.name, "strength": buzzStrength.rawValue])
+        var f: [String: Any] = ["level": level, "region": region.name, "strength": buzzStrength.rawValue]
+        if bouts { f["bout_buzz"] = n }
+        record("alert", f)
         Uploader.shared.flush()
     }
 

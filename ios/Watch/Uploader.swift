@@ -25,6 +25,8 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     private var lastNudge: Int?
     /// Home Assistant's reason to keep habit buzzes quiet ("bed", "bathroom"), from the last poll; stale after 3 min.
     @Published private(set) var serverQuiet: (reason: String, at: Date)?
+    /// The Labs the watch acts on (the poll's 'labs', e.g. habit_bouts: on / off); kept, so they hold offline.
+    private(set) var labs: [String: String] = UserDefaults.standard.dictionary(forKey: "labs") as? [String: String] ?? [:]
     /// The time screen's extras (applewatch.face via the poll): kept for the next open, shown while fresh.
     @Published private(set) var face: WatchFace? = UserDefaults.standard.data(forKey: "face")
         .flatMap { try? JSONDecoder().decode(WatchFace.self, from: $0) }
@@ -181,6 +183,10 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
             for n in j["nudges"] as? [[String: Any]] ?? [] { ChoreAlerts.shared.nudged(n) }
             if let id = j["last_id"] as? Int { lastNudge = max(id, lastNudge ?? 0) }
             if let q = j["quiet"] as? String { serverQuiet = (reason: q, at: Date()) } else { serverQuiet = nil }
+            if let l = j["labs"] as? [String: String] {
+                labs = l
+                UserDefaults.standard.set(l, forKey: "labs")
+            }
             if let f = j["face"] as? [String: Any], f["error"] == nil,
                let fd = try? JSONSerialization.data(withJSONObject: f),
                var wf = try? JSONDecoder().decode(WatchFace.self, from: fd) {
