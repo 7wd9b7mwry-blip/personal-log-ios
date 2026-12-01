@@ -242,7 +242,7 @@ struct FoodTodayView: View {
                             Task { await store.deleteFood(log: l.log_id); await reload() }
                         }
                         Button("Edit") {
-                            amount = FoodAmountEdit(title: l.recipe ?? "", unit: "servings", value: l.servings ?? 1, log: l.log_id)
+                            amount = FoodAmountEdit(title: l.recipe ?? "", unit: "servings", value: l.servings ?? 1, log: l.log_id, at: l.at)
                         }.tint(.blue)
                     }
                 }
@@ -267,24 +267,29 @@ struct FoodTodayView: View {
     }
 }
 
-/// What the amount sheet edits: a whole log's servings, or one food's count.
+/// What the amount sheet edits: a whole log's servings (and its time), or one food's count.
 struct FoodAmountEdit: Identifiable {
     let title: String
     let unit: String
     let value: Double
     var log: String? = nil
     var entry: Int? = nil
+    var at: Date? = nil
     var id: String { log ?? "entry \(entry ?? 0)" }
 }
 
-/// A logged amount, typed or by halves (4 pizzas -> 2: the foods and the water scale with it).
+/// A logged amount, typed or by halves (4 pizzas -> 2: the foods and the water scale with it); a whole log's time
+/// too (logged late: move it to when it was eaten, any past day, its day by the 5 AM boundary).
 struct FoodAmountView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     let edit: FoodAmountEdit
     let mirror: Bool
     @State private var value: Double = 1
+    @State private var time = Date()
     @State private var error: String?
+
+    private var timeChanged: Bool { edit.at.map { abs($0.timeIntervalSince(time)) >= 60 } ?? false }
 
     var body: some View {
         NavigationStack {
@@ -301,9 +306,14 @@ struct FoodAmountView: View {
                         Text("Change it in MacroFactor too: its copy isn't edited from here.")
                     }
                 }
+                if edit.at != nil {
+                    Section {
+                        DatePicker("Eaten", selection: $time, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
+                    }
+                }
                 if let error { Text(error).foregroundStyle(.red) }
             }
-            .navigationTitle("Amount")
+            .navigationTitle(edit.at != nil ? "Edit" : "Amount")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -311,15 +321,16 @@ struct FoodAmountView: View {
                     Button("Save") {
                         Task {
                             let e = edit.log != nil
-                                ? await store.editFood(log: edit.log, servings: value)
+                                ? await store.editFood(log: edit.log, servings: value == edit.value ? nil : value,
+                                                       at: timeChanged ? time : nil)
                                 : await store.editFood(entry: edit.entry, count: value)
                             if let e { error = e } else { dismiss() }
                         }
                     }
-                    .disabled(value == edit.value || value <= 0)
+                    .disabled((value == edit.value && !timeChanged) || value <= 0)
                 }
             }
-            .onAppear { value = edit.value }
+            .onAppear { value = edit.value; time = edit.at ?? Date() }
         }
         .presentationDetents([.medium])
     }

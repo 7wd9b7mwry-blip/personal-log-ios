@@ -628,10 +628,12 @@ final class Store: ObservableObject {
     }
 
     /// A log's servings (every food and its water scaled), or one food's amount; nil when saved, else the error.
-    func editFood(log: String? = nil, servings: Double? = nil, entry: Int? = nil, count: Double? = nil) async -> String? {
+    func editFood(log: String? = nil, servings: Double? = nil, entry: Int? = nil, count: Double? = nil,
+                  at: Date? = nil) async -> String? {
         var args: [String: Any] = [:]
         if let log { args["p_log_id"] = log }
         if let servings { args["p_servings"] = servings }
+        if let at { args["p_at"] = ISO8601DateFormatter().string(from: at) }
         if let entry { args["p_entry_id"] = entry }
         if let count { args["p_count"] = count }
         do {
