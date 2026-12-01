@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import HealthKit
 import UIKit
@@ -12,12 +13,26 @@ import UIKit
 ///   headphone_audio_exposure  each sample with its start and end (the audio day metrics are time-weighted)
 ///   physical_effort           each sample
 ///   dietary_water             each entry (fl oz) with its app: the HidrateSpark bottles and the drinks logged here
-/// Runs on every foreground (at most every 15 min) and in the app's background refresh.
+/// Everything else the Apple Watch measures (2026-12-01: the user may drop the Oura ring for the Watch), each with its
+/// device as the source so the Watch, the iPhone and Oura (it writes to Health too) stay apart (see
+/// supabase/migrations/20261201001810_watch_health_metrics.sql for the daily metrics):
+///   cumulative (steps, distance, energy, ring minutes, flights, daylight): Health's de-duplicated hourly sums
+///     (source "Apple Health") and a total per device per day
+///   discrete (resting / walking HR, HRV SDNN, HR recovery, respiratory rate, SpO2, wrist temperature, VO2 max, AFib
+///     burden, breathing disturbances, steadiness): each sample; walking / running metrics: hourly means per device;
+///     heart_rate_5min: the Watch's own heart rate per 5 min
+///   category: sleep stages (sleep_core / _deep / _rem / _awake / _in_bed / _asleep_unspecified, minutes), mindful
+///     sessions, stand hours, heart / audio / steadiness / sleep apnea notifications, state of mind (valence)
+///   workouts with their route (public.app_health_workouts)
+/// The new types' history is backfilled once from 2026-08-01 (the Watch's earlier trial and Oura overlap), 20 days a
+/// sync. Runs on every foreground (at most every 15 min), in the app's background refresh and when Health has new
+/// sleep, HRV, resting HR, wrist temperature or a workout (background delivery, hourly at most).
 @MainActor
 final class HealthSync {
     static let shared = HealthSync()
     private let health = HKHealthStore()
     private var running = false
+    private var observing = false
     private var lastRun: Date?
     private(set) var lastResult: String?
 
@@ -26,6 +41,98 @@ final class HealthSync {
         (.headphoneAudioExposure, "headphone_audio_exposure"), (.physicalEffort, "physical_effort"),
         (.dietaryWater, "dietary_water"),
     ]
+
+    private enum Kind { case cumulative, discrete, hourly }
+    private struct QType {
+        let id: HKQuantityTypeIdentifier
+        let name: String
+        let unit: HKUnit
+        let units: String
+        var scale: Double = 1
+        let kind: Kind
+    }
+
+    private static let bpm = HKUnit.count().unitDivided(by: .minute())
+    private static let mps = HKUnit.meter().unitDivided(by: .second())
+    private static let watchTypes: [QType] = [
+        QType(id: .stepCount, name: "step_count", unit: .count(), units: "count", kind: .cumulative),
+        QType(id: .distanceWalkingRunning, name: "distance_walking_running", unit: .meter(), units: "m", kind: .cumulative),
+        QType(id: .distanceCycling, name: "distance_cycling", unit: .meter(), units: "m", kind: .cumulative),
+        QType(id: .basalEnergyBurned, name: "basal_energy_burned", unit: .kilocalorie(), units: "kcal", kind: .cumulative),
+        QType(id: .appleExerciseTime, name: "apple_exercise_time", unit: .minute(), units: "min", kind: .cumulative),
+        QType(id: .appleStandTime, name: "apple_stand_time", unit: .minute(), units: "min", kind: .cumulative),
+        QType(id: .appleMoveTime, name: "apple_move_time", unit: .minute(), units: "min", kind: .cumulative),
+        QType(id: .flightsClimbed, name: "flights_climbed", unit: .count(), units: "count", kind: .cumulative),
+        QType(id: .timeInDaylight, name: "time_in_daylight", unit: .minute(), units: "min", kind: .cumulative),
+        QType(id: .restingHeartRate, name: "resting_heart_rate", unit: bpm, units: "count/min", kind: .discrete),
+        QType(id: .walkingHeartRateAverage, name: "walking_heart_rate_average", unit: bpm, units: "count/min", kind: .discrete),
+        QType(id: .heartRateVariabilitySDNN, name: "heart_rate_variability", unit: .secondUnit(with: .milli), units: "ms", kind: .discrete),
+        QType(id: .heartRateRecoveryOneMinute, name: "heart_rate_recovery_one_minute", unit: bpm, units: "count/min", kind: .discrete),
+        QType(id: .respiratoryRate, name: "respiratory_rate", unit: bpm, units: "count/min", kind: .discrete),
+        QType(id: .oxygenSaturation, name: "oxygen_saturation", unit: .percent(), units: "%", scale: 100, kind: .discrete),
+        QType(id: .appleSleepingWristTemperature, name: "apple_sleeping_wrist_temperature", unit: .degreeCelsius(), units: "degC", kind: .discrete),
+        QType(id: .vo2Max, name: "vo2_max", unit: HKUnit(from: "ml/kg*min"), units: "ml/kg*min", kind: .discrete),
+        QType(id: .atrialFibrillationBurden, name: "atrial_fibrillation_burden", unit: .percent(), units: "%", scale: 100, kind: .discrete),
+        QType(id: .appleSleepingBreathingDisturbances, name: "apple_sleeping_breathing_disturbances", unit: .count(), units: "count", kind: .discrete),
+        QType(id: .appleWalkingSteadiness, name: "apple_walking_steadiness", unit: .percent(), units: "%", scale: 100, kind: .discrete),
+        QType(id: .sixMinuteWalkTestDistance, name: "six_minute_walk_test_distance", unit: .meter(), units: "m", kind: .discrete),
+        QType(id: .walkingSpeed, name: "walking_speed", unit: mps, units: "m/s", kind: .hourly),
+        QType(id: .walkingStepLength, name: "walking_step_length", unit: .meter(), units: "m", kind: .hourly),
+        QType(id: .walkingAsymmetryPercentage, name: "walking_asymmetry_percentage", unit: .percent(), units: "%", scale: 100, kind: .hourly),
+        QType(id: .walkingDoubleSupportPercentage, name: "walking_double_support_percentage", unit: .percent(), units: "%", scale: 100, kind: .hourly),
+        QType(id: .stairAscentSpeed, name: "stair_ascent_speed", unit: mps, units: "m/s", kind: .hourly),
+        QType(id: .stairDescentSpeed, name: "stair_descent_speed", unit: mps, units: "m/s", kind: .hourly),
+        QType(id: .runningSpeed, name: "running_speed", unit: mps, units: "m/s", kind: .hourly),
+        QType(id: .runningPower, name: "running_power", unit: .watt(), units: "W", kind: .hourly),
+        QType(id: .runningStrideLength, name: "running_stride_length", unit: .meter(), units: "m", kind: .hourly),
+        QType(id: .runningVerticalOscillation, name: "running_vertical_oscillation", unit: .meterUnit(with: .centi), units: "cm", kind: .hourly),
+        QType(id: .runningGroundContactTime, name: "running_ground_contact_time", unit: .secondUnit(with: .milli), units: "ms", kind: .hourly),
+    ]
+
+    /// category types other than sleep: qty = minutes (mindful), 1 for a stood hour (0 idle), 1 per notification
+    private static let categories: [(HKCategoryTypeIdentifier, String)] = [
+        (.mindfulSession, "mindful_session"), (.appleStandHour, "apple_stand_hour"),
+        (.irregularHeartRhythmEvent, "irregular_heart_rhythm_event"), (.highHeartRateEvent, "high_heart_rate_event"),
+        (.lowHeartRateEvent, "low_heart_rate_event"), (.lowCardioFitnessEvent, "low_cardio_fitness_event"),
+        (.appleWalkingSteadinessEvent, "walking_steadiness_event"),
+        (.environmentalAudioExposureEvent, "environmental_audio_exposure_event"),
+        (.headphoneAudioExposureEvent, "headphone_audio_exposure_event"), (.sleepApneaEvent, "sleep_apnea_event"),
+    ]
+
+    /// the new types' history: from here, once
+    private static let backfillStart = DateComponents(calendar: .current, year: 2026, month: 8, day: 1).date!
+
+    private static var readTypes: Set<HKObjectType> {
+        var s = Set(types.map { HKQuantityType($0.0) as HKObjectType })
+        s.formUnion(watchTypes.map { HKQuantityType($0.id) as HKObjectType })
+        s.formUnion(categories.map { HKCategoryType($0.0) as HKObjectType })
+        s.insert(HKCategoryType(.sleepAnalysis))
+        s.insert(HKQuantityType(.environmentalAudioExposure))
+        s.insert(HKSampleType.stateOfMindType())
+        s.insert(HKObjectType.workoutType())
+        s.insert(HKSeriesType.workoutRoute())
+        return s
+    }
+
+    /// Health tells the app when these change (also in the background, hourly at most): a night's sleep, HRV, resting
+    /// HR, wrist temperature, a workout. Called at launch, so a background launch for a delivery finds its query.
+    func observe() {
+        guard !observing, HKHealthStore.isHealthDataAvailable() else { return }
+        observing = true
+        let watched: [HKSampleType] = [HKCategoryType(.sleepAnalysis), HKQuantityType(.heartRateVariabilitySDNN),
+                                       HKQuantityType(.restingHeartRate), HKQuantityType(.appleSleepingWristTemperature),
+                                       HKObjectType.workoutType()]
+        for t in watched {
+            let q = HKObserverQuery(sampleType: t, predicate: nil) { _, done, error in
+                Task { @MainActor in
+                    if error == nil { await HealthSync.shared.sync(Credentials.load()) }
+                    done()
+                }
+            }
+            health.execute(q)
+            health.enableBackgroundDelivery(for: t, frequency: .hourly) { _, _ in }
+        }
+    }
 
     func sync(_ creds: Credentials, force: Bool = false) async {
         guard !running, creds.isComplete, HKHealthStore.isHealthDataAvailable() else { return }
@@ -36,8 +143,10 @@ final class HealthSync {
         running = true
         defer { running = false }
         do {
-            let read = Set(Self.types.map { HKQuantityType($0.0) as HKObjectType })
-            try await health.requestAuthorization(toShare: [], read: read)
+            // the permission sheet only in front (new types since the last ask show it once)
+            if UIApplication.shared.applicationState == .active {
+                try await health.requestAuthorization(toShare: [], read: Self.readTypes)
+            }
             let cal = Calendar.current
             let today = cal.startOfDay(for: Date())
             // the first time: the last 21 days (water had nothing since 2026-11-14; Auto Export's payloads failed from
@@ -50,16 +159,40 @@ final class HealthSync {
             var sent: [String] = []
             while from < Date() {
                 let to = min(cal.date(byAdding: .day, value: backfilled ? 2 : 1, to: from)!, Date())
-                let metrics = try await payload(from, to)
+                var metrics = try await payload(from, to)
+                metrics += await watchPayload(from, to)
                 if !metrics.isEmpty {
                     _ = try await API(creds: creds).post("/rest/v1/rpc/ingest_health_auto_export",
                                                          json: ["data": ["metrics": metrics]], timeout: 90)
                     sent += metrics.map { "\($0["name"]!) \(($0["data"] as? [Any])?.count ?? 0)" }
                 }
+                let w = try await sendWorkouts(creds, from, to)
+                if w > 0 { sent.append("workouts \(w)") }
                 if !backfilled, to < today { UserDefaults.standard.set(to, forKey: "healthBackfilledThrough") }
                 from = to
             }
             UserDefaults.standard.set(true, forKey: "healthBackfilled")
+            // the Watch types' history, a day per payload, 20 days a sync, up to the day before yesterday (the
+            // regular payload has yesterday and today)
+            if !UserDefaults.standard.bool(forKey: "healthWatchBackfilled") {
+                var day = (UserDefaults.standard.object(forKey: "healthWatchBackfilledThrough") as? Date) ?? Self.backfillStart
+                let end = cal.date(byAdding: .day, value: -1, to: today)!
+                var n = 0
+                while day < end, n < 20 {
+                    let next = cal.date(byAdding: .day, value: 1, to: day)!
+                    let metrics = await watchPayload(day, next)
+                    if !metrics.isEmpty {
+                        _ = try await API(creds: creds).post("/rest/v1/rpc/ingest_health_auto_export",
+                                                             json: ["data": ["metrics": metrics]], timeout: 90)
+                    }
+                    _ = try await sendWorkouts(creds, day, next, always: false)
+                    UserDefaults.standard.set(next, forKey: "healthWatchBackfilledThrough")
+                    day = next
+                    n += 1
+                }
+                if day >= end { UserDefaults.standard.set(true, forKey: "healthWatchBackfilled") }
+                if n > 0 { sent.append("history \(n) days to \(day.formatted(date: .abbreviated, time: .omitted))") }
+            }
             lastRun = Date()
             lastResult = (sent.isEmpty ? "nothing to send" : "sent " + sent.joined(separator: ", "))
                 + " · " + Date().formatted(date: .omitted, time: .shortened)
@@ -87,6 +220,39 @@ final class HealthSync {
         // water metrics had nothing since Guava stopped on 2026-11-14)
         let water = try await samples(.dietaryWater, .fluidOunceUS(), from, to)
         if !water.isEmpty { metrics.append(["name": "dietary_water", "units": "fl_oz_us", "data": water]) }
+        return metrics
+    }
+
+    /// The Watch's types for [from, to). Each type on its own: one that fails (not allowed, nothing there) is left out
+    /// and the rest still go.
+    private func watchPayload(_ from: Date, _ to: Date) async -> [[String: Any]] {
+        var metrics: [[String: Any]] = []
+        func add(_ name: String, _ units: String, _ data: [[String: Any]]?) {
+            if let data, !data.isEmpty { metrics.append(["name": name, "units": units, "data": data]) }
+        }
+        for t in Self.watchTypes {
+            switch t.kind {
+            case .cumulative: add(t.name, t.units, try? await cumulative(t, from, to))
+            case .hourly: add(t.name, t.units, try? await bySource(t.id, t.unit, t.scale, from, to, minutes: 60, watchOnly: false))
+            case .discrete: add(t.name, t.units, try? await samples(t.id, t.unit, from, to, scale: t.scale))
+            }
+        }
+        // active energy per device per day (the merged per-minute sum is active_energy, above)
+        add("active_energy_by_source", "kcal",
+            (try? await cumulative(QType(id: .activeEnergyBurned, name: "active_energy_by_source", unit: .kilocalorie(),
+                                         units: "kcal", kind: .cumulative), from, to, hourly: false)))
+        add("heart_rate_5min", "count/min", try? await bySource(.heartRate, Self.bpm, 1, from, to, minutes: 5, watchOnly: true))
+        add("environmental_audio_exposure", "dBASPL",
+            try? await samples(.environmentalAudioExposure, .decibelAWeightedSoundPressureLevel(), from, to))
+        if let sleep = try? await sleepStages(from, to) {
+            for (name, rows) in sleep.sorted(by: { $0.key < $1.key }) { add(name, "min", rows) }
+        }
+        for (id, name) in Self.categories {
+            add(name, name == "mindful_session" ? "min" : "count", try? await category(id, name, from, to))
+        }
+        if let mood = try? await stateOfMind(from, to) {
+            for (name, rows) in mood.sorted(by: { $0.key < $1.key }) { add(name, "valence", rows) }
+        }
         return metrics
     }
 
@@ -132,8 +298,9 @@ final class HealthSync {
         }
     }
 
-    /// each sample with its start, end and source (the device's name)
-    private func samples(_ id: HKQuantityTypeIdentifier, _ unit: HKUnit, _ from: Date, _ to: Date) async throws -> [[String: Any]] {
+    /// each sample with its start, end and source (the device's name); qty x scale (fractions as percent)
+    private func samples(_ id: HKQuantityTypeIdentifier, _ unit: HKUnit, _ from: Date, _ to: Date,
+                         scale: Double = 1) async throws -> [[String: Any]] {
         let type = HKQuantityType(id)
         let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
         return try await withCheckedThrowingContinuation { cont in
@@ -145,12 +312,257 @@ final class HealthSync {
                 }
                 let out: [[String: Any]] = (s as? [HKQuantitySample] ?? []).map { x in
                     ["date": Self.fmt.string(from: x.startDate), "start": Self.fmt.string(from: x.startDate),
-                     "end": Self.fmt.string(from: x.endDate), "qty": x.quantity.doubleValue(for: unit),
+                     "end": Self.fmt.string(from: x.endDate), "qty": x.quantity.doubleValue(for: unit) * scale,
                      "source": x.sourceRevision.source.name]
                 }
                 cont.resume(returning: out)
             }
             health.execute(q)
+        }
+    }
+
+    /// a cumulative type: Health's de-duplicated sum per hour (source "Apple Health"; left out when hourly is false)
+    /// and each device's total per day (date the day's start, end the next)
+    private func cumulative(_ t: QType, _ from: Date, _ to: Date, hourly: Bool = true) async throws -> [[String: Any]] {
+        let type = HKQuantityType(t.id)
+        let unit = t.unit
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
+        return try await withCheckedThrowingContinuation { cont in
+            let q = HKStatisticsCollectionQuery(quantityType: type, quantitySamplePredicate: pred,
+                                                options: [.cumulativeSum, .separateBySource],
+                                                anchorDate: Calendar.current.startOfDay(for: from),
+                                                intervalComponents: DateComponents(hour: 1))
+            q.initialResultsHandler = { _, result, error in
+                if let error {
+                    if (error as? HKError)?.code == .errorNoData { cont.resume(returning: []) } else { cont.resume(throwing: error) }
+                    return
+                }
+                var out: [[String: Any]] = []
+                var perDay: [Date: [String: Double]] = [:]
+                let cal = Calendar.current
+                result?.enumerateStatistics(from: from, to: to) { s, _ in
+                    if hourly, let v = s.sumQuantity()?.doubleValue(for: unit), v > 0 {
+                        out.append(["date": Self.fmt.string(from: s.startDate), "qty": v, "source": "Apple Health"])
+                    }
+                    let day = cal.startOfDay(for: s.startDate)
+                    for src in s.sources ?? [] {
+                        if let v = s.sumQuantity(for: src)?.doubleValue(for: unit), v > 0 {
+                            perDay[day, default: [:]][src.name, default: 0] += v
+                        }
+                    }
+                }
+                for (day, bySrc) in perDay {
+                    let next = cal.date(byAdding: .day, value: 1, to: day)!
+                    for (name, v) in bySrc {
+                        out.append(["date": Self.fmt.string(from: day), "end": Self.fmt.string(from: next), "qty": v, "source": name])
+                    }
+                }
+                cont.resume(returning: out)
+            }
+            health.execute(q)
+        }
+    }
+
+    /// a discrete type's mean per device per interval (walking metrics hourly; the Watch's heart rate per 5 min)
+    private func bySource(_ id: HKQuantityTypeIdentifier, _ unit: HKUnit, _ scale: Double, _ from: Date, _ to: Date,
+                          minutes: Int, watchOnly: Bool) async throws -> [[String: Any]] {
+        let type = HKQuantityType(id)
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
+        return try await withCheckedThrowingContinuation { cont in
+            let q = HKStatisticsCollectionQuery(quantityType: type, quantitySamplePredicate: pred,
+                                                options: [.discreteAverage, .separateBySource],
+                                                anchorDate: Calendar.current.startOfDay(for: from),
+                                                intervalComponents: DateComponents(minute: minutes))
+            q.initialResultsHandler = { _, result, error in
+                if let error {
+                    if (error as? HKError)?.code == .errorNoData { cont.resume(returning: []) } else { cont.resume(throwing: error) }
+                    return
+                }
+                var out: [[String: Any]] = []
+                result?.enumerateStatistics(from: from, to: to) { s, _ in
+                    var seen = Set<String>()
+                    for src in s.sources ?? [] {
+                        if watchOnly && !src.name.localizedCaseInsensitiveContains("watch") { continue }
+                        guard !seen.contains(src.name), let v = s.averageQuantity(for: src)?.doubleValue(for: unit) else { continue }
+                        seen.insert(src.name)
+                        out.append(["date": Self.fmt.string(from: s.startDate), "qty": v * scale, "source": src.name])
+                    }
+                }
+                cont.resume(returning: out)
+            }
+            health.execute(q)
+        }
+    }
+
+    private func categorySamples(_ type: HKSampleType, _ from: Date, _ to: Date) async throws -> [HKSample] {
+        let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
+        return try await withCheckedThrowingContinuation { cont in
+            let q = HKSampleQuery(sampleType: type, predicate: pred, limit: HKObjectQueryNoLimit,
+                                  sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) { _, s, error in
+                if let error {
+                    if (error as? HKError)?.code == .errorNoData { cont.resume(returning: []) } else { cont.resume(throwing: error) }
+                    return
+                }
+                cont.resume(returning: s ?? [])
+            }
+            health.execute(q)
+        }
+    }
+
+    private func row(_ x: HKSample, _ qty: Double) -> [String: Any] {
+        ["date": Self.fmt.string(from: x.startDate), "start": Self.fmt.string(from: x.startDate),
+         "end": Self.fmt.string(from: x.endDate), "qty": qty, "source": x.sourceRevision.source.name]
+    }
+
+    /// sleep stages as their own metrics (sleep_core, ...), qty = minutes, with the device (the Watch, the iPhone's
+    /// in-bed schedule, Oura)
+    private func sleepStages(_ from: Date, _ to: Date) async throws -> [String: [[String: Any]]] {
+        let all = try await categorySamples(HKCategoryType(.sleepAnalysis), from, to)
+        var out: [String: [[String: Any]]] = [:]
+        for case let x as HKCategorySample in all {
+            let name: String
+            switch HKCategoryValueSleepAnalysis(rawValue: x.value) ?? .asleepUnspecified {
+            case .inBed: name = "sleep_in_bed"
+            case .awake: name = "sleep_awake"
+            case .asleepCore: name = "sleep_core"
+            case .asleepDeep: name = "sleep_deep"
+            case .asleepREM: name = "sleep_rem"
+            default: name = "sleep_asleep_unspecified"
+            }
+            out[name, default: []].append(row(x, x.endDate.timeIntervalSince(x.startDate) / 60))
+        }
+        return out
+    }
+
+    private func category(_ id: HKCategoryTypeIdentifier, _ name: String, _ from: Date, _ to: Date) async throws -> [[String: Any]] {
+        let all = try await categorySamples(HKCategoryType(id), from, to)
+        return all.compactMap { s -> [String: Any]? in
+            guard let x = s as? HKCategorySample else { return nil }
+            switch id {
+            case .mindfulSession: return row(x, x.endDate.timeIntervalSince(x.startDate) / 60)
+            case .appleStandHour: return row(x, x.value == HKCategoryValueAppleStandHour.stood.rawValue ? 1 : 0)
+            default: return row(x, 1)
+            }
+        }
+    }
+
+    /// State of Mind (logged in Health or the Mindfulness app): valence -1..1, daily mood and momentary emotions apart
+    private func stateOfMind(_ from: Date, _ to: Date) async throws -> [String: [[String: Any]]] {
+        let all = try await categorySamples(HKSampleType.stateOfMindType(), from, to)
+        var out: [String: [[String: Any]]] = [:]
+        for case let x as HKStateOfMind in all {
+            let name = x.kind == .dailyMood ? "state_of_mind_daily_mood" : "state_of_mind_momentary"
+            out[name, default: []].append(row(x, x.valence))
+        }
+        return out
+    }
+
+    // MARK: workouts
+
+    /// the workouts that started in [from, to), all of them (one deleted in Health goes there too); the count sent.
+    /// always: send an empty list too (the regular days); the history skips days without any
+    private func sendWorkouts(_ creds: Credentials, _ from: Date, _ to: Date, always: Bool = true) async throws -> Int {
+        guard let ws = try? await categorySamples(HKObjectType.workoutType(), from, to) else { return 0 }
+        var out: [[String: Any]] = []
+        for case let w as HKWorkout in ws {
+            var d: [String: Any] = [
+                "uuid": w.uuid.uuidString, "activity": Self.activityName(w.workoutActivityType),
+                "activity_type": Int(w.workoutActivityType.rawValue),
+                "start": Self.fmt.string(from: w.startDate), "end": Self.fmt.string(from: w.endDate),
+                "duration_s": w.duration, "source": w.sourceRevision.source.name,
+            ]
+            if let e = w.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity() {
+                d["energy_kcal"] = e.doubleValue(for: .kilocalorie())
+            }
+            for id in [HKQuantityTypeIdentifier.distanceWalkingRunning, .distanceCycling, .distanceSwimming] {
+                if let m = w.statistics(for: HKQuantityType(id))?.sumQuantity() { d["distance_m"] = m.doubleValue(for: .meter()); break }
+            }
+            if let hr = w.statistics(for: HKQuantityType(.heartRate)) {
+                if let a = hr.averageQuantity() { d["avg_hr"] = a.doubleValue(for: Self.bpm) }
+                if let m = hr.maximumQuantity() { d["max_hr"] = m.doubleValue(for: Self.bpm) }
+            }
+            if let dev = w.device { d["device"] = [dev.name, dev.model, dev.hardwareVersion].compactMap { $0 }.joined(separator: " ") }
+            if let indoor = w.metadata?[HKMetadataKeyIndoorWorkout] as? Bool { d["indoor"] = indoor }
+            var meta: [String: Any] = [:]
+            for (k, v) in w.metadata ?? [:] {
+                if let s = v as? String { meta[k] = s } else if let n = v as? NSNumber { meta[k] = n } else { meta[k] = String(describing: v) }
+            }
+            if !meta.isEmpty { d["metadata"] = meta }
+            if let r = await route(w) {
+                d["route"] = r.points
+                d["route_points"] = r.count
+            }
+            out.append(d)
+        }
+        if out.isEmpty && !always { return 0 }
+        _ = try await API(creds: creds).post("/rest/v1/rpc/app_health_workouts",
+                                             json: ["p": ["from": Self.fmt.string(from: from), "to": Self.fmt.string(from: to),
+                                                          "workouts": out]], timeout: 60)
+        return out.count
+    }
+
+    /// the route, at most a point per 5 s and 2000 points: [lat, lon, altitude m, seconds from the start]
+    private func route(_ w: HKWorkout) async -> (points: [[Double]], count: Int)? {
+        let routes = (try? await withCheckedThrowingContinuation { (cont: CheckedContinuation<[HKWorkoutRoute], Error>) in
+            let q = HKSampleQuery(sampleType: HKSeriesType.workoutRoute(), predicate: HKQuery.predicateForObjects(from: w),
+                                  limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, s, error in
+                if let error { cont.resume(throwing: error) } else { cont.resume(returning: s as? [HKWorkoutRoute] ?? []) }
+            }
+            health.execute(q)
+        }) ?? []
+        var locs: [CLLocation] = []
+        for r in routes {
+            let part = (try? await withCheckedThrowingContinuation { (cont: CheckedContinuation<[CLLocation], Error>) in
+                var acc: [CLLocation] = []
+                var finished = false
+                let q = HKWorkoutRouteQuery(route: r) { _, batch, done, error in
+                    if finished { return }
+                    if let error { finished = true; cont.resume(throwing: error); return }
+                    acc.append(contentsOf: batch ?? [])
+                    if done { finished = true; cont.resume(returning: acc) }
+                }
+                health.execute(q)
+            }) ?? []
+            locs += part
+        }
+        guard !locs.isEmpty else { return nil }
+        locs.sort { $0.timestamp < $1.timestamp }
+        var kept: [CLLocation] = []
+        for l in locs where kept.last.map({ l.timestamp.timeIntervalSince($0.timestamp) >= 5 }) ?? true { kept.append(l) }
+        if kept.count > 2000 {
+            let step = Double(kept.count) / 2000
+            kept = (0..<2000).map { kept[Int(Double($0) * step)] }
+        }
+        let t0 = w.startDate
+        let pts = kept.map { l in
+            [(l.coordinate.latitude * 1e6).rounded() / 1e6, (l.coordinate.longitude * 1e6).rounded() / 1e6,
+             (l.altitude * 10).rounded() / 10, l.timestamp.timeIntervalSince(t0).rounded()]
+        }
+        return (pts, locs.count)
+    }
+
+    private static func activityName(_ t: HKWorkoutActivityType) -> String {
+        switch t {
+        case .walking: return "walking"
+        case .running: return "running"
+        case .cycling: return "cycling"
+        case .hiking: return "hiking"
+        case .swimming: return "swimming"
+        case .traditionalStrengthTraining: return "traditional_strength_training"
+        case .functionalStrengthTraining: return "functional_strength_training"
+        case .highIntensityIntervalTraining: return "hiit"
+        case .coreTraining: return "core_training"
+        case .elliptical: return "elliptical"
+        case .rowing: return "rowing"
+        case .stairClimbing: return "stair_climbing"
+        case .yoga: return "yoga"
+        case .pilates: return "pilates"
+        case .mindAndBody: return "mind_and_body"
+        case .flexibility: return "flexibility"
+        case .cooldown: return "cooldown"
+        case .mixedCardio: return "mixed_cardio"
+        case .other: return "other"
+        default: return "type_\(t.rawValue)"
         }
     }
 }

@@ -9,7 +9,10 @@ struct PersonalLogApp: App {
     init() {
         // a background relaunch for a location event (visit, significant change, a key place's geofence) needs the
         // location manager and its delegate back before iOS hands the event over
-        MainActor.assumeIsolated { LocationSync.shared.resume(Credentials.load()) }
+        MainActor.assumeIsolated {
+            LocationSync.shared.resume(Credentials.load())
+            HealthSync.shared.observe()   // Health's new-data deliveries (sleep, HRV, workouts) need their queries at launch
+        }
     }
 
     var body: some Scene {
