@@ -25,6 +25,7 @@ struct LogView: View {
                                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                         }
                     }
+                    SupplementsSection()   // today's Morning / Night doses: Log / Skip (DoseDayView.swift)
                     Section {
                         // Food is one of the categories (its own screen, MacroFactor recipes), not a tab
                         NavigationLink(value: FoodPage()) {
@@ -54,6 +55,7 @@ struct LogView: View {
             // Food by value, its destination here at the stack's root: pushed by a plain link from inside the list, it
             // was rebuilt whenever the list refreshed and its categories sent you back to it
             .navigationDestination(for: FoodPage.self) { _ in FoodView(embedded: true) }
+            .navigationDestination(for: DoseDayPage.self) { _ in DoseDayView() }
             .navigationDestination(for: ButtonGroup.self) { g in
                 VStack(spacing: 0) {
                     TimeBar()

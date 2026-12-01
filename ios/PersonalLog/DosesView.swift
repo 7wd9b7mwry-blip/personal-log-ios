@@ -43,6 +43,11 @@ struct DosesView: View {
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            Section {
+                NavigationLink { DoseDayView() } label: {
+                    Label("Taken and skipped, by day", systemImage: "calendar")   // log / skip a dose, any day
+                }
+            }
             ForEach(groups, id: \.0) { g in
                 Section(g.0) {
                     ForEach(g.1) { d in

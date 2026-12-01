@@ -26,7 +26,7 @@ struct PersonalLogApp: App {
                 Task { await HealthSync.shared.sync(store.creds) }   // Apple Health, in place of Health Auto Export
                 LocationSync.shared.resume(store.creds)   // location, in place of Overland
                 Task { await HeadMotion.shared.resume(store.creds) }   // Labs: AirPods head tilt, only while open
-                Task { await store.refresh(); await store.flush(); await store.flushPhotos() }
+                Task { await store.refresh(); await store.flush(); await store.flushPhotos(); await BMWalkStop.shared.check(store) }
                 Task {   // the Tasks tab's plan and goal progress (water, calories): not last night's when reopened
                     let c = Chores.shared
                     if c.loadedAt == nil || Date().timeIntervalSince(c.loadedAt!) > 60 { await c.refresh() }

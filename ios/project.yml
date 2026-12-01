@@ -41,7 +41,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         LSApplicationQueriesSchemes: [shortcuts]
         NSCameraUsageDescription: The Find tab's camera search shows the PC what you are pointing at, to spot a lost item.
-        NSMotionUsageDescription: Labs "AirPods head tilt" reads your AirPods' head motion while the app is open, to count minutes with your head tilted forward (posture).
+        NSMotionUsageDescription: Labs "AirPods head tilt" reads your AirPods' head motion while the app is open, to count minutes with your head tilted forward (posture). A Bowel Movement session ends when your motion history shows you started walking.
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [morning-alarms]
         NSHealthUpdateUsageDescription: Water you log here (a drink's water) is saved to Apple Health, without the Shortcut.
@@ -88,7 +88,7 @@ targets:
         WKBackgroundModes: [workout-processing]
         NSHealthShareUsageDescription: The habit watch reads your heart rate during its session, to log it with the detections.
         NSHealthUpdateUsageDescription: The habit watch runs as a workout session so it keeps sensing with the screen off; the workout is discarded, not saved.
-        NSMotionUsageDescription: The habit watch reads the wrist's motion to detect nail biting and skin picking.
+        NSMotionUsageDescription: The habit watch reads the wrist's motion to detect nail biting and skin picking, and your steps to end a bowel movement session when you start walking.
         NSBluetoothAlwaysUsageDescription: The habit watch listens for the home's Bluetooth beacons a few seconds a minute, to tell which room you're in.
 # HabitWidgets: the watch's complications / Smart Stack widgets (ios/WatchWidgets, code ready), OFF until the App
 # Group is registered: cloud signing can't create it (2026-12-01: "No profiles for ...watchkitapp(.widgets)", the

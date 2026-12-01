@@ -139,6 +139,7 @@ final class Monitor: NSObject, ObservableObject {
         motion.deviceMotionUpdateInterval = 1.0 / Double(detector.cfg.sampleHz)
         motion.startDeviceMotionUpdates(to: motionQueue) { [weak self] m, _ in
             guard let m else { return }
+            MotionRing.shared.append(m)   // the last hour, for bowel movement windows (BMCapture.swift)
             // gravity + user acceleration = what an accelerometer reads, in g -> mG (gravity's direction, as Pebble)
             let a = HVec(x: Int(((m.gravity.x + m.userAcceleration.x) * 1000).rounded()),
                          y: Int(((m.gravity.y + m.userAcceleration.y) * 1000).rounded()),
@@ -339,6 +340,7 @@ final class Monitor: NSObject, ObservableObject {
         mMotion = 0; mGyro = 0; mN = 0; mNear = 0; mGrav = [0, 0, 0]; mHr = 0; mHrN = 0
         minuteStart = Date()
         Uploader.shared.poll()   // chore nudges
+        BMSession.shared.poll()   // bowel movement sessions / presses to capture, queued windows
         if Calendar.current.component(.minute, from: minuteStart) % 5 == 0 { Uploader.shared.flush() }
     }
 }
