@@ -40,6 +40,9 @@ final class Monitor: NSObject, ObservableObject {
     // Labs 'watch_habit_bouts': episodes less than boutGapMs apart are one bout, buzzed at most boutMaxBuzzes times
     private let boutGapMs = 60_000, boutMaxBuzzes = 3
     private var boutBuzzes = 0
+    // Labs 'watch_buzz_trial': each bout gets Light, Firm or Strong at random (nil: the picker's strength), so the
+    // daily run can compare them like the vibe trials (analysis/vibe_trials.py)
+    private var boutStrength: BuzzStrength?
     private var lastEpisodeEndMs = Int.min / 2
     private var seq = 0
     // the current minute's sums
@@ -172,7 +175,10 @@ final class Monitor: NSObject, ObservableObject {
             switch e {
             case .start:
                 episodesToday += 1
-                if t - lastEpisodeEndMs > boutGapMs { boutBuzzes = 0 }   // a new bout
+                if t - lastEpisodeEndMs > boutGapMs {   // a new bout
+                    boutBuzzes = 0
+                    boutStrength = Uploader.shared.labs["buzz_trial"] == "on" ? BuzzStrength.allCases.randomElement() : nil
+                }
                 var f: [String: Any] = ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence]
                 if let w = lastWindow { f["features"] = w }
                 record("episode_start", f)
@@ -212,17 +218,19 @@ final class Monitor: NSObject, ObservableObject {
         let dev = WKInterfaceDevice.current()
         let n = bouts ? boutBuzzes + 1 : min(max(level, 1), 3)
         if bouts { boutBuzzes += 1 }
-        let p = buzzStrength.pattern(level: n)
+        let strength = boutStrength ?? buzzStrength
+        let p = strength.pattern(level: n)
         for (k, h) in p.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + buzzStrength.gap * Double(k)) { dev.play(h) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + strength.gap * Double(k)) { dev.play(h) }
         }
-        let ms = Int(buzzStrength.gap * 1000) * p.count + 400
+        let ms = Int(strength.gap * 1000) * p.count + 400
         vibratingUntil = t + ms   // the motor shakes the accelerometer: not motion
         VibePlayer.shared.quietUntil = Date().addingTimeInterval(Double(ms) / 1000 + 0.2)   // over a wave; it carries on
         lastAlert = (Date(), region)
         lastAlertRegion = region
-        var f: [String: Any] = ["level": level, "region": region.name, "strength": buzzStrength.rawValue]
+        var f: [String: Any] = ["level": level, "region": region.name, "strength": strength.rawValue]
         if bouts { f["bout_buzz"] = n }
+        if boutStrength != nil { f["trial"] = 1 }
         record("alert", f)
         Uploader.shared.flush()
     }
