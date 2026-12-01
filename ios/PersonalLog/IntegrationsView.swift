@@ -4,7 +4,9 @@ import UIKit
 /// Every connection, problems first (public.app_integrations): the database's syncs (PlayStation, Oura, Withings...),
 /// the feeds that push (Pebble, Apple Watch, location) and Home Assistant's integrations. Tap one to fix it: a Home
 /// Assistant one opens its page in the Home Assistant app (Reconfigure / Re-authenticate there); PlayStation and
-/// Stremio sign in right here (public.app_integration_connect); the rest say what to do.
+/// Stremio sign in right here (public.app_integration_connect); the rest say what to do. Signals gone quiet (an event
+/// that used to log and stopped: the Shower log, a Screen Time shortcut) can be marked stopped on purpose or snoozed
+/// (public.app_signal_ack).
 struct IntegrationsView: View {
     @EnvironmentObject var store: Store
     @State private var items: [Item] = []
@@ -17,6 +19,7 @@ struct IntegrationsView: View {
         let ok: Bool
         let last: Date?
         let fixKind, fixNote, fixURL, fixLabel: String?
+        var signal: String? = nil
         var id: String { key }
     }
 
@@ -32,10 +35,10 @@ struct IntegrationsView: View {
                 if !bad.isEmpty {
                     Section("Needs attention") { ForEach(bad) { row($0) } }
                 }
-                ForEach(["sync", "feed", "ha"], id: \.self) { k in
+                ForEach(["sync", "feed", "ha", "signal"], id: \.self) { k in
                     let ok = items.filter { $0.ok && $0.kind == k }
                     if !ok.isEmpty {
-                        Section(k == "sync" ? "Syncs" : k == "feed" ? "Devices" : "Home Assistant") {
+                        Section(k == "sync" ? "Syncs" : k == "feed" ? "Devices" : k == "ha" ? "Home Assistant" : "Signals") {
                             ForEach(ok) { row($0) }
                         }
                     }
@@ -82,7 +85,7 @@ struct IntegrationsView: View {
                 return Item(key: key, kind: x["kind"] as? String ?? "", name: x["name"] as? String ?? key,
                             detail: x["detail"] as? String ?? "", ok: x["ok"] as? Bool ?? false, last: date(x["last"]),
                             fixKind: fix?["kind"] as? String, fixNote: fix?["note"] as? String, fixURL: fix?["url"] as? String,
-                            fixLabel: fix?["label"] as? String)
+                            fixLabel: fix?["label"] as? String, signal: fix?["signal"] as? String)
             }
             checked = date(j["checked"]) ?? Date()
             error = nil
@@ -115,16 +118,32 @@ struct IntegrationDetailView: View {
                 Section("To fix") {
                     Text(note)
                     if let u = item.fixURL, let url = URL(string: u) {
-                        Button(item.fixKind == "ha" ? "Open in Home Assistant" : "Open sign-in page") { openURL(url) }
+                        Button(item.fixKind == "ha" || item.fixKind == "signal" ? "Open in Home Assistant" : "Open sign-in page") { openURL(url) }
                     }
                     if item.fixKind == "psn" || item.fixKind == "stremio" {
                         Button(busy ? "Connecting…" : "Paste & connect") { Task { await connect() } }.disabled(busy)
+                    }
+                    if item.fixKind == "signal", let s = item.signal {
+                        Button("Stopped on purpose") { Task { await ack(s, "retired") } }.disabled(busy)
+                        Button("Snooze a week") { Task { await ack(s, "snoozed") } }.disabled(busy)
                     }
                 }
             }
             if let result { Section { Text(result) } }
         }
         .navigationTitle(item.name)
+    }
+
+    private func ack(_ signal: String, _ status: String) async {
+        busy = true
+        defer { busy = false }
+        do {
+            _ = try await API(creds: store.creds).rpc("app_signal_ack", json: ["p_name": signal, "p_status": status, "p_days": 7])
+            result = status == "retired" ? "Marked stopped: it's off the list until it logs again." : "Snoozed for a week."
+            await reload()
+        } catch {
+            result = "Couldn't save: \(error.localizedDescription)"
+        }
     }
 
     private func connect() async {
