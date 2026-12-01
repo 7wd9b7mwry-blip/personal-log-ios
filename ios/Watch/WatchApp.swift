@@ -7,6 +7,15 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
     func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
         Task { @MainActor in await Monitor.shared.start() }
     }
+
+    /// Relaunched with a session still live (the app ended mid-session): take it back (Monitor.recovered), so it is
+    /// never left for the system to save as a workout.
+    func handleActiveWorkoutRecovery() {
+        HKHealthStore().recoverActiveWorkoutSession { session, _ in
+            guard let session else { return }
+            Task { @MainActor in Monitor.shared.recovered(session) }
+        }
+    }
 }
 
 @main

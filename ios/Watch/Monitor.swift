@@ -86,6 +86,7 @@ final class Monitor: NSObject, ObservableObject {
             let s = try HKWorkoutSession(healthStore: health, configuration: conf)
             let b = s.associatedWorkoutBuilder()
             b.dataSource = HKLiveWorkoutDataSource(healthStore: health, workoutConfiguration: conf)
+            let energy = applyEnergyLab(b)
             s.delegate = self
             b.delegate = self
             session = s
@@ -96,11 +97,50 @@ final class Monitor: NSObject, ObservableObject {
             Beacons.shared.start()
             running = true
             status = "Watching"
-            record("session_start", ["battery": battery])
+            record("session_start", ["battery": battery, "energy": energy])
             Uploader.shared.flush()
         } catch {
             status = "Couldn't start: \(error.localizedDescription)"
         }
+    }
+
+    /// Labs 'watch_session_energy' (the poll's labs.session_no_energy): the session's data source stops collecting
+    /// active / basal energy, so the workout builder doesn't write Apple's flat ~4.1 kcal/min floor (apple_health
+    /// .flat_energy_minutes). Exercise-minute credit comes with any workout session: no API turns it off. Returns
+    /// "off" (not collected) or "on", recorded with the session start for the Lab's comparison.
+    private func applyEnergyLab(_ b: HKLiveWorkoutBuilder) -> String {
+        guard Uploader.shared.labs["session_no_energy"] == "on", let ds = b.dataSource else { return "on" }
+        ds.disableCollection(for: HKQuantityType(.activeEnergyBurned))
+        ds.disableCollection(for: HKQuantityType(.basalEnergyBurned))
+        return "off"
+    }
+
+    /// watchOS relaunched the app after it ended mid-session (a crash or the system ending it): the session is still
+    /// live. Before, nothing took it back, and the system later saved it as a Mind and Body workout (11-30 11:22-15:54,
+    /// 12-01 8:56-13:45 reached Health; Oura imported them as activity). Now it carries on as the habit watch; one
+    /// started meanwhile wins and the recovered one is ended and discarded.
+    func recovered(_ s: HKWorkoutSession) {
+        let b = s.associatedWorkoutBuilder()
+        if running {
+            s.end()
+            Task { try? await b.endCollection(at: Date()); b.discardWorkout() }
+            record("session_recovered", ["kept": false])
+            return
+        }
+        if b.dataSource == nil {
+            b.dataSource = HKLiveWorkoutDataSource(healthStore: health, workoutConfiguration: s.workoutConfiguration)
+        }
+        let energy = applyEnergyLab(b)
+        s.delegate = self
+        b.delegate = self
+        session = s
+        builder = b
+        startMotion()
+        Beacons.shared.start()
+        running = true
+        status = "Watching"
+        record("session_recovered", ["kept": true, "battery": battery, "energy": energy])
+        Uploader.shared.flush()
     }
 
     func stop(_ why: String = "user") {
