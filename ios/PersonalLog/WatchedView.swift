@@ -16,6 +16,7 @@ struct WatchedView: View {
     @State private var query = ""
     @State private var results: [Title] = []
     @State private var looking: Title?
+    @Environment(\.openURL) private var openURL
     @State private var error: String?
 
     struct Title: Identifiable {
@@ -72,9 +73,12 @@ struct WatchedView: View {
         }
 
         var isGame: Bool { kind == "game" }
+        /// A YouTube video (Labs 'media_youtube_recs'): it opens in YouTube instead of the title sheet.
+        var isVideo: Bool { id.hasPrefix("yt:") }
+        var youtubeURL: URL? { isVideo ? URL(string: "https://www.youtube.com/watch?v=" + id.dropFirst(3)) : nil }
 
         var subtitle: String {
-            [kind == "series" ? "Show" : isGame ? "Game" : "Movie", year].compactMap { $0 }.joined(separator: " · ")
+            [kind == "series" ? "Show" : isGame ? "Game" : isVideo ? "Video" : "Movie", year].compactMap { $0 }.joined(separator: " · ")
         }
 
         /// What people think, in one line: IMDb, Rotten Tomatoes (critics / audience), Steam review %, effect on me.
@@ -159,6 +163,7 @@ struct WatchedView: View {
         case "shows": return "tv"
         case "movies": return "film"
         case "games": return "gamecontroller"
+        case "videos": return "play.rectangle"
         default: return "sparkles"
         }
     }
@@ -174,7 +179,9 @@ struct WatchedView: View {
                     aiPicks(l["list"] as? String ?? "films", title: "AI picks", live: l["items"] as? [[String: Any]] ?? [])
                     skipCard(l["list"] as? String ?? "films")
                     crossCard(l["list"] as? String ?? "")
-                    Card(title: "Ranking", intro: "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
+                    Card(title: "Ranking", intro: l["list"] as? String == "videos"
+                         ? "0-100: how much of that channel's videos you finish, and how close it is to the videos you finished. Tap one to open it in YouTube."
+                         : "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
                         ForEach(items) { t in rankRow(t) }
                     }
                 }
@@ -297,7 +304,7 @@ struct WatchedView: View {
     }
 
     private func rankRow(_ t: Title) -> some View {
-        Button { looking = t } label: {
+        Button { if let u = t.youtubeURL { openURL(u) } else { looking = t } } label: {
             CardLine {
                 HStack(alignment: .top) {
                     Text("\(t.rank ?? 0)").font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.muted)
@@ -319,7 +326,7 @@ struct WatchedView: View {
             }
         }
         .buttonStyle(.plain)
-        .contextMenu { Button("Seen it: rate", systemImage: "star") { rating = t } }
+        .contextMenu { if !t.isVideo { Button("Seen it: rate", systemImage: "star") { rating = t } } }
     }
 
     /// Stremio's catalog (movies, shows) and Steam's store search (games), no keys.
