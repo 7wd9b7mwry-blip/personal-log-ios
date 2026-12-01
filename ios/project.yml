@@ -59,8 +59,6 @@ targets:
     platform: watchOS
     sources:
       - Watch
-    dependencies:
-      - target: HabitWidgets   # its complications, embedded in PlugIns/
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}.watchkitapp
@@ -69,14 +67,14 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES
-    # HealthKit: the workout session, heart rate; the App Group: the last face, for the complications. Written by
-    # XcodeGen with the real bundle id (the CI's ad-hoc signature uses this file as is, so no $(...) in it).
+    # HealthKit: the workout session, heart rate. Written by XcodeGen (the CI's ad-hoc signature uses this file as
+    # is, so no $(...) in it). The complications (HabitWidgets, below) also need the App Group here:
+    #   com.apple.security.application-groups: ["group.${BUNDLE_ID}"]
     entitlements:
       path: Watch/Watch.entitlements
       properties:
         com.apple.developer.healthkit: true
         com.apple.developer.healthkit.access: []
-        com.apple.security.application-groups: ["group.${BUNDLE_ID}"]
     info:
       path: Watch/Info.plist
       properties:
@@ -87,36 +85,40 @@ targets:
         WKApplication: true
         WKCompanionAppBundleIdentifier: ${BUNDLE_ID}
         WKBackgroundModes: [workout-processing]
-        PDBAppGroup: group.${BUNDLE_ID}
         NSHealthShareUsageDescription: The habit watch reads your heart rate during its session, to log it with the detections.
         NSHealthUpdateUsageDescription: The habit watch runs as a workout session so it keeps sensing with the screen off; the workout is discarded, not saved.
         NSMotionUsageDescription: The habit watch reads the wrist's motion to detect nail biting and skin picking.
         NSBluetoothAlwaysUsageDescription: The habit watch listens for the home's Bluetooth beacons a few seconds a minute, to tell which room you're in.
-  HabitWidgets:
-    # The watch's complications / Smart Stack widgets (2026-12-01): next chore or event, water, calories, room, from
-    # the face the watch app shares through the App Group (ios/WatchWidgets).
-    type: app-extension
-    platform: watchOS
-    sources:
-      - WatchWidgets
-      - path: Watch/WatchFace.swift
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}.watchkitapp.widgets
-        PRODUCT_NAME: HabitWidgets
-        GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_STYLE: Automatic
-        SKIP_INSTALL: YES
-    entitlements:
-      path: WatchWidgets/WatchWidgets.entitlements
-      properties:
-        com.apple.security.application-groups: ["group.${BUNDLE_ID}"]
-    info:
-      path: WatchWidgets/Info.plist
-      properties:
-        CFBundleDisplayName: Habits
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        PDBAppGroup: group.${BUNDLE_ID}
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+# HabitWidgets: the watch's complications / Smart Stack widgets (ios/WatchWidgets, code ready), OFF until the App
+# Group is registered: cloud signing can't create it (2026-12-01: "No profiles for ...watchkitapp(.widgets)", the
+# export failed). To turn on: register group.<bundle id> in the Apple Developer portal (Identifiers > App Groups),
+# enable App Groups with it on <bundle id>.watchkitapp, then uncomment this target, the App Group line in HabitWatch's
+# entitlements, its PDBAppGroup info key (PDBAppGroup: group.${BUNDLE_ID}) and its dependency (- target: HabitWidgets).
+#   HabitWidgets:
+#     # The watch's complications / Smart Stack widgets (2026-12-01): next chore or event, water, calories, room, from
+#     # the face the watch app shares through the App Group (ios/WatchWidgets).
+#     type: app-extension
+#     platform: watchOS
+#     sources:
+#       - WatchWidgets
+#       - path: Watch/WatchFace.swift
+#     settings:
+#       base:
+#         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}.watchkitapp.widgets
+#         PRODUCT_NAME: HabitWidgets
+#         GENERATE_INFOPLIST_FILE: NO
+#         CODE_SIGN_STYLE: Automatic
+#         SKIP_INSTALL: YES
+#     entitlements:
+#       path: WatchWidgets/WatchWidgets.entitlements
+#       properties:
+#         com.apple.security.application-groups: ["group.${BUNDLE_ID}"]
+#     info:
+#       path: WatchWidgets/Info.plist
+#       properties:
+#         CFBundleDisplayName: Habits
+#         CFBundleShortVersionString: $(MARKETING_VERSION)
+#         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+#         PDBAppGroup: group.${BUNDLE_ID}
+#         NSExtension:
+#           NSExtensionPointIdentifier: com.apple.widgetkit-extension
