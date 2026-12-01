@@ -416,9 +416,15 @@ final class Store: ObservableObject {
         let api = API(creds: creds)
         Task { _ = try? await api.rpc("app_recipe_used", json: ["p_name": name]) }   // for the usual-first order
         Task { await flushFood() }
-        if !(foodDay?.mirror_macrofactor ?? false), saveWater(name, servings: servings, at: at) { return nil }
+        // off MacroFactor the Shortcut isn't used at all: the water is in our log (the analysis counts it from there) and
+        // goes to Apple Health from the app when it may write it
+        if !(foodDay?.mirror_macrofactor ?? false) {
+            _ = recipeInput(name, servings: servings, at: at)   // queues the recipe's habit amounts
+            saveWater(name, servings: servings, at: at, queueHabits: false)
+            return nil
+        }
         guard let text = recipeInput(name, servings: servings, at: at) else { return nil }
-        return (foodDay?.mirror_macrofactor ?? false) || recipeHasWater(name) ? shortcutURL(config.foodShortcut, input: text) : nil
+        return shortcutURL(config.foodShortcut, input: text)
     }
 
     /// Water goes to Apple Health from the app (HealthKit) once that's allowed; until then through the Shortcut.
@@ -441,11 +447,27 @@ final class Store: ObservableObject {
         health.requestAuthorization(toShare: [waterType], read: []) { _, _ in }
     }
 
-    /// A recipe's water written straight to Apple Health: true when it has water and that's allowed (then the
-    /// Shortcut isn't needed off MacroFactor), false when it has none or the app may not write it.
+    /// A recipe's water written straight to Apple Health: true when it has water and that's allowed, false when it has
+    /// none or the app may not write it. Not asked yet: asks (the system sheet) and saves once allowed; turned off:
+    /// says where to turn it on (the water is in our log either way).
+    @discardableResult
     private func saveWater(_ name: String, servings: Double, at: Date, queueHabits: Bool = true) -> Bool {
         let oz = (recipes.recipes[name]?.items ?? []).filter { $0.kind == "water" }.reduce(0) { $0 + ($1.fl_oz ?? 0) } * servings
-        guard oz > 0, canWriteWater else { return false }
+        guard oz > 0, HKHealthStore.isHealthDataAvailable() else { return false }
+        if !canWriteWater {
+            if health.authorizationStatus(for: waterType) == .notDetermined {
+                health.requestAuthorization(toShare: [waterType], read: []) { [weak self] ok, _ in
+                    Task { @MainActor in
+                        guard ok, let self, self.canWriteWater else { return }
+                        self.saveWater(name, servings: servings, at: at, queueHabits: false)
+                    }
+                }
+            } else if UserDefaults.standard.string(forKey: "waterDeniedNote") != dayKey(Date()) {
+                UserDefaults.standard.set(dayKey(Date()), forKey: "waterDeniedNote")
+                message = "Water is in your log. To also send it to Apple Health: Settings > Health > Data Access & Devices > Log > Water."
+            }
+            return false
+        }
         if queueHabits { _ = recipeInput(name, servings: servings, at: at) }   // its habit amounts are queued there
         let sample = HKQuantitySample(type: waterType, quantity: HKQuantity(unit: .literUnit(with: .milli), doubleValue: (oz * 29.5735).rounded()),
                                       start: at, end: at, metadata: [HKMetadataKeyFoodType: name])
@@ -748,8 +770,11 @@ final class Store: ObservableObject {
         foodLogs.append(FoodLog(name: config.officeFood, servings: 1, at: now, source: "office"))
         write("food_logs.json", foodLogs)
         Task { await flushFood() }
-        if !(foodDay?.mirror_macrofactor ?? false), saveWater(config.officeFood, servings: 1, at: now, queueHabits: false) { return none }
-        return (foodDay?.mirror_macrofactor ?? false) || recipeHasWater(config.officeFood) ? text : none
+        if !(foodDay?.mirror_macrofactor ?? false) {   // off MacroFactor the Shortcut gets nothing to log (see logRecipe)
+            saveWater(config.officeFood, servings: 1, at: now, queueHabits: false)
+            return none
+        }
+        return text
     }
 
     private func shortcutURL(_ shortcut: String, input: String) -> URL? {
