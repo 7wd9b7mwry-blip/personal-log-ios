@@ -18,6 +18,7 @@ struct WatchedView: View {
     @State private var looking: Title?
     @Environment(\.openURL) private var openURL
     @State private var error: String?
+    @State private var loads = 0   // bumped by each load, so the across-kinds card reloads with the page
 
     struct Title: Identifiable {
         let id: String
@@ -126,6 +127,7 @@ struct WatchedView: View {
                     }
                     aiPicks("all", title: "For you", live: lists.flatMap { $0["items"] as? [[String: Any]] ?? [] })
                     skipCard("all")
+                    AcrossKindsCard(version: loads) { t in looking = t }
                     Card(title: "Reports") {
                         ForEach(lists.indices, id: \.self) { k in
                             NavigationLink(value: k) {
@@ -366,6 +368,7 @@ struct WatchedView: View {
         } catch {
             self.error = error.localizedDescription
         }
+        loads += 1
         // the AI picks for each list: made on the PC after each daily report (asked for here if they're missing)
         for list in ["all", "shows", "movies", "games"] {
             if let d = try? await API(creds: store.creds).function("app-insight", json: ["page": "watched", "list": list], timeout: 30),
@@ -718,5 +721,70 @@ struct CardLine<Content: View>: View {
         .padding(.vertical, 9)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
         .contentShape(Rectangle())
+    }
+}
+
+/// Labs 'recs_unified' (public.app_recommendations): the top picks of every kind in one card, each with why: movies,
+/// shows, games (the combined rankings), YouTube (Labs 'media_youtube_recs'), podcasts (Labs 'media_podcast_recs',
+/// scripts/podcast_recs.py) and the books / audiobooks I started and left (Apple Books, Audible). Hidden while the lab
+/// is off. A movie, show or game opens its title sheet; a video or podcast opens in its app.
+struct AcrossKindsCard: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.openURL) private var openURL
+    var version = 0
+    var open: (WatchedView.Title) -> Void
+    @State private var sections: [[String: Any]] = []
+
+    var body: some View {
+        Group {
+            if sections.contains(where: { !(($0["items"] as? [Any]) ?? []).isEmpty }) {
+                Card(title: "Across kinds", intro: "The top picks of each kind, and what you started and left") {
+                    ForEach(sections.indices, id: \.self) { k in
+                        let items = sections[k]["items"] as? [[String: Any]] ?? []
+                        if !items.isEmpty {
+                            Label(sections[k]["label"] as? String ?? "?", systemImage: Self.icon(sections[k]["kind"] as? String))
+                                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
+                                .padding(.top, k == 0 ? 0 : 8).padding(.bottom, 2)
+                            ForEach(items.indices, id: \.self) { i in row(items[i]) }
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: version) { await load() }
+    }
+
+    static func icon(_ kind: String?) -> String {
+        switch kind {
+        case "series": return "tv"
+        case "movie": return "film"
+        case "game": return "gamecontroller"
+        case "video": return "play.rectangle"
+        case "podcast": return "mic"
+        case "book": return "book"
+        default: return "sparkles"
+        }
+    }
+
+    private func row(_ j: [String: Any]) -> some View {
+        let t = WatchedView.Title(j)
+        let url = (j["url"] as? String).flatMap(URL.init(string:))
+        let sub = [j["channel"] as? String, t.year, (t.combined).map { "\($0)" }].compactMap { $0 }.joined(separator: " · ")
+        return Button {
+            if let url { openURL(url) } else if ["movie", "series", "game"].contains(t.kind) { open(t) }
+        } label: {
+            CardLine {
+                Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(2)
+                if !sub.isEmpty { Muted(text: sub) }
+                if let why = t.why, !why.isEmpty { Muted(text: why).lineLimit(2) }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func load() async {
+        guard let d = try? await API(creds: store.creds).rpc("app_recommendations"),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+        sections = (j["enabled"] as? Bool ?? false) ? (j["sections"] as? [[String: Any]] ?? []) : []
     }
 }
