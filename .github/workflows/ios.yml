@@ -75,12 +75,18 @@ jobs:
           # the archive is unsigned (no development profile), so its entitlements (HealthKit) go on with an ad-hoc
           # signature here; the export re-signs for distribution with them, and automatic signing adds the capability
           # the watch app inside first (HealthKit for its workout session), then the app around it
-          WATCH="$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app/Watch/HabitWatch.app"
-          # its complications first (the App Group), innermost bundle first
+          APP="$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app"
+          WATCH="$APP/Watch/HabitWatch.app"
           WIDGETS="$WATCH/PlugIns/HabitWidgets.appex"
-          if [ -d "$WIDGETS" ]; then codesign -f -s - --entitlements WatchWidgets/WatchWidgets.entitlements "$WIDGETS"; else echo "no widget extension in the watch app"; fi
-          if [ -d "$WATCH" ]; then codesign -f -s - --entitlements Watch/Watch.entitlements "$WATCH"; else echo "no watch app in the archive"; ls "$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app"; fi
-          codesign -f -s - --entitlements PersonalLog/PersonalLog.entitlements             "$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app"
+          # the watch app and its complications share a Keychain group, written $(AppIdentifierPrefix)<bundle>.shared;
+          # an ad-hoc signature takes the file as written, so a copy with the team id filled in
+          ent() { sed "s/\$(AppIdentifierPrefix)/$APPLE_TEAM_ID./g" "$1" > "$RUNNER_TEMP/$(basename "$1")"; echo "$RUNNER_TEMP/$(basename "$1")"; }
+          sign() {   # innermost bundle first: the complications, the watch app ($1: its entitlements), the app
+            if [ -d "$WIDGETS" ]; then codesign -f -s - --entitlements "$(ent WatchWidgets/WatchWidgets.entitlements)" "$WIDGETS"; else echo "no widget extension in the watch app"; fi
+            if [ -d "$WATCH" ]; then codesign -f -s - --entitlements "$1" "$WATCH"; else echo "no watch app in the archive"; ls "$APP"; fi
+            codesign -f -s - --entitlements PersonalLog/PersonalLog.entitlements "$APP"
+          }
+          sign "$(ent Watch/Watch.entitlements)"
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -92,6 +98,19 @@ jobs:
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict></plist>
           EOF
-          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/PersonalLog.xcarchive" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}"
+          export_upload() {
+            rm -rf "$RUNNER_TEMP/export"
+            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/PersonalLog.xcarchive" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}"
+          }
+          if ! export_upload; then
+            # cloud signing couldn't sign the complications (a new bundle id, 2026-12-01): ship the rest without them
+            # and without the watch's Keychain group, as the builds before
+            echo "::warning::export failed; retrying without the watch complications (HabitWidgets)"
+            rm -rf "$WIDGETS"
+            W="$(ent Watch/Watch.entitlements)"
+            /usr/libexec/PlistBuddy -c "Delete :keychain-access-groups" "$W" || true
+            sign "$W"
+            export_upload
+          fi
           rm -f "$KEY"

@@ -15,6 +15,7 @@ final class Store: ObservableObject {
     @Published var queue: [OutEvent] = []
     @Published var foodLogs: [FoodLog] = []         // recipes logged, not yet in the food log (food_logs.json)
     @Published var foodDay: FoodDay?                // today's food log (app_food_day)
+    @Published var foodSuggest: [FoodSuggestion] = []   // what to eat next (app_food_suggest)
     private var foodFlushing = false
     @Published var recent: [OutEvent] = []          // the last taps, newest first (sent or not)
     @Published var running: [String: Date] = [:]
@@ -509,6 +510,16 @@ final class Store: ObservableObject {
         guard let d = await fetchFoodDay(nil) else { return }
         foodDay = d
         write("food_day.json", foodDay)
+        await loadFoodSuggest()
+    }
+
+    /// The recipes that best fill what's left of today's calories (public.app_food_suggest, best first).
+    func loadFoodSuggest() async {
+        guard creds.isComplete,
+              let data = try? await API(creds: creds).rpc("app_food_suggest", json: ["p_limit": 3]),
+              let s = try? JSONDecoder().decode([FoodSuggestion].self, from: data)
+        else { return }
+        foodSuggest = s
     }
 
     /// One day's food log (public.app_food_day; nil = today, by the day boundary).

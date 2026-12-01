@@ -208,4 +208,9 @@ enum Fmt {
     static func amount(_ v: Double) -> String {
         v == v.rounded() ? String(Int(v)) : String(format: "%g", v)
     }
+
+    /// Dollars: $0.64, $12.50, $783.
+    static func usd(_ v: Double) -> String {
+        v >= 100 ? String(format: "$%.0f", v) : String(format: "$%.2f", v)
+    }
 }

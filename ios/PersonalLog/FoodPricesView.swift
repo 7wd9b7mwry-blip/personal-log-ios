@@ -1,0 +1,251 @@
+import SwiftUI
+
+/// The food prices (public.app_food_prices): every priced food and every food eaten in the last 90 days, with what it
+/// cost over them; estimates until you set your own.
+struct FoodPrices: Codable {
+    struct Food: Codable, Hashable, Identifiable {
+        let key: String
+        let title: String
+        let usd_per_100kcal: Double?
+        let usd_per_100g: Double?
+        let usd_each: Double?
+        let each_unit: String?
+        let bought: String?
+        let note: String?
+        let source: String?
+        let logs_90d: Int
+        let kcal_90d: Double
+        let cost_90d: Double?
+        let per_25g_protein: Double?
+        var id: String { key }
+        var priced: Bool { usd_per_100kcal != nil || usd_per_100g != nil || usd_each != nil }
+
+        /// "$1.00 / 100 kcal", "$0.70 each", ...
+        var priceText: String {
+            var parts: [String] = []
+            if let v = usd_per_100kcal { parts.append("\(Fmt.usd(v)) / 100 kcal") }
+            if let v = usd_per_100g { parts.append("\(Fmt.usd(v)) / 100 g") }
+            if let v = usd_each { parts.append("\(Fmt.usd(v)) " + (each_unit.map { "a \($0)" } ?? "each")) }
+            return parts.isEmpty ? "no price" : parts.joined(separator: " · ")
+        }
+    }
+    struct Last30: Codable, Hashable {
+        let days: Int?
+        let avg_cost: Double?
+        let per_100kcal: Double?
+    }
+    let office_food_free: Bool
+    let last_30: Last30?
+    let foods: [Food]
+}
+
+extension Store {
+    func fetchFoodPrices() async -> FoodPrices? {
+        guard creds.isComplete, let data = try? await API(creds: creds).rpc("app_food_prices") else { return nil }
+        do {
+            return try JSONDecoder().decode(FoodPrices.self, from: data)
+        } catch {
+            message = "Prices: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    /// Sets a food's price (any of the three; nil clears it); nil when saved, else the error.
+    func setFoodPrice(title: String, per100kcal: Double?, per100g: Double?, each: Double?, eachUnit: String?,
+                      note: String?) async -> String? {
+        let args: [String: Any] = ["p_title": title, "p_usd_per_100kcal": per100kcal ?? NSNull(),
+                                   "p_usd_per_100g": per100g ?? NSNull(), "p_usd_each": each ?? NSNull(),
+                                   "p_each_unit": eachUnit ?? NSNull(), "p_note": note ?? NSNull()]
+        do {
+            _ = try await API(creds: creds).rpc("app_food_price_set", json: args)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func deleteFoodPrice(key: String) async {
+        _ = try? await API(creds: creds).rpc("app_food_price_delete", json: ["p_key": key])
+    }
+
+    func setOfficeFoodFree(_ free: Bool) async {
+        _ = try? await API(creds: creds).rpc("app_food_office_free", json: ["p_free": free])
+    }
+}
+
+/// Every food with its price and what it cost over the last 90 days (most first); tap to edit, swipe to remove a
+/// price; the office food free or not.
+struct FoodPricesView: View {
+    @EnvironmentObject var store: Store
+    @State private var prices: FoodPrices?
+    @State private var search = ""
+    @State private var editing: FoodPriceEdit?
+    @State private var officeFree = true
+
+    private func load() async {
+        prices = await store.fetchFoodPrices()
+        if let p = prices { officeFree = p.office_food_free }
+    }
+
+    private func shown(_ priced: Bool) -> [FoodPrices.Food] {
+        (prices?.foods ?? []).filter { $0.priced == priced && (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)) }
+    }
+
+    var body: some View {
+        List {
+            if let l = prices?.last_30, let avg = l.avg_cost {
+                Section {
+                    LabeledContent("A day, last 30 days") { Text(Fmt.usd(avg)) }
+                    if let k = l.per_100kcal { LabeledContent("Per 100 kcal") { Text(Fmt.usd(k)) } }
+                } footer: { Text("Over \(l.days ?? 0) logged days with most of their calories priced.") }
+            }
+            Section {
+                Toggle("Office food is free", isOn: $officeFree)
+                    .onChange(of: officeFree) { _, v in
+                        guard v != prices?.office_food_free else { return }
+                        Task { await store.setOfficeFoodFree(v); await load() }
+                    }
+            }
+            let missing = shown(false)
+            if !missing.isEmpty {
+                Section("No price yet") {
+                    ForEach(missing) { f in
+                        Button { editing = FoodPriceEdit(title: f.title, food: f) } label: { row(f) }
+                            .foregroundStyle(.primary)
+                    }
+                }
+            }
+            Section("Priced") {
+                ForEach(shown(true)) { f in
+                    Button { editing = FoodPriceEdit(title: f.title, food: f) } label: { row(f) }
+                        .foregroundStyle(.primary)
+                        .swipeActions {
+                            Button("Remove", role: .destructive) {
+                                Task { await store.deleteFoodPrice(key: f.key); await load() }
+                            }
+                        }
+                }
+            }
+        }
+        .navigationTitle("Prices")
+        .searchable(text: $search)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { editing = FoodPriceEdit(title: "") } label: { Image(systemName: "plus") }
+            }
+        }
+        .sheet(item: $editing, onDismiss: { Task { await load() } }) { e in FoodPriceView(edit: e) }
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func row(_ f: FoodPrices.Food) -> some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(f.title)
+                Text(f.priceText + (f.source == "user" ? " · yours" : f.priced ? " · estimate" : ""))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            VStack(alignment: .trailing) {
+                if let c = f.cost_90d { Text(Fmt.usd(c)) }
+                Text("\(f.logs_90d)× in 90 days").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// What the price sheet edits: a food by name (from the log or the Prices list; empty = a new one).
+struct FoodPriceEdit: Identifiable {
+    let title: String
+    var food: FoodPrices.Food? = nil
+    var id: String { "price " + title }
+}
+
+/// One food's price: per 100 kcal (most foods: a logged amount's calories set its cost), per 100 g (low-calorie
+/// foods with grams) or each (per log, or per unit like a capsule).
+struct FoodPriceView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let edit: FoodPriceEdit
+    @State private var title = ""
+    @State private var per100kcal = ""
+    @State private var per100g = ""
+    @State private var each = ""
+    @State private var eachUnit = ""
+    @State private var note = ""
+    @State private var error: String?
+    @State private var loaded = false
+
+    private func num(_ s: String) -> Double? {
+        Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "$", with: ""))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if edit.title.isEmpty {
+                    Section { TextField("Food name, as logged", text: $title) }
+                }
+                Section {
+                    field("Per 100 kcal", $per100kcal)
+                    field("Per 100 g", $per100g)
+                    field("Each", $each)
+                    TextField("each = per (capsule, tablet…; empty: per log)", text: $eachUnit)
+                } header: { Text(edit.title.isEmpty ? "Price" : edit.title) } footer: {
+                    Text("Dollars. Per 100 kcal covers most foods; per 100 g or each is for ones with few calories "
+                         + "(a can, a coffee, pills). Restaurant or delivery food: what you paid, fees and tip in.")
+                }
+                Section { TextField("Note", text: $note) }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle("Price")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            let name = edit.title.isEmpty ? title.trimmingCharacters(in: .whitespaces) : edit.title
+                            let u = eachUnit.trimmingCharacters(in: .whitespaces)
+                            let n = note.trimmingCharacters(in: .whitespaces)
+                            if let e = await store.setFoodPrice(title: name, per100kcal: num(per100kcal), per100g: num(per100g),
+                                                                each: num(each), eachUnit: u.isEmpty ? nil : u,
+                                                                note: n.isEmpty ? nil : n) {
+                                error = e
+                            } else {
+                                dismiss()
+                            }
+                        }
+                    }
+                    .disabled(num(per100kcal) == nil && num(per100g) == nil && num(each) == nil
+                              || (edit.title.isEmpty && title.trimmingCharacters(in: .whitespaces).isEmpty))
+                }
+            }
+            .task {
+                guard !loaded else { return }
+                loaded = true
+                var f = edit.food
+                if f == nil, !edit.title.isEmpty {   // from the log: look the food up
+                    f = await store.fetchFoodPrices()?.foods.first { $0.title.caseInsensitiveCompare(edit.title) == .orderedSame }
+                }
+                if let f {
+                    per100kcal = f.usd_per_100kcal.map { String(format: "%.2f", $0) } ?? ""
+                    per100g = f.usd_per_100g.map { String(format: "%.2f", $0) } ?? ""
+                    each = f.usd_each.map { String(format: "%.2f", $0) } ?? ""
+                    eachUnit = f.each_unit ?? ""
+                    note = f.note ?? ""
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func field(_ label: String, _ value: Binding<String>) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            TextField("—", text: value).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 90)
+        }
+    }
+}

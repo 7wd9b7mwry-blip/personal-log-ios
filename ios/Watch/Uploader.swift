@@ -51,6 +51,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         }
         pending = records.count + minutes.count + foodLogs.count
         configured = Self.creds() != nil
+        if let c = Self.creds() { SharedFace.saveLogin(url: c.url, key: c.key, token: c.token) }
         if WCSession.isSupported() {
             WCSession.default.delegate = self
             WCSession.default.activate()
@@ -232,6 +233,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         guard let u = ctx["url"] as? String, let k = ctx["key"] as? String, let t = ctx["token"] as? String,
               !u.isEmpty, !k.isEmpty, !t.isEmpty else { return }
         Keychain.set("url", u); Keychain.set("key", k); Keychain.set("token", t)
+        SharedFace.saveLogin(url: u, key: k, token: t)   // for the complications' own refresh
         // a copy outside the Keychain too, in case the watch's Keychain refuses them (the read falls back to it)
         UserDefaults.standard.set(["url": u, "key": k, "token": t], forKey: "dbSettings")
         configured = Self.creds() != nil

@@ -124,6 +124,7 @@ struct PlanItem: Identifiable, Hashable {
     let late: Bool
     let moved: Bool
     let reason: String
+    let note: String?                 // why / what to do (prediction chores: Labs predict_*)
     var id: String { "\(choreId)-\(start.timeIntervalSince1970)" }
 
     init?(_ j: [String: Any]) {
@@ -138,6 +139,7 @@ struct PlanItem: Identifiable, Hashable {
         late = j["late"] as? Bool ?? false
         moved = j["moved"] as? Bool ?? false
         reason = j["reason"] as? String ?? ""
+        note = j["note"] as? String
     }
 }
 
@@ -719,6 +721,7 @@ struct ChoresView: View {
                     if it.reason == "overdue" { Text("overdue").foregroundStyle(.red) }
                 }
                 .font(.caption).foregroundStyle(.secondary)
+                if let n = it.note, !n.isEmpty { Text(n).font(.caption).foregroundStyle(.secondary) }
                 if today, let p = chores.progress[it.choreId] { GoalBar(p: p) }
             }
             .contentShape(Rectangle())

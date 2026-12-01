@@ -11,14 +11,14 @@ struct FoodView: View {
 
     var embedded = false   // a category of the Log tab (pushed there), not a tab of its own
 
-    struct Choice: Identifiable { let name: String; var id: String { name } }
+    struct Choice: Identifiable { let name: String; var servings = 1.0; var id: String { name } }
     struct Subgroup: Hashable { let category: String; let name: String? }   // nil: the recipes in none
 
     var body: some View {
         Group {
             if embedded { content } else { NavigationStack { content } }
         }
-        .sheet(item: $chosen) { c in RecipeSheet(name: c.name) }
+        .sheet(item: $chosen) { c in RecipeSheet(name: c.name, startServings: c.servings) }
         .sheet(isPresented: $askAI) { AskAIView(kind: "food") { await store.refresh() } }
     }
 
@@ -30,6 +30,19 @@ struct FoodView: View {
             List {
                 if search.isEmpty {
                     Section { NavigationLink { FoodTodayView() } label: { FoodTodayRow() } }
+                    if !store.foodSuggest.isEmpty {
+                        Section("Suggested next") {
+                            ForEach(store.foodSuggest) { s in
+                                Button { chosen = Choice(name: s.recipe, servings: s.servings) } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(s.servings == 1 ? s.recipe : "\(s.recipe) x\(Fmt.amount(s.servings))")
+                                            .foregroundStyle(Color.primary)
+                                        Text(s.why).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // categories first; tap one for its recipes
                     ForEach(store.recipes.sections(matching: ""), id: \.0) { category, names in
                         NavigationLink { categoryPage(category) } label: {
@@ -163,6 +176,7 @@ struct RecipeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     let name: String
+    var startServings = 1.0
     @State private var servings = 1.0
 
     var body: some View {
@@ -186,6 +200,7 @@ struct RecipeSheet: View {
             }
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { servings = startServings }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

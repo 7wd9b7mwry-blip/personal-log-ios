@@ -12,6 +12,16 @@ struct FoodLog: Codable, Hashable, Identifiable {
 
 /// A day of the food log (public.app_food_day): each recipe log with its foods, the totals, the targets and what is
 /// left of them.
+/// One suggestion from public.app_food_suggest: a recipe, how many servings, and why.
+struct FoodSuggestion: Codable, Hashable, Identifiable {
+    let recipe: String
+    let servings: Double
+    let kcal: Double
+    let protein: Double
+    let why: String
+    var id: String { recipe }
+}
+
 struct FoodDay: Codable {
     struct Item: Codable, Hashable, Identifiable {
         let id: Int
@@ -22,6 +32,7 @@ struct FoodDay: Codable {
         let energy: Double?
         let protein: Double?
         let water_ml: Double?
+        var cost: Double? = nil   // estimated dollars (food.price); nil = no price
     }
     struct Log: Codable, Hashable, Identifiable {
         let log_id: String
@@ -32,6 +43,7 @@ struct FoodDay: Codable {
         let energy: Double?
         let protein: Double?
         let water_ml: Double?
+        var cost: Double? = nil
         let items: [Item]
         var id: String { log_id }
     }
@@ -50,6 +62,8 @@ struct FoodDay: Codable {
     let left: [String: Double]
     let mirror_macrofactor: Bool
     let logs: [Log]
+    var cost: Double? = nil                // the day's estimated cost
+    var cost_priced_share: Double? = nil   // the share of its calories with a price
 
     func goal(_ k: String) -> Double? { target[k] ?? nil }
 }
@@ -140,11 +154,18 @@ struct FoodTodayView: View {
     @EnvironmentObject var store: Store
     @State private var editing = false
     @State private var amount: FoodAmountEdit?
+    @State private var pricing: FoodPriceEdit?
     @State private var day = LogDay.today()
     @State private var other: FoodDay?   // a past day's log
 
     private var isToday: Bool { day == LogDay.today() }
     private var shown: FoodDay? { isToday ? store.foodDay : other }
+
+    /// "$30.26", or "$22.10 · 85% priced" when some of the day's calories have no price.
+    private func costText(_ cost: Double, share: Double?) -> String {
+        guard let share, share < 0.995 else { return Fmt.usd(cost) }
+        return Fmt.usd(cost) + " · \(Int((share * 100).rounded()))% priced"
+    }
 
     private func reload() async {
         if isToday {
@@ -174,6 +195,9 @@ struct FoodTodayView: View {
                     }
                     if let w = d.totals["water_ml"], w > 0 {
                         LabeledContent("Water (from recipes)") { Text("\(Fmt.amount((w / 29.5735).rounded())) fl oz") }
+                    }
+                    if let c = d.cost, !d.logs.isEmpty {
+                        LabeledContent("Cost (estimated)") { Text(costText(c, share: d.cost_priced_share)) }
                     }
                 } footer: {
                     if let t = d.tdee {
@@ -212,7 +236,12 @@ struct FoodTodayView: View {
                                         Text("\(Fmt.amount(it.count ?? 0)) × \(it.serving ?? "")").font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
-                                    Text(it.energy.map { "\(Int($0)) kcal" } ?? "?").foregroundStyle(.secondary)
+                                    VStack(alignment: .trailing) {
+                                        Text(it.energy.map { "\(Int($0)) kcal" } ?? "?").foregroundStyle(.secondary)
+                                        if it.kind == "food" {
+                                            Text(it.cost.map { Fmt.usd($0) } ?? "no price").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
                                 }
                             }
                             .swipeActions {
@@ -224,6 +253,9 @@ struct FoodTodayView: View {
                                         amount = FoodAmountEdit(title: it.title ?? "", unit: it.serving ?? "", value: c, entry: it.id)
                                     }.tint(.blue)
                                 }
+                                if it.kind == "food", let t = it.title {
+                                    Button("Price") { pricing = FoodPriceEdit(title: t) }.tint(.green)
+                                }
                             }
                         }
                     } label: {
@@ -234,7 +266,10 @@ struct FoodTodayView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text("\(Int(l.energy ?? 0)) kcal").foregroundStyle(.secondary)
+                            VStack(alignment: .trailing) {
+                                Text("\(Int(l.energy ?? 0)) kcal").foregroundStyle(.secondary)
+                                if let c = l.cost, c > 0 { Text(Fmt.usd(c)).font(.caption).foregroundStyle(.secondary) }
+                            }
                         }
                     }
                     .swipeActions {
@@ -247,6 +282,9 @@ struct FoodTodayView: View {
                     }
                 }
             }
+            Section {
+                NavigationLink { FoodPricesView() } label: { Label("Prices", systemImage: "dollarsign.circle") }
+            } footer: { Text("Estimated cost per food; edit one to use your own price.") }
         }
         .overlay {
             if !isToday && (shown?.logs.isEmpty ?? true) {
@@ -262,6 +300,7 @@ struct FoodTodayView: View {
         .sheet(item: $amount, onDismiss: { Task { await reload() } }) { a in
             FoodAmountView(edit: a, mirror: shown?.mirror_macrofactor ?? false)
         }
+        .sheet(item: $pricing, onDismiss: { Task { await reload() } }) { p in FoodPriceView(edit: p) }
         .refreshable { await reload() }
         .task(id: day) { await reload() }
     }

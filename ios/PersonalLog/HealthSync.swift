@@ -22,7 +22,9 @@ import UIKit
 ///     burden, breathing disturbances, steadiness): each sample; walking / running metrics: hourly means per device;
 ///     heart_rate_5min: the Watch's own heart rate per 5 min
 ///   category: sleep stages (sleep_core / _deep / _rem / _awake / _in_bed / _asleep_unspecified, minutes), mindful
-///     sessions, stand hours, heart / audio / steadiness / sleep apnea notifications, state of mind (valence)
+///     sessions, stand hours, heart / audio / steadiness / sleep apnea notifications, state of mind (valence),
+///     handwashing and toothbrushing (seconds each)
+///   also AirPods hearing protection (environmental_sound_reduction, dB) and falls (number_of_times_fallen)
 ///   workouts with their route (public.app_health_workouts)
 /// The new types' history is backfilled once from 2026-08-01 (the Watch's earlier trial and Oura overlap), 20 days a
 /// sync. Runs on every foreground (at most every 15 min), in the app's background refresh and when Health has new
@@ -76,6 +78,8 @@ final class HealthSync {
         QType(id: .appleSleepingBreathingDisturbances, name: "apple_sleeping_breathing_disturbances", unit: .count(), units: "count", kind: .discrete),
         QType(id: .appleWalkingSteadiness, name: "apple_walking_steadiness", unit: .percent(), units: "%", scale: 100, kind: .discrete),
         QType(id: .sixMinuteWalkTestDistance, name: "six_minute_walk_test_distance", unit: .meter(), units: "m", kind: .discrete),
+        QType(id: .environmentalSoundReduction, name: "environmental_sound_reduction", unit: .decibelAWeightedSoundPressureLevel(), units: "dB", kind: .discrete),
+        QType(id: .numberOfTimesFallen, name: "number_of_times_fallen", unit: .count(), units: "count", kind: .discrete),
         QType(id: .walkingSpeed, name: "walking_speed", unit: mps, units: "m/s", kind: .hourly),
         QType(id: .walkingStepLength, name: "walking_step_length", unit: .meter(), units: "m", kind: .hourly),
         QType(id: .walkingAsymmetryPercentage, name: "walking_asymmetry_percentage", unit: .percent(), units: "%", scale: 100, kind: .hourly),
@@ -89,7 +93,8 @@ final class HealthSync {
         QType(id: .runningGroundContactTime, name: "running_ground_contact_time", unit: .secondUnit(with: .milli), units: "ms", kind: .hourly),
     ]
 
-    /// category types other than sleep: qty = minutes (mindful), 1 for a stood hour (0 idle), 1 per notification
+    /// category types other than sleep: qty = minutes (mindful), seconds (handwashing, toothbrushing), 1 for a stood
+    /// hour (0 idle), 1 per notification
     private static let categories: [(HKCategoryTypeIdentifier, String)] = [
         (.mindfulSession, "mindful_session"), (.appleStandHour, "apple_stand_hour"),
         (.irregularHeartRhythmEvent, "irregular_heart_rhythm_event"), (.highHeartRateEvent, "high_heart_rate_event"),
@@ -97,6 +102,7 @@ final class HealthSync {
         (.appleWalkingSteadinessEvent, "walking_steadiness_event"),
         (.environmentalAudioExposureEvent, "environmental_audio_exposure_event"),
         (.headphoneAudioExposureEvent, "headphone_audio_exposure_event"), (.sleepApneaEvent, "sleep_apnea_event"),
+        (.handwashingEvent, "handwashing_event"), (.toothbrushingEvent, "toothbrushing_event"),
     ]
 
     /// the new types' history: from here, once
@@ -248,7 +254,8 @@ final class HealthSync {
             for (name, rows) in sleep.sorted(by: { $0.key < $1.key }) { add(name, "min", rows) }
         }
         for (id, name) in Self.categories {
-            add(name, name == "mindful_session" ? "min" : "count", try? await category(id, name, from, to))
+            let units = name == "mindful_session" ? "min" : (id == .handwashingEvent || id == .toothbrushingEvent) ? "s" : "count"
+            add(name, units, try? await category(id, name, from, to))
         }
         if let mood = try? await stateOfMind(from, to) {
             for (name, rows) in mood.sorted(by: { $0.key < $1.key }) { add(name, "valence", rows) }
@@ -440,6 +447,7 @@ final class HealthSync {
             guard let x = s as? HKCategorySample else { return nil }
             switch id {
             case .mindfulSession: return row(x, x.endDate.timeIntervalSince(x.startDate) / 60)
+            case .handwashingEvent, .toothbrushingEvent: return row(x, x.endDate.timeIntervalSince(x.startDate))
             case .appleStandHour: return row(x, x.value == HKCategoryValueAppleStandHour.stood.rawValue ? 1 : 0)
             default: return row(x, 1)
             }
