@@ -117,15 +117,18 @@ struct ClockRow: View {
     @ObservedObject var vibes = VibePlayer.shared
     @ObservedObject var up = Uploader.shared
 
+    // one line each, nothing wraps (2026-11-30: the first layout ran off a Watch 10's screen): the clock, day +
+    // weather, calories / water / battery in compact numbers, the next chore or event (its title truncates, the
+    // time doesn't), and the room ahead of the habit status
     var body: some View {
         TimelineView(.everyMinute) { ctx in
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(ctx.date, format: .dateTime.hour().minute())
-                    .font(.system(size: 60, weight: .semibold, design: .rounded))
+                    .font(.system(size: 52, weight: .semibold, design: .rounded))
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
                 let f = face(ctx.date)
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     Text(ctx.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
                         .foregroundStyle(.secondary)
                     if let f, let t = f.tempF {
@@ -133,10 +136,10 @@ struct ClockRow: View {
                             .symbolRenderingMode(.multicolor)
                     }
                 }
-                .font(.footnote).lineLimit(1).minimumScaleFactor(0.7)
-                HStack(spacing: 8) {
+                .font(.caption).lineLimit(1).minimumScaleFactor(0.6)
+                HStack(spacing: 6) {
                     if let f, let k = f.kcal {
-                        Label("\(k)" + (f.kcalTarget.map { "/\($0)" } ?? ""), systemImage: "flame.fill")
+                        Label(kilo(k) + (f.kcalTarget.map { "/" + kilo($0) } ?? ""), systemImage: "flame.fill")
                             .foregroundStyle(.orange)
                     }
                     if let f, let w = f.waterMl {
@@ -146,16 +149,16 @@ struct ClockRow: View {
                     battery
                 }
                 .font(.caption2).lineLimit(1).minimumScaleFactor(0.6).labelStyle(TightLabel())
-                if let r = f?.room {
-                    Label(r, systemImage: "house.fill").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        .labelStyle(TightLabel())
-                }
                 if let n = f?.next {
-                    Label(n.title + " · " + when(Date(timeIntervalSince1970: n.at), now: ctx.date),
-                          systemImage: n.kind == "event" ? "calendar" : "checklist")
-                        .font(.caption2).lineLimit(2).labelStyle(TightLabel())
+                    HStack(spacing: 2) {
+                        Image(systemName: n.kind == "event" ? "calendar" : "checklist")
+                        Text(n.title).lineLimit(1).truncationMode(.tail)
+                        Text("· " + when(Date(timeIntervalSince1970: n.at), now: ctx.date)).fixedSize()
+                    }
+                    .font(.caption2)
                 }
-                Text(statusLine).font(.caption2).foregroundStyle(mon.running ? Color.green : Color.secondary)
+                Text(statusLine(room: f?.room)).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
+                    .foregroundStyle(mon.running ? Color.green : Color.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -167,11 +170,12 @@ struct ClockRow: View {
     }
 
     private func liters(_ ml: Int) -> String { String(format: "%.1f", Double(ml) / 1000) }
+    private func kilo(_ n: Int) -> String { n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)" }
 
     private func when(_ d: Date, now: Date) -> String {
         let m = Int(d.timeIntervalSince(now) / 60)
         if m <= 0 { return "now" }
-        if m < 60 { return "in \(m) min" }
+        if m < 60 { return "\(m)m" }
         let t = d.formatted(date: .omitted, time: .shortened)
         return Calendar.current.isDate(d, inSameDayAs: now) ? t : "tmrw " + t
     }
@@ -188,8 +192,9 @@ struct ClockRow: View {
         }
     }
 
-    private var statusLine: String {
-        var parts = [mon.running ? "Watching" : "Habit watch off"]
+    private func statusLine(room: String?) -> String {
+        var parts = room.map { [$0] } ?? []
+        parts.append(mon.running ? "Watching" : "Habit watch off")
         if let hr = mon.heartRate, mon.running { parts.append("\(hr) bpm") }
         if mon.running, let q = mon.quietReason { parts.append("quiet: " + q) }
         if let p = vibes.playing { parts.append(p.label) }
