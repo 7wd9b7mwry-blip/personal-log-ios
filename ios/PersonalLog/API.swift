@@ -47,8 +47,38 @@ enum APIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notConfigured: return "Not set up: add the URL, key and token in Settings."
-        case let .http(code, body): return "HTTP \(code): \(body.prefix(200))"
+        case let .http(code, body): return APIError.friendly(code, body)
         }
+    }
+
+    /// A server error in words: the database's raw text ("canceling statement due to statement timeout", 2026-11-30
+    /// on Tasks) said nothing useful; the code and message stay at the end for reporting.
+    static func friendly(_ code: Int, _ body: String) -> String {
+        let j = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
+        let msg = (j?["message"] as? String) ?? String(body.prefix(200))
+        let pg = j?["code"] as? String ?? ""
+        if pg == "57014" || msg.contains("statement timeout") {
+            return "The database was too slow to answer. Pull down to try again."
+        }
+        switch code {
+        case 401, 403: return "Not allowed: check the key and token in Settings."
+        case 404: return "Not found on the server (the app may be newer than the database): \(msg)"
+        case 500...599 where j == nil: return "The server isn't answering right now (\(code)). Try again in a minute."
+        default: return msg.isEmpty ? "Server error \(code)" : msg
+        }
+    }
+
+    /// Any error in words: server errors as above, network ones as the system says them ("The request timed out.").
+    static func describe(_ error: Error) -> String {
+        if let e = error as? APIError { return e.errorDescription ?? "Error" }
+        if let u = error as? URLError {
+            switch u.code {
+            case .notConnectedToInternet, .networkConnectionLost: return "No connection. Pull down to try again."
+            case .timedOut: return "The server took too long. Pull down to try again."
+            default: break
+            }
+        }
+        return error.localizedDescription
     }
 }
 

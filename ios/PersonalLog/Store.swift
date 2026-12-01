@@ -207,7 +207,7 @@ final class Store: ObservableObject {
             if message?.hasPrefix("Queued") != true { message = nil }
             save()
         } catch {
-            message = "Offline: \(error.localizedDescription)"
+            message = (error is URLError ? "Offline: " : "Couldn't refresh: ") + APIError.describe(error)
         }
     }
 
@@ -481,7 +481,7 @@ final class Store: ObservableObject {
                 foodLogs.removeAll { $0.id == l.id }
             } catch APIError.http(let code, let body) where (400..<500).contains(code) && code != 401 && code != 408 {
                 foodLogs.removeAll { $0.id == l.id }
-                message = "Food log refused \(l.name): \(body.prefix(120))"
+                message = "Food log refused \(l.name): \(APIError.friendly(code, body))"
             } catch {
                 break   // offline or the server is busy: the rest wait too
             }

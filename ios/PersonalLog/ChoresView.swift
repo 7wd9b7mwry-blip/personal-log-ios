@@ -358,13 +358,32 @@ final class Chores: ObservableObject {
         guard Store.shared.creds.isComplete else { return }
         do {
             let data = try await api.rpc(rpc, json: body)
-            apply((try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
+            let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            apply(r)
+            if r["plan"] != nil { try? data.write(to: Chores.cacheURL, options: .atomic) }
             error = nil
+            stale = false
             await syncReminders()
-        } catch let APIError.http(_, text) {
-            error = ((try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any])?["message"] as? String ?? text
         } catch {
-            self.error = error.localizedDescription
+            // keep what's on screen (or the cached copy) and say how old it is, instead of an empty list
+            stale = loadedAt != nil
+            self.error = APIError.describe(error)
+        }
+    }
+
+    /// The last good app_chores answer on disk: shown at launch until the first refresh, and kept when one fails
+    /// (2026-11-30: a statement timeout left Tasks empty with a raw database error).
+    @Published var stale = false
+    private static var cacheURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("chores.json")
+    }
+
+    init() {
+        if let data = try? Data(contentsOf: Chores.cacheURL),
+           let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            apply(r)
+            loadedAt = (try? FileManager.default.attributesOfItem(atPath: Chores.cacheURL.path)[.modificationDate]) as? Date
+            stale = true
         }
     }
 
@@ -521,7 +540,14 @@ struct ChoresView: View {
         NavigationStack {
             List {
                 if let e = chores.error {
-                    Text(e).font(.footnote).foregroundStyle(.red)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(e).font(.footnote).foregroundStyle(chores.stale ? Color.orange : Color.red)
+                        if chores.stale, let t = chores.loadedAt {
+                            Text("Showing the chores as of \(t.formatted(date: .omitted, time: .shortened)).")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Button("Try again") { Task { await chores.refresh() } }.font(.footnote)
+                    }
                 }
                 Section {
                     if !chores.morning.photosDoneToday {
