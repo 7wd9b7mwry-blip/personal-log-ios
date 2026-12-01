@@ -76,6 +76,9 @@ jobs:
           # signature here; the export re-signs for distribution with them, and automatic signing adds the capability
           # the watch app inside first (HealthKit for its workout session), then the app around it
           WATCH="$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app/Watch/HabitWatch.app"
+          # its complications first (the App Group), innermost bundle first
+          WIDGETS="$WATCH/PlugIns/HabitWidgets.appex"
+          if [ -d "$WIDGETS" ]; then codesign -f -s - --entitlements WatchWidgets/WatchWidgets.entitlements "$WIDGETS"; else echo "no widget extension in the watch app"; fi
           if [ -d "$WATCH" ]; then codesign -f -s - --entitlements Watch/Watch.entitlements "$WATCH"; else echo "no watch app in the archive"; ls "$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app"; fi
           codesign -f -s - --entitlements PersonalLog/PersonalLog.entitlements             "$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app"
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
