@@ -19,6 +19,9 @@ final class Monitor: NSObject, ObservableObject {
     @Published private(set) var liveRegion = HabitRegion.none
     @Published var vibrate: Bool { didSet { defaults.set(vibrate, forKey: "vibrate"); response.enabled = vibrate } }
     @Published var smartVibesOn: Bool { didSet { defaults.set(smartVibesOn, forKey: "smartVibes") } }
+    /// How a habit buzz feels: light taps went unnoticed (2026-11-30: 40 alerts an hour, none felt), the old haptics
+    /// were "too noisy". Firm is the default; the watch's Silent Mode takes the sound off any of them.
+    @Published var buzzStrength: BuzzStrength { didSet { defaults.set(buzzStrength.rawValue, forKey: "buzzStrength") } }
 
     private let defaults = UserDefaults.standard
     private let health = HKHealthStore()
@@ -50,6 +53,7 @@ final class Monitor: NSObject, ObservableObject {
             ?? HabitNegatives()
         vibrate = defaults.object(forKey: "vibrate") as? Bool ?? true
         smartVibesOn = defaults.object(forKey: "smartVibes") as? Bool ?? true
+        buzzStrength = BuzzStrength(rawValue: defaults.string(forKey: "buzzStrength") ?? "") ?? .firm
         smart = (try? JSONDecoder().decode(SmartVibes.self, from: defaults.data(forKey: "smart") ?? Data())) ?? SmartVibes()
         super.init()
         detector.negatives = negatives
@@ -190,17 +194,19 @@ final class Monitor: NSObject, ObservableObject {
             record("alert_quiet", ["level": level, "region": region.name, "why": why])
             return
         }
-        // taps, not the haptics that bring a sound with them (.notification, .retry: "too noisy", the user 2026-11-30):
-        // one tap, then two, then three as the episode escalates
+        // one tap, then two, then three as the episode escalates (Strong: the old rising / retry / notification)
         let dev = WKInterfaceDevice.current()
-        for k in 0..<min(max(level, 1), 3) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35 * Double(k)) { dev.play(.click) }
+        let n = min(max(level, 1), 3)
+        let p = buzzStrength.pattern(level: n)
+        for (k, h) in p.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + buzzStrength.gap * Double(k)) { dev.play(h) }
         }
-        vibratingUntil = t + (level >= 3 ? 1400 : 700)   // the motor shakes the accelerometer: not motion
-        VibePlayer.shared.quietUntil = Date().addingTimeInterval(level >= 3 ? 1.6 : 0.9)   // over a wave; it carries on
+        let ms = Int(buzzStrength.gap * 1000) * p.count + 400
+        vibratingUntil = t + ms   // the motor shakes the accelerometer: not motion
+        VibePlayer.shared.quietUntil = Date().addingTimeInterval(Double(ms) / 1000 + 0.2)   // over a wave; it carries on
         lastAlert = (Date(), region)
         lastAlertRegion = region
-        record("alert", ["level": level, "region": region.name])
+        record("alert", ["level": level, "region": region.name, "strength": buzzStrength.rawValue])
         Uploader.shared.flush()
     }
 
@@ -332,5 +338,20 @@ extension Monitor: HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
               let q = b.statistics(for: hrType)?.mostRecentQuantity() else { return }
         let bpm = Int(q.doubleValue(for: HKUnit.count().unitDivided(by: .minute())).rounded())
         Task { @MainActor in self.heartRate = bpm; self.mHr += bpm; self.mHrN += 1 }
+    }
+}
+
+enum BuzzStrength: String, CaseIterable, Identifiable {
+    case light, firm, strong
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+    var gap: Double { self == .light ? 0.35 : 0.6 }
+
+    func pattern(level: Int) -> [WKHapticType] {
+        switch self {
+        case .light: return Array(repeating: .click, count: level)
+        case .firm: return Array(repeating: .start, count: level)
+        case .strong: return level == 1 ? [.directionUp] : level == 2 ? [.retry] : [.notification, .notification]
+        }
     }
 }

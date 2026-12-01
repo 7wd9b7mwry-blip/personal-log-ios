@@ -25,6 +25,9 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     private var lastNudge: Int?
     /// Home Assistant's reason to keep habit buzzes quiet ("bed", "bathroom"), from the last poll; stale after 3 min.
     @Published private(set) var serverQuiet: (reason: String, at: Date)?
+    /// The time screen's extras (applewatch.face via the poll): kept for the next open, shown while fresh.
+    @Published private(set) var face: WatchFace? = UserDefaults.standard.data(forKey: "face")
+        .flatMap { try? JSONDecoder().decode(WatchFace.self, from: $0) }
     private var polling = false
     private var sending = false
     private let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -178,6 +181,13 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
             for n in j["nudges"] as? [[String: Any]] ?? [] { ChoreAlerts.shared.nudged(n) }
             if let id = j["last_id"] as? Int { lastNudge = max(id, lastNudge ?? 0) }
             if let q = j["quiet"] as? String { serverQuiet = (reason: q, at: Date()) } else { serverQuiet = nil }
+            if let f = j["face"] as? [String: Any], f["error"] == nil,
+               let fd = try? JSONSerialization.data(withJSONObject: f),
+               var wf = try? JSONDecoder().decode(WatchFace.self, from: fd) {
+                wf.at = Date()
+                face = wf
+                UserDefaults.standard.set(try? JSONEncoder().encode(wf), forKey: "face")
+            }
         }
     }
 
@@ -239,6 +249,39 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     nonisolated func session(_ s: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
         Task { @MainActor in self.take(message) }
         replyHandler(["ok": true])
+    }
+}
+
+/// What the time screen shows under the clock (applewatch.face): today's calories and water against the targets,
+/// the weather now, the room model's room, and the next chore or calendar event.
+struct WatchFace: Codable {
+    struct Next: Codable { let kind: String, title: String, at: Double }
+    var kcal: Int?, kcalTarget: Int?, waterMl: Int?, waterTarget: Int?
+    var tempF: Int?, weatherCode: Int?, weather: String?, isDay: Bool?
+    var room: String?
+    var next: Next?
+    var at: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case kcal, room, next, weather, at
+        case kcalTarget = "kcal_target", waterMl = "water_ml", waterTarget = "water_target", tempF = "temp_f"
+        case weatherCode = "weather_code", isDay = "is_day"
+    }
+
+    var weatherSymbol: String {
+        let day = isDay ?? true
+        switch weatherCode ?? -1 {
+        case 0: return day ? "sun.max.fill" : "moon.stars.fill"
+        case 1, 2: return day ? "cloud.sun.fill" : "cloud.moon.fill"
+        case 3: return "cloud.fill"
+        case 45, 48: return "cloud.fog.fill"
+        case 51...57: return "cloud.drizzle.fill"
+        case 61...67: return "cloud.rain.fill"
+        case 71...77, 85, 86: return "cloud.snow.fill"
+        case 80...82: return "cloud.heavyrain.fill"
+        case 95...99: return "cloud.bolt.rain.fill"
+        default: return "thermometer.medium"
+        }
     }
 }
 

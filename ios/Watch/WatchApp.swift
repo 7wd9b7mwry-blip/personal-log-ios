@@ -79,6 +79,9 @@ struct HomeView: View {
                 }
                 Section {
                     Toggle("Habit buzz", isOn: $mon.vibrate)
+                    Picker("Buzz strength", selection: $mon.buzzStrength) {
+                        ForEach(BuzzStrength.allCases) { Text($0.label).tag($0) }
+                    }
                     Toggle("Smart vibes", isOn: $mon.smartVibesOn)
                     Toggle("Chore buzz", isOn: $chores.buzz)
                     NavigationLink("Calibrate") { CalibrateView() }
@@ -107,22 +110,81 @@ struct HomeView: View {
     }
 }
 
+/// The time, then the day and the weather, today's calories / water / battery, the room, and the next chore or
+/// calendar event (applewatch.face, from the minute's poll; older than 2 h it isn't shown).
 struct ClockRow: View {
     @ObservedObject var mon = Monitor.shared
     @ObservedObject var vibes = VibePlayer.shared
+    @ObservedObject var up = Uploader.shared
 
     var body: some View {
         TimelineView(.everyMinute) { ctx in
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(ctx.date, format: .dateTime.hour().minute())
                     .font(.system(size: 60, weight: .semibold, design: .rounded))
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
-                Text(ctx.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
-                    .font(.footnote).foregroundStyle(.secondary)
+                let f = face(ctx.date)
+                HStack(spacing: 6) {
+                    Text(ctx.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                        .foregroundStyle(.secondary)
+                    if let f, let t = f.tempF {
+                        Label("\(t)°" + (f.weather.map { " " + $0 } ?? ""), systemImage: f.weatherSymbol)
+                            .symbolRenderingMode(.multicolor)
+                    }
+                }
+                .font(.footnote).lineLimit(1).minimumScaleFactor(0.7)
+                HStack(spacing: 8) {
+                    if let f, let k = f.kcal {
+                        Label("\(k)" + (f.kcalTarget.map { "/\($0)" } ?? ""), systemImage: "flame.fill")
+                            .foregroundStyle(.orange)
+                    }
+                    if let f, let w = f.waterMl {
+                        Label(liters(w) + (f.waterTarget.map { "/" + liters($0) } ?? "") + "L", systemImage: "drop.fill")
+                            .foregroundStyle(.cyan)
+                    }
+                    battery
+                }
+                .font(.caption2).lineLimit(1).minimumScaleFactor(0.6).labelStyle(TightLabel())
+                if let r = f?.room {
+                    Label(r, systemImage: "house.fill").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        .labelStyle(TightLabel())
+                }
+                if let n = f?.next {
+                    Label(n.title + " · " + when(Date(timeIntervalSince1970: n.at), now: ctx.date),
+                          systemImage: n.kind == "event" ? "calendar" : "checklist")
+                        .font(.caption2).lineLimit(2).labelStyle(TightLabel())
+                }
                 Text(statusLine).font(.caption2).foregroundStyle(mon.running ? Color.green : Color.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func face(_ now: Date) -> WatchFace? {
+        guard let f = up.face, let at = f.at, now.timeIntervalSince(at) < 7200 else { return nil }
+        return f
+    }
+
+    private func liters(_ ml: Int) -> String { String(format: "%.1f", Double(ml) / 1000) }
+
+    private func when(_ d: Date, now: Date) -> String {
+        let m = Int(d.timeIntervalSince(now) / 60)
+        if m <= 0 { return "now" }
+        if m < 60 { return "in \(m) min" }
+        let t = d.formatted(date: .omitted, time: .shortened)
+        return Calendar.current.isDate(d, inSameDayAs: now) ? t : "tmrw " + t
+    }
+
+    @ViewBuilder private var battery: some View {
+        let dev = WKInterfaceDevice.current()
+        let l = dev.batteryLevel
+        if l >= 0 {
+            let pct = Int((l * 100).rounded())
+            let charging = dev.batteryState == .charging || dev.batteryState == .full
+            Label("\(pct)%", systemImage: charging ? "battery.100.bolt"
+                  : pct > 87 ? "battery.100" : pct > 62 ? "battery.75" : pct > 37 ? "battery.50" : pct > 12 ? "battery.25" : "battery.0")
+                .foregroundStyle(pct <= 20 && !charging ? Color.red : Color.primary)
         }
     }
 
@@ -132,6 +194,13 @@ struct ClockRow: View {
         if mon.running, let q = mon.quietReason { parts.append("quiet: " + q) }
         if let p = vibes.playing { parts.append(p.label) }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Icon and text close together (the default spacing is wide for a row of three on the watch).
+struct TightLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 2) { configuration.icon; configuration.title }
     }
 }
 
