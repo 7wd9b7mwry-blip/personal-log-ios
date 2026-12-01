@@ -307,7 +307,9 @@ struct InsightCard: View {
                     return
                 }
             }
-            error = "Still not done: the PC (HA logger) may be off. Try again later."
+            error = i.pending == true
+                ? "Queued: the PC may be off. It makes this when it's back on (it stays queued for a day); check back later."
+                : "Still not done: the PC (HA logger) may be off. Try again later."
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
@@ -478,6 +480,8 @@ struct SectionAsk: View {
                 if a.ready {
                     thread[idx].answer = a
                     store.prefetch((a.items ?? []).compactMap(\.route))
+                } else if a.pending == true || a.queued == true {   // the PC may be off: it stays queued for a day
+                    thread[idx].error = "Queued: the PC may be off. It answers when it's back on; the answer shows here then."
                 } else {
                     thread[idx].error = a.error.map { "It failed: \($0.prefix(160))" } ?? "No answer: is the PC (HA logger) running?"
                 }

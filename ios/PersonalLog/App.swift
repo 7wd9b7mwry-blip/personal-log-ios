@@ -25,13 +25,17 @@ struct PersonalLogApp: App {
                 AppleWatch.shared.sync(store.creds)   // the watch app's database settings, new watch ECGs
                 Task { await HealthSync.shared.sync(store.creds) }   // Apple Health, in place of Health Auto Export
                 LocationSync.shared.resume(store.creds)   // location, in place of Overland
+                Task { await HeadMotion.shared.resume(store.creds) }   // Labs: AirPods head tilt, only while open
                 Task { await store.refresh(); await store.flush(); await store.flushPhotos() }
                 Task {   // the Tasks tab's plan and goal progress (water, calories): not last night's when reopened
                     let c = Chores.shared
                     if c.loadedAt == nil || Date().timeIntervalSince(c.loadedAt!) > 60 { await c.refresh() }
                 }
             }
-            if p == .background { Self.scheduleMorningRefresh() }
+            if p == .background {
+                Self.scheduleMorningRefresh()
+                HeadMotion.shared.pause()   // iOS stops headphone motion in the background (no audio mode)
+            }
         }
         // the wake alarms follow Home Assistant's wake-up schedule without the app opened: iOS wakes the app now and
         // then (a few times a day at most) to reschedule them

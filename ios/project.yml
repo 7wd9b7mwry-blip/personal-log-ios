@@ -41,6 +41,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         LSApplicationQueriesSchemes: [shortcuts]
         NSCameraUsageDescription: The Find tab's camera search shows the PC what you are pointing at, to spot a lost item.
+        NSMotionUsageDescription: Labs "AirPods head tilt" reads your AirPods' head motion while the app is open, to count minutes with your head tilted forward (posture).
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [morning-alarms]
         NSHealthUpdateUsageDescription: Water you log here (a drink's water) is saved to Apple Health, without the Shortcut.

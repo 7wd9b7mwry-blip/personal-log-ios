@@ -8,10 +8,12 @@ struct LabsView: View {
     @State private var labs: [[String: Any]] = []
     @State private var error: String?
     @State private var busy: String?
+    @ObservedObject private var head = HeadMotion.shared
 
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            if head.enabled { HeadPostureCard() }   // Labs 'airpods_posture': today's forward-head minutes
             ForEach(Array(labs.enumerated()), id: \.offset) { _, lab in section(lab) }
         }
         .overlay { if labs.isEmpty && error == nil { ProgressView() } }
@@ -78,6 +80,7 @@ struct LabsView: View {
         defer { busy = nil }
         do {
             _ = try await API(creds: store.creds).rpc("app_lab_set", json: ["p_key": key, "p_value": value])
+            if key == HeadMotion.labKey { await HeadMotion.shared.resume(store.creds) }   // start / stop capture now
             await load()
         } catch {
             self.error = error.localizedDescription
