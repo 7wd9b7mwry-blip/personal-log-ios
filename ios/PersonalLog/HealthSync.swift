@@ -95,7 +95,13 @@ final class HealthSync {
 
     /// category types other than sleep: qty = minutes (mindful), seconds (handwashing, toothbrushing), 1 for a stood
     /// hour (0 idle), 1 per notification
-    private static let categories: [(HKCategoryTypeIdentifier, String)] = [
+    private static var categories: [(HKCategoryTypeIdentifier, String)] {
+        var c = baseCategories
+        if #available(iOS 26.2, *) { c.append((.hypertensionEvent, "hypertension_event")) }
+        return c
+    }
+
+    private static let baseCategories: [(HKCategoryTypeIdentifier, String)] = [
         (.mindfulSession, "mindful_session"), (.appleStandHour, "apple_stand_hour"),
         (.irregularHeartRhythmEvent, "irregular_heart_rhythm_event"), (.highHeartRateEvent, "high_heart_rate_event"),
         (.lowHeartRateEvent, "low_heart_rate_event"), (.lowCardioFitnessEvent, "low_cardio_fitness_event"),
@@ -104,7 +110,8 @@ final class HealthSync {
         (.headphoneAudioExposureEvent, "headphone_audio_exposure_event"), (.sleepApneaEvent, "sleep_apnea_event"),
         (.handwashingEvent, "handwashing_event"), (.toothbrushingEvent, "toothbrushing_event"),
         // watchOS / iOS 26 (the SDK has no Apple sleep score type: checked in the CI build log, 2026-12-02)
-        (.sleepChanges, "sleep_changes"), (.hypertensionEvent, "hypertension_event"),
+        // (hypertension notifications from iOS 26.2: added in `categories`)
+        (.sleepChanges, "sleep_changes"),
     ]
 
     /// the new types' history: from here, once
