@@ -84,7 +84,11 @@ struct DailyOverview: View {
             }
             CardRow(route: .recommendations) {
                 Text("Recommendations").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                Muted(text: "What to watch or play next: shows, movies, games")
+                Muted(text: "Something new to watch, play, read or hear")
+            }
+            CardRow(route: .rankings) {
+                Text("Rankings").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                Muted(text: "The best for a criteria: habits, food, shows, movies, games")
             }
             CardRow(route: .news) {
                 Text("Daily News").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)

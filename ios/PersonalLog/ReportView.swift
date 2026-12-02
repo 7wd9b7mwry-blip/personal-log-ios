@@ -2,8 +2,9 @@ import Charts
 import SwiftUI
 
 /// The Report tab: the daily overview across its three reports (written on the PC each morning, scripts/news_daily.py),
-/// then the reports themselves: Analysis (the daily report of my own data, with its focused reports), Recommendations
-/// (what to watch or play next) and Daily News (a page per topic and its own overview).
+/// then the reports themselves: Analysis (patterns and relationships in my own data, with its focused reports),
+/// Recommendations (something new to watch, play, read or hear), Rankings (the best thing for a criteria: habits,
+/// food, every title of a kind) and Daily News (a page per topic and its own overview).
 struct ReportView: View {
     @EnvironmentObject var store: Store
     @State private var path = NavigationPath()
@@ -28,6 +29,7 @@ struct ReportView: View {
                 switch route {
                 case .analysis: AnalysisView()
                 case .recommendations: WatchedView(embedded: true)
+                case .rankings: RankingsView()
                 case .news: NewsView(data: NewsData(news), reload: load)
                 case let .newsTopic(p): NewsTopicView(data: NewsData(news), page: p, reload: load)
                 default:

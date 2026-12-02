@@ -280,6 +280,8 @@ struct RecsSectionView: View {
     var title: String? = nil
     @State private var sort = "overall"
     @State private var fits = false
+    @State private var rank = "helpful"   // habits: most helpful / most harmful / largest effect (of more of it)
+    @State private var type: String? = nil   // habits: one habit type (Apps, Routine, Music...), nil = all
     @State private var data: [String: Any] = [:]
     @State private var error: String?
     @State private var open: EffectTarget?
@@ -308,20 +310,27 @@ struct RecsSectionView: View {
         }
         .navigationTitle(title ?? (section == "food" ? "Food" : "Habits"))
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(sort)|\(fits)") { await load() }
+        .task(id: "\(sort)|\(fits)|\(rank)|\(type ?? "")") { await load() }
         .sheet(item: $open) { t in EntityEffectSheet(target: t) }
     }
 
     @ViewBuilder private var controls: some View {
         if section == "food" {
-            Picker("Sort", selection: $sort) {
-                Text("Overall").tag("overall")
-                Text("Outcome").tag("outcome")
-                Text("kcal/$").tag("value")
-                Text("Protein/$").tag("protein")
+            HStack {
+                Text("Rank by").font(.system(size: 14)).foregroundStyle(Theme.muted)
+                Spacer()
+                Picker("Rank by", selection: $sort) {
+                    Text("Outcome per $").tag("overall")
+                    Text("Outcome").tag("outcome")
+                    Text("Cheapest").tag("cost")
+                    Text("Calories per $").tag("value")
+                    Text("Protein per $").tag("protein")
+                }
+                .pickerStyle(.menu)
             }
-            .pickerStyle(.segmented)
             Toggle("Fits what's left today", isOn: $fits).font(.system(size: 14))
+            // the food model's attributes (what each food is made of and what that does) go here once built
+            Muted(text: "Attributes: coming with the food model.")
         } else if section == "music" {
             Picker("Sort", selection: $sort) {
                 Text("Overall").tag("overall")
@@ -329,12 +338,33 @@ struct RecsSectionView: View {
             }
             .pickerStyle(.segmented)
         } else if !isMedia {
-            let groups = data["groups"] as? [String] ?? []
-            Picker("Rank by", selection: $sort) {
-                Text("Overall").tag("overall")
-                ForEach(groups, id: \.self) { Text($0).tag($0) }
+            // two choices: how to rank (the effect of MORE of it on the outcome), and which outcome
+            Picker("Rank", selection: $rank) {
+                Text("Most helpful").tag("helpful")
+                Text("Most harmful").tag("harmful")
+                Text("Largest effect").tag("largest")
             }
-            .pickerStyle(.menu)
+            .pickerStyle(.segmented)
+            let groups = data["groups"] as? [String] ?? []
+            HStack {
+                Text("Outcome").font(.system(size: 14)).foregroundStyle(Theme.muted)
+                Spacer()
+                Picker("Outcome", selection: $sort) {
+                    Text("All goal outcomes").tag("overall")
+                    ForEach(groups, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.menu)
+            }
+            let types = ((data["types"] as? [String: Any]) ?? [:]).compactMapValues { ($0 as? NSNumber)?.intValue }
+            HStack {
+                Text("Type").font(.system(size: 14)).foregroundStyle(Theme.muted)
+                Spacer()
+                Picker("Type", selection: $type) {
+                    Text("All (\(types.values.reduce(0, +)))").tag(String?.none)
+                    ForEach(types.sorted { $0.value > $1.value }, id: \.key) { k, n in Text("\(k) (\(n))").tag(String?.some(k)) }
+                }
+                .pickerStyle(.menu)
+            }
         }
     }
 
@@ -358,13 +388,19 @@ struct RecsSectionView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                            EffectBadge(info: info, showAction: x["kind"] as? String == "chore")
+                            if section != "habits" { EffectBadge(info: info, showAction: x["kind"] as? String == "chore") }
+                        }
+                        if section == "habits", let l = x["label"] as? String {
+                            Text(l).font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red)
+                                .opacity(info.confidence == "weak" ? 0.7 : 1)
                         }
                         Muted(text: detail(x))
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 0) {
-                        Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.text)
+                        Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(section == "habits" ? ((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
                         Text(info.confidence ?? "").font(.caption2).foregroundStyle(Theme.muted)
                     }
                 }
@@ -389,11 +425,11 @@ struct RecsSectionView: View {
             case "outcome": return num(x, "per_1000kcal").map { String(format: "%+.3f", $0) } ?? "–"
             case "value": return num(x, "kcal_per_usd").map { String(format: "%.0f", $0) } ?? "–"
             case "protein": return num(x, "protein_per_usd").map { String(format: "%.1f g", $0) } ?? "–"
+            case "cost": return num(x, "per_100kcal").map { String(format: "$%.2f", $0) } ?? "no price"
             default: return num(x, "overall").map { String(format: "%.2f", $0) } ?? "no price"
             }
         }
-        let v = sort == "overall" ? num(x, "overall") : num(x, "group_score")
-        return v.map { String(format: "%+.4f", $0) } ?? "–"
+        return num(x, "value").map { String(format: "%+.4f", $0) } ?? "–"
     }
 
     private func detail(_ x: [String: Any]) -> String {
@@ -415,7 +451,7 @@ struct RecsSectionView: View {
                     (x["logs"] as? NSNumber).map { "eaten \($0.intValue)x" }].compactMap { $0 }.joined(separator: " · ")
         }
         var parts: [String] = []
-        if x["kind"] as? String == "chore" { parts.append("chore") }
+        if x["kind"] as? String == "chore" { parts.append(sort == "overall" ? "chore · best option" : "chore") }
         if let h = x["top_help"] as? String { parts.append("+ " + h) }
         if let h = x["top_hurt"] as? String { parts.append("− " + h) }
         return parts.joined(separator: " · ")
@@ -424,6 +460,7 @@ struct RecsSectionView: View {
     private func load() async {
         var body: [String: Any] = ["p_section": section, "p_sort": sort]
         if section == "food", fits { body["p_filter"] = "fits" }
+        if section == "habits" { body["p_filter"] = rank; if let type { body["p_type"] = type } }
         do {
             let d = try await API(creds: store.creds).rpc("app_recs_section", json: body)
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]

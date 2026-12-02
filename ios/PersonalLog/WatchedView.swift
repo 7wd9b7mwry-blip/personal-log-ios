@@ -22,6 +22,7 @@ struct WatchedView: View {
     @State private var loads = 0   // bumped by each load, so the across-kinds card reloads with the page
     @State private var coop = "all"   // the Games ranking's filter: all / couch co-op / online co-op
     @State private var mediaSort = "overall"   // a kind's ranking: overall / predicted (my score) / outcome (effect on me)
+    @State private var mediaRank = "helpful"   // the effect sort: most helpful / most harmful / largest effect
     @State private var effects: [String: EffectInfo] = [:]   // title id -> its effect badge (app_entity_badges film / game)
     @State private var effectOpen: EffectTarget?
 
@@ -141,13 +142,10 @@ struct WatchedView: View {
                     skipCard("all")
                     AcrossKindsCard(version: loads) { t in looking = t }
                     // every kind is a report (2026-12-01, the user: "These should just be reports. And where are
-                    // books, podcasts, etc?"): Habits and Food (the Recommendations page), the media lists, then
-                    // podcasts, books, pick back up, YouTube and music (a row says when its Labs toggle is off)
+                    // books, podcasts, etc?"): the media lists, then podcasts, books, pick back up, YouTube and music
+                    // (a row says when its Labs toggle is off). Habits and Food are in the Rankings report: this page
+                    // is for something new; Rankings for the best thing by a criteria
                     Card(title: "Reports") {
-                        if embedded {
-                            sectionRow("habits", label: "Habits", icon: "figure.walk", detail: "Chores and choices by their net effect · AI summary")
-                            sectionRow("food", label: "Food", icon: "fork.knife", detail: "Benefit per 100 kcal over its price · AI summary")
-                        }
                         ForEach(lists.indices, id: \.self) { k in
                             NavigationLink(value: k) {
                                 CardLine(chevron: true) {
@@ -240,6 +238,14 @@ struct WatchedView: View {
                             Text("Effect on me").tag("outcome")
                         }
                         .pickerStyle(.segmented)
+                        if mediaSort == "outcome" {
+                            Picker("Rank", selection: $mediaRank) {
+                                Text("Most helpful").tag("helpful")
+                                Text("Most harmful").tag("harmful")
+                                Text("Largest effect").tag("largest")
+                            }
+                            .pickerStyle(.segmented)
+                        }
                         if mediaSort == "outcome" && !items.contains(where: { $0.effect != nil }) {
                             Muted(text: "No title has an effect estimate yet: the genre sessions need about 4 weeks of history before the analysis estimates them.")
                         }
@@ -263,7 +269,12 @@ struct WatchedView: View {
     private func ordered(_ items: [Title]) -> [Title] {
         switch mediaSort {
         case "predicted": return items.sorted { ($0.predicted ?? -1, -($0.rank ?? 0)) > ($1.predicted ?? -1, -($1.rank ?? 0)) }
-        case "outcome": return items.sorted { ($0.effect ?? -9, -($0.rank ?? 0)) > ($1.effect ?? -9, -($1.rank ?? 0)) }
+        case "outcome":   // titles without an effect after the rest, in their overall order
+            let key: (Title) -> Double = { t in
+                guard let e = t.effect else { return -.infinity }
+                return self.mediaRank == "harmful" ? -e : self.mediaRank == "largest" ? abs(e) : e
+            }
+            return items.sorted { (key($0), -($0.rank ?? 0)) > (key($1), -($1.rank ?? 0)) }
         default: return items
         }
     }

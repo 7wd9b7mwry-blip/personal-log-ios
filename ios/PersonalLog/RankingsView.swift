@@ -1,0 +1,188 @@
+import SwiftUI
+
+/// The Report tab's Rankings report: the best thing for a criteria, consumed or not (Recommendations is for
+/// something new; Analysis for patterns). Habits (rank / outcome / type) and Food (RecsSectionView, from
+/// analysis.entity_effect), then every title of a kind ranked by a criteria, rated / watched / played ones included
+/// (public.app_rank_media), each with its AI summary (app-insight 'recs:habits' / 'recs:food' / 'rank:<kind>').
+struct RankingsView: View {
+    var body: some View {
+        ZStack {
+            Theme.page.ignoresSafeArea()
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    Card(title: "Rankings", intro: "The best thing for a criteria: what helps your goal outcomes, what's best value, how good a title is for you. Already done, watched or played included.") {
+                        link("Habits", icon: "figure.walk", detail: "Chores and choices by their effect · by outcome and type") {
+                            RecsSectionView(section: "habits", title: "Habits")
+                        }
+                        link("Food", icon: "fork.knife", detail: "By outcome, cost, calories or protein per $") {
+                            RecsSectionView(section: "food", title: "Food")
+                        }
+                        link("Shows", icon: "tv", detail: "Your rating, predicted, effect on you") { MediaRankView(kind: "shows") }
+                        link("Movies", icon: "film", detail: "Your rating, predicted, effect on you") { MediaRankView(kind: "movies") }
+                        link("Games", icon: "gamecontroller", detail: "Your rating, predicted, effect on you") { MediaRankView(kind: "games") }
+                    }
+                }
+                .padding(16)
+                .reportPage(pdf: "Rankings")
+            }
+        }
+        .navigationTitle("Rankings")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func link<D: View>(_ label: String, icon: String, detail: String, @ViewBuilder _ dest: @escaping () -> D) -> some View {
+        NavigationLink { dest() } label: {
+            CardLine(chevron: true) {
+                Label(label, systemImage: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                Muted(text: detail)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Every title of a kind by a criteria: overall (your rating, else predicted), your rating, predicted, or the effect
+/// on your goal outcomes (most helpful / most harmful / largest). The AI summary on top is for the whole page.
+struct MediaRankView: View {
+    @EnvironmentObject var store: Store
+    let kind: String   // shows | movies | games
+    @State private var sort = "overall"
+    @State private var rank = "helpful"
+    @State private var data: [String: Any] = [:]
+    @State private var error: String?
+    @State private var refreshes = 0
+    @State private var open: EffectTarget?
+
+    var body: some View {
+        ZStack {
+            Theme.page.ignoresSafeArea()
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    RankSummaryCard(kind: kind, reload: refreshes)
+                    Picker("Sort", selection: $sort) {
+                        Text("Overall").tag("overall")
+                        Text("My rating").tag("rating")
+                        Text("Predicted").tag("predicted")
+                        Text("Effect on me").tag("outcome")
+                    }
+                    .pickerStyle(.segmented)
+                    if sort == "outcome" {
+                        Picker("Rank", selection: $rank) {
+                            Text("Most helpful").tag("helpful")
+                            Text("Most harmful").tag("harmful")
+                            Text("Largest effect").tag("largest")
+                        }
+                        .pickerStyle(.segmented)
+                        if ((data["with_effect"] as? NSNumber)?.intValue ?? 0) == 0 {
+                            Muted(text: "No title has an effect estimate yet: the genre sessions need about 4 weeks of history before the analysis estimates them.")
+                        }
+                    }
+                    if let error { Muted(text: error) }
+                    Card(title: "Ranking", intro: data["formula"] as? String) {
+                        let items = data["items"] as? [[String: Any]] ?? []
+                        if items.isEmpty { Muted(text: "Nothing to rank for this yet.") }
+                        ForEach(Array(items.enumerated()), id: \.offset) { i, x in row(i + 1, x) }
+                    }
+                }
+                .padding(16)
+            }
+            .refreshable { refreshes += 1; await load() }
+        }
+        .navigationTitle(kind.capitalized)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(sort)|\(rank)") { await load() }
+        .sheet(item: $open) { t in EntityEffectSheet(target: t) }
+    }
+
+    private func num(_ x: [String: Any], _ k: String) -> Double? { (x[k] as? NSNumber)?.doubleValue }
+
+    private func row(_ n: Int, _ x: [String: Any]) -> some View {
+        let name = x["name"] as? String ?? "?"
+        let effect = num(x, "effect")
+        return Button {
+            if effect != nil, let id = x["id"] as? String { open = EffectTarget(kind: kind == "games" ? "game" : "film", key: id, title: name) }
+        } label: {
+            CardLine {
+                HStack(alignment: .top) {
+                    Text("\(n)").font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.muted)
+                        .frame(width: 28, alignment: .trailing)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                            if x["consumed"] as? Bool == true {
+                                Text(kind == "games" ? "played" : "seen").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 6).padding(.vertical, 1).background(Theme.line, in: Capsule())
+                            }
+                        }
+                        Muted(text: [x["year"] as? String,
+                                     num(x, "my_rating").map { String(format: "you %.0f", $0) },
+                                     num(x, "predicted").map { String(format: "predicted %.0f", $0) },
+                                     effect.map { String(format: "effect %+.4f", $0) }].compactMap { $0 }.joined(separator: " · "))
+                    }
+                    Spacer()
+                    Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(sort == "outcome" ? ((effect ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func value(_ x: [String: Any]) -> String {
+        switch sort {
+        case "rating": return num(x, "my_rating").map { String(format: "%.0f", $0) } ?? "–"
+        case "predicted": return num(x, "predicted").map { String(format: "%.0f", $0) } ?? "–"
+        case "outcome": return num(x, "effect").map { String(format: "%+.4f", $0) } ?? "–"
+        default: return num(x, "overall").map { String(format: "%.0f", $0) } ?? "–"
+        }
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_rank_media", json: ["p_kind": kind, "p_sort": sort, "p_rank": rank])
+            data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// A Rankings media page's AI summary (app-insight 'rank:<kind>'), the same card as the sections' summaries.
+struct RankSummaryCard: View {
+    @EnvironmentObject var store: Store
+    let kind: String
+    var reload = 0
+    @State private var ai: [String: Any] = [:]
+
+    var body: some View {
+        Group {
+            if let h = ai["headline"] as? String, !h.isEmpty {
+                Card(title: "AI summary") {
+                    Text(h).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array((ai["insights"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, x in
+                        CardLine {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(x["title"] as? String ?? "").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                                Spacer()
+                                if let c = x["confidence"] as? String { Pill(text: c, kind: c == "strong" ? .good : c == "moderate" ? .info : .warn) }
+                            }
+                            Text(x["text"] as? String ?? "").font(.system(size: 13)).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if let c = ai["caveat"] as? String, !c.isEmpty { Muted(text: c).padding(.top, 6) }
+                }
+            } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
+                Card(title: "AI summary") { HStack { ProgressView(); Muted(text: "The AI is reading the rankings…") } }
+            }
+        }
+        .task(id: reload) {
+            var body: [String: Any] = ["page": "rank", "list": kind]
+            if reload > 0 { body["refresh"] = true }
+            if let d = try? await API(creds: store.creds).function("app-insight", json: body, timeout: 30),
+               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                ai = j
+            }
+        }
+    }
+}

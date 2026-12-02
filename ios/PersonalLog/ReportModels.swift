@@ -399,7 +399,7 @@ enum Route: Hashable {
     case entity(CatalogGroup)
     case focus(FocusReport)
     case causal(Int?)   // a focused report's map, nil: the key metrics'
-    case analysis, recommendations, news   // the Report tab's three reports
+    case analysis, recommendations, rankings, news   // the Report tab's reports
     case newsTopic(String)                 // a Daily News topic ("news:<key>")
 
     init?(url: URL) {

@@ -103,6 +103,8 @@ final class HealthSync {
         (.environmentalAudioExposureEvent, "environmental_audio_exposure_event"),
         (.headphoneAudioExposureEvent, "headphone_audio_exposure_event"), (.sleepApneaEvent, "sleep_apnea_event"),
         (.handwashingEvent, "handwashing_event"), (.toothbrushingEvent, "toothbrushing_event"),
+        // watchOS / iOS 26 (the SDK has no Apple sleep score type: checked in the CI build log, 2026-12-02)
+        (.sleepChanges, "sleep_changes"), (.hypertensionEvent, "hypertension_event"),
     ]
 
     /// the new types' history: from here, once
