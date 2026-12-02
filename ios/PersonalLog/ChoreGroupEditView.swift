@@ -95,6 +95,16 @@ struct ChoreGroupEditView: View {
                         .swipeActions {
                             Button("Remove", role: .destructive) { group.members.remove(at: i) }
                         }
+                        .swipeActions(edge: .leading) {
+                            if let m = byId[cid] {
+                                Button(m.active ? "Turn off" : "Turn on") { setActive(m, !m.active) }.tint(m.active ? .gray : .green)
+                            }
+                        }
+                        .contextMenu {
+                            if let m = byId[cid] {
+                                Button(m.active ? "Turn off" : "Turn on") { setActive(m, !m.active) }
+                            }
+                        }
                     }
                     let others = chores.chores.filter { c in c.id.map { !group.members.contains($0) } ?? false }
                         .sorted { $0.name < $1.name }
@@ -107,7 +117,7 @@ struct ChoreGroupEditView: View {
                         }
                     } label: { Label("Add a task", systemImage: "plus.circle") }
                 } header: { Text("Tasks, in order") } footer: {
-                    Text("Due on the same day, the first first. Each can be done on its own or by its own rule (a photo, a scan); the group is done when all its active tasks are. Swipe to take one out (it stays as a task on its own).")
+                    Text("Due on the same day, the first first. Each can be done on its own or by its own rule (a photo, a scan); the group is done when all its active tasks are. Swipe right to turn one on or off (saved at once), left to take it out (it stays as a task on its own).")
                 }
                 Section {
                     Toggle("Active", isOn: $group.active)
@@ -149,6 +159,13 @@ struct ChoreGroupEditView: View {
         }
     }
 
+    /// A member on or off right away (an "off" one stays in the group, not scheduled).
+    private func setActive(_ c: Chore, _ on: Bool) {
+        var x = c
+        x.active = on
+        Task { await chores.save(x) }
+    }
+
     private func move(_ i: Int, by d: Int) {
         let j = i + d
         guard group.members.indices.contains(j) else { return }
@@ -160,6 +177,7 @@ struct ChoreGroupEditView: View {
         guard let c else { return "" }
         var parts = ["\(c.minutes) min"]
         if let d = c.done { parts.append("done when " + d.summary(chores.sensors)) }
+        if c.hasMeasures { parts.append("\(c.measureCount) numbers") }
         if let l = c.lastDone { parts.append("last " + Fmt.ago(l)) }
         if !c.active { parts.append("off") }
         return parts.joined(separator: " · ")

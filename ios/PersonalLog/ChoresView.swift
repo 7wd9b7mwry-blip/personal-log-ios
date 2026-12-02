@@ -45,8 +45,10 @@ struct Chore: Identifiable, Hashable {
     var alarm = false                 // the wake alarm handles it (Morning photos)
     var groupId: Int?                 // in a group (ChoreGroup): due on the group's schedule, in groupOrder
     var groupOrder = 0
+    var measureCount = 0              // numbers it records (routine.chore.measures): tapping it opens ChoreMeasureView
 
     var isSensor: Bool { source == "sensor" }
+    var hasMeasures: Bool { measureCount > 0 }
 
     /// How often, in words.
     var schedule: String {
@@ -101,6 +103,7 @@ struct Chore: Identifiable, Hashable {
         alarm = j["alarm"] as? Bool ?? false
         groupId = (j["group_id"] as? NSNumber)?.intValue
         groupOrder = (j["group_order"] as? NSNumber)?.intValue ?? 0
+        measureCount = (j["measures"] as? [Any])?.count ?? 0
     }
 
     /// The body of public.app_chore_save.
@@ -636,6 +639,7 @@ struct ChoresView: View {
     @State private var mediaToRate = 0   // titles watched / games played and not rated (MediaToRateView)
     @State private var editing: Chore?
     @State private var editingGroup: ChoreGroup?
+    @State private var measuring: Chore?   // a task with numbers to enter (ChoreMeasureView)
     @State private var askAI = false
     @State private var morningSettings = false
     @State private var openFood = false   // a food goal's task tapped: the food log
@@ -748,6 +752,7 @@ struct ChoresView: View {
             }
             .sheet(item: $editing) { c in ChoreEditView(chore: c) }
             .sheet(item: $editingGroup) { g in ChoreGroupEditView(group: g) }
+            .sheet(item: $measuring) { c in ChoreMeasureView(choreId: c.id ?? 0, name: c.name) }
             .sheet(isPresented: $askAI) { AskAIView(kind: "chore") { await chores.refresh() } }
             .sheet(isPresented: $morningSettings) { MorningSettingsView() }
             .navigationDestination(isPresented: $openFood) { FoodView(embedded: true) }
@@ -875,11 +880,14 @@ struct ChoresView: View {
     /// One task under its group: a check when done (and "auto" when a rule marked it), else a circle to mark it done.
     private func memberRow(_ cid: Int, chore c: Chore?, planned: PlanItem?, isDone: Bool, today: Bool) -> some View {
         let how = chores.doneToday.last { $0.choreId == cid }?.how
+        let numbers = c?.hasMeasures == true
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             if isDone {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             } else if today, planned != nil {
-                Button { Task { await chores.act(cid, "done") } } label: { Image(systemName: "circle") }
+                Button {
+                    if numbers { measuring = c } else { Task { await chores.act(cid, "done") } }
+                } label: { Image(systemName: numbers ? "number.circle" : "circle") }
                     .buttonStyle(.borderless)
             } else {
                 Image(systemName: "circle").foregroundStyle(.secondary)
@@ -889,6 +897,8 @@ struct ChoresView: View {
                 Text(memberDetail(c, planned: planned, isDone: isDone, how: how, today: today))
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            .contentShape(Rectangle())
+            .onTapGesture { if numbers { measuring = c } }
             Spacer()
         }
         .padding(.leading, 80)
@@ -912,6 +922,7 @@ struct ChoresView: View {
             parts.append("planned another day")
         }
         if c?.done != nil { parts.append("marks itself done") }
+        if c?.hasMeasures == true { parts.append("tap to enter the numbers") }
         return parts.joined(separator: " · ")
     }
 
@@ -940,11 +951,16 @@ struct ChoresView: View {
                 if today, let p = chores.progress[it.choreId] { GoalBar(p: p) }
             }
             .contentShape(Rectangle())
-            .onTapGesture { if today, chores.progress[it.choreId]?.isFood == true { openFood = true } }
+            .onTapGesture {
+                if let c = measureChore(it.choreId) { measuring = c }
+                else if today, chores.progress[it.choreId]?.isFood == true { openFood = true }
+            }
             Spacer()
             if today {
-                Button { Task { await chores.act(it.choreId, "done") } } label: {
-                    Image(systemName: "checkmark.circle").font(.title2)
+                Button {
+                    if let c = measureChore(it.choreId) { measuring = c } else { Task { await chores.act(it.choreId, "done") } }
+                } label: {
+                    Image(systemName: measureChore(it.choreId) != nil ? "number.circle" : "checkmark.circle").font(.title2)
                 }
                 .buttonStyle(.borderless)
             }
@@ -961,10 +977,16 @@ struct ChoresView: View {
             Button("In 1 hour") { Task { await chores.act(it.choreId, "later", minutes: 60) } }
             Button("In 3 hours") { Task { await chores.act(it.choreId, "later", minutes: 180) } }
             Button("Tomorrow") { Task { await chores.act(it.choreId, "tomorrow") } }
+            if let c = measureChore(it.choreId) { Button("Enter numbers…") { measuring = c } }
             if let c = chores.chores.first(where: { $0.id == it.choreId }) {
                 Button("Edit…") { editing = c }
             }
         }
+    }
+
+    /// The task, when it records numbers.
+    private func measureChore(_ id: Int) -> Chore? {
+        chores.chores.first { $0.id == id && $0.hasMeasures }
     }
 }
 
@@ -1050,6 +1072,7 @@ struct ChoreEditView: View {
     @State private var hasBy = false
     @State private var hasDue = false
     @State private var confirmDelete = false
+    @State private var enterNumbers = false
 
     private let weekdayNames = [(1, "M"), (2, "T"), (3, "W"), (4, "T"), (5, "F"), (6, "S"), (7, "S")]
 
@@ -1177,6 +1200,15 @@ struct ChoreEditView: View {
                     Toggle("Active", isOn: $chore.active)
                     if !chore.isSensor { TextField("Notes", text: $chore.notes, axis: .vertical) }
                 }
+                if chore.id != nil, chore.hasMeasures {
+                    Section {
+                        Button { enterNumbers = true } label: {
+                            Label("Enter or edit numbers (\(chore.measureCount))", systemImage: "number")
+                        }
+                    } footer: {
+                        Text("Its numbers go to the trends; saving one marks the task done at that time.")
+                    }
+                }
                 if chore.id != nil {
                     Section {
                         Button(chore.isSensor ? "Turn off" : "Delete", role: .destructive) { confirmDelete = true }
@@ -1206,6 +1238,7 @@ struct ChoreEditView: View {
                               || [chore.start, chore.deadline, chore.done].contains { $0 != nil && !($0?.isComplete ?? true) })
                 }
             }
+            .sheet(isPresented: $enterNumbers) { ChoreMeasureView(choreId: chore.id ?? 0, name: chore.name) }
             .confirmationDialog("Remove \(chore.name)?", isPresented: $confirmDelete) {
                 Button(chore.isSensor ? "Turn off" : "Delete", role: .destructive) {
                     Task { await chores.delete(chore); dismiss() }
