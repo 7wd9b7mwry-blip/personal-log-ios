@@ -43,6 +43,8 @@ struct Chore: Identifiable, Hashable {
     var deadline: ChoreCondition?     // past its deadline once this holds (deadline_when)
     var done: ChoreCondition?         // done when this happens (done_trigger)
     var alarm = false                 // the wake alarm handles it (Morning photos)
+    var groupId: Int?                 // in a group (ChoreGroup): due on the group's schedule, in groupOrder
+    var groupOrder = 0
 
     var isSensor: Bool { source == "sensor" }
 
@@ -50,17 +52,23 @@ struct Chore: Identifiable, Hashable {
     var schedule: String {
         if let d = due { return "when " + d.summary([]) }
         if triggerFixed || isSensor { return notes.isEmpty ? "when its sensor says so" : notes }
+        if let d = Chore.cadence(everyDays, weekdays) { return d }
+        if let d = dueDate { return "once, by " + d.formatted(.dateTime.weekday(.abbreviated).month().day()) }
+        return "once"
+    }
+
+    /// "weekly", "once a week, Sat or Sun", "Mon, Wed"; nil: no cadence.
+    static func cadence(_ everyDays: Double?, _ weekdays: [Int]) -> String? {
         if !weekdays.isEmpty {
             let names = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
             let days = weekdays.sorted().map { names[$0] }
-            if let n = everyDays {   // one of these days, once every n days
+            if let n = everyDays, n >= 2 {   // one of these days, once every n days
                 return (n == 7 ? "once a week" : "every \(Fmt.amount(n)) days") + ", " + days.joined(separator: " or ")
             }
             return days.joined(separator: ", ")
         }
         if let n = everyDays { return n == 1 ? "daily" : n == 7 ? "weekly" : "every \(Fmt.amount(n)) days" }
-        if let d = dueDate { return "once, by " + d.formatted(.dateTime.weekday(.abbreviated).month().day()) }
-        return "once"
+        return nil
     }
 
     init() {}
@@ -91,6 +99,8 @@ struct Chore: Identifiable, Hashable {
         deadline = ChoreCondition(j["deadline_when"])
         done = ChoreCondition(j["done_trigger"])
         alarm = j["alarm"] as? Bool ?? false
+        groupId = (j["group_id"] as? NSNumber)?.intValue
+        groupOrder = (j["group_order"] as? NSNumber)?.intValue ?? 0
     }
 
     /// The body of public.app_chore_save.
@@ -107,6 +117,58 @@ struct Chore: Identifiable, Hashable {
         p["start_when"] = start?.json ?? NSNull()
         p["deadline_when"] = deadline?.json ?? NSNull()
         p["done_trigger"] = done?.json ?? NSNull()
+        p["group_id"] = groupId.map { $0 as Any } ?? ""
+        return p
+    }
+}
+
+/// Several chores scheduled together (routine.chore_group): the group's cadence and window drive its members, which
+/// are due on one day in order; each is still done on its own (or by its rule); the group is done once all are.
+struct ChoreGroup: Identifiable, Hashable {
+    var id: Int?
+    var name = ""
+    var room = ""
+    var everyDays: Double? = 7
+    var weekdays: [Int] = []
+    var afterTime: String?
+    var byTime: String?
+    var notes = ""
+    var active = true
+    var members: [Int] = []           // chore ids, in order
+    var pending: [Int] = []           // members not done this cycle
+    var lastComplete: Date?
+    var dueFrom: Date?
+    var dueDay: Date?
+
+    var schedule: String { Chore.cadence(everyDays, weekdays) ?? "once" }
+
+    init() {}
+
+    init(_ j: [String: Any]) {
+        id = (j["id"] as? NSNumber)?.intValue
+        name = j["name"] as? String ?? ""
+        room = j["room"] as? String ?? ""
+        everyDays = (j["every_days"] as? NSNumber)?.doubleValue
+        weekdays = (j["weekdays"] as? [NSNumber])?.map(\.intValue) ?? []
+        afterTime = (j["after_time"] as? String).map(ChoreTime.short)
+        byTime = (j["by_time"] as? String).map(ChoreTime.short)
+        notes = j["notes"] as? String ?? ""
+        active = j["active"] as? Bool ?? true
+        members = (j["members"] as? [NSNumber])?.map(\.intValue) ?? []
+        pending = (j["pending"] as? [NSNumber])?.map(\.intValue) ?? []
+        lastComplete = (j["last_complete"] as? String).flatMap(ChoreTime.instant)
+        dueFrom = (j["due_from"] as? String).flatMap(ChoreTime.day)
+        dueDay = (j["due_day"] as? String).flatMap(ChoreTime.day)
+    }
+
+    /// The body of public.app_chore_group_save.
+    var payload: [String: Any] {
+        var p: [String: Any] = ["name": name, "room": room, "weekdays": weekdays, "notes": notes, "active": active,
+                                "members": members]
+        if let id { p["id"] = id }
+        p["every_days"] = everyDays.map { $0 as Any } ?? ""
+        p["after_time"] = afterTime ?? ""
+        p["by_time"] = byTime ?? ""
         return p
     }
 }
@@ -125,6 +187,7 @@ struct PlanItem: Identifiable, Hashable {
     let moved: Bool
     let reason: String
     let note: String?                 // why / what to do (prediction chores: Labs predict_*)
+    let groupId: Int?                 // due as part of a group (one card in the plan)
     var id: String { "\(choreId)-\(start.timeIntervalSince1970)" }
 
     init?(_ j: [String: Any]) {
@@ -140,6 +203,7 @@ struct PlanItem: Identifiable, Hashable {
         moved = j["moved"] as? Bool ?? false
         reason = j["reason"] as? String ?? ""
         note = j["note"] as? String
+        groupId = (j["group_id"] as? NSNumber)?.intValue
     }
 }
 
@@ -217,8 +281,21 @@ struct PlanBlock: Identifiable, Hashable {
 enum PlanRow: Identifiable {
     case item(PlanItem)
     case block(PlanBlock)
-    var id: String { switch self { case .item(let i): return "i" + i.id; case .block(let b): return "b" + b.id } }
-    var start: Date { switch self { case .item(let i): return i.start; case .block(let b): return b.start } }
+    case group(Int, [PlanItem])       // a group's members planned that day, in plan order
+    var id: String {
+        switch self {
+        case .item(let i): return "i" + i.id
+        case .block(let b): return "b" + b.id
+        case .group(let g, let items): return "g\(g)-" + (items.first?.id ?? "")
+        }
+    }
+    var start: Date {
+        switch self {
+        case .item(let i): return i.start
+        case .block(let b): return b.start
+        case .group(_, let items): return items.first?.start ?? .distantFuture
+        }
+    }
 }
 
 struct PlanDay: Identifiable, Hashable {
@@ -230,7 +307,19 @@ struct PlanDay: Identifiable, Hashable {
     var blocks: [PlanBlock] = []
     var id: Date { day }
 
-    var rows: [PlanRow] { (items.map { PlanRow.item($0) } + blocks.map { PlanRow.block($0) }).sorted { $0.start < $1.start } }
+    /// Chores and blocks in time order; a group's members that day as one row (at its first member's time).
+    var rows: [PlanRow] {
+        var out = blocks.map { PlanRow.block($0) }
+        var seen = Set<Int>()
+        for it in items {
+            if let g = it.groupId {
+                if seen.insert(g).inserted { out.append(.group(g, items.filter { $0.groupId == g })) }
+            } else {
+                out.append(.item(it))
+            }
+        }
+        return out.sorted { $0.start < $1.start }
+    }
 }
 
 enum ChoreTime {
@@ -275,6 +364,7 @@ final class Chores: ObservableObject {
     static let shared = Chores()
     @Published var days: [PlanDay] = []
     @Published var chores: [Chore] = []
+    @Published var groups: [ChoreGroup] = []
     @Published var rooms: [String] = []
     @Published var zones: [String] = []   // the home's zones (Couch, Left desk, Bed right...): where a chore is, "I'm in"
     @Published var doneToday: [DoneChore] = []
@@ -329,6 +419,16 @@ final class Chores: ObservableObject {
     }
 
     func save(_ c: Chore) async { await call("app_chore_save", ["p_chore": c.payload]) }
+    func saveGroup(_ g: ChoreGroup) async { await call("app_chore_group_save", ["p_group": g.payload]) }
+    func deleteGroup(_ g: ChoreGroup) async { if let id = g.id { await call("app_chore_group_delete", ["p_id": id]) } }
+
+    /// done | tomorrow | later (minutes): on each of the group's tasks still open
+    func actGroup(_ groupId: Int, _ action: String, minutes: Int? = nil) async {
+        var body: [String: Any] = ["p_id": groupId, "p_action": action]
+        if let minutes { body["p_minutes"] = minutes }
+        if action == "done" { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        await call("app_chore_group_action", body)
+    }
     func delete(_ c: Chore) async { if let id = c.id { await call("app_chore_delete", ["p_id": id]) } }
 
     /// done | undo | tomorrow | later (minutes)
@@ -401,6 +501,7 @@ final class Chores: ObservableObject {
         }
         holdUntil = ((plan["claim"] as? [String: Any])?["end"] as? String).flatMap(ChoreTime.instant)
         chores = ((r["chores"] as? [[String: Any]]) ?? []).map(Chore.init)
+        groups = ((r["groups"] as? [[String: Any]]) ?? []).map(ChoreGroup.init)
         rooms = r["rooms"] as? [String] ?? []
         zones = r["zones"] as? [String] ?? []
         progress = Dictionary(uniqueKeysWithValues: ((r["progress"] as? [String: Any]) ?? [:]).compactMap { k, v in
@@ -534,6 +635,7 @@ struct ChoresView: View {
     @StateObject private var chores = Chores.shared
     @State private var mediaToRate = 0   // titles watched / games played and not rated (MediaToRateView)
     @State private var editing: Chore?
+    @State private var editingGroup: ChoreGroup?
     @State private var askAI = false
     @State private var morningSettings = false
     @State private var openFood = false   // a food goal's task tapped: the food log
@@ -645,6 +747,7 @@ struct ChoresView: View {
                 }
             }
             .sheet(item: $editing) { c in ChoreEditView(chore: c) }
+            .sheet(item: $editingGroup) { g in ChoreGroupEditView(group: g) }
             .sheet(isPresented: $askAI) { AskAIView(kind: "chore") { await chores.refresh() } }
             .sheet(isPresented: $morningSettings) { MorningSettingsView() }
             .navigationDestination(isPresented: $openFood) { FoodView(embedded: true) }
@@ -685,6 +788,7 @@ struct ChoresView: View {
         switch r {
         case .item(let it): row(it, today: today)
         case .block(let b): blockRow(b)
+        case .group(let g, let items): groupRow(g, items, today: today)
         }
     }
 
@@ -712,6 +816,100 @@ struct ChoresView: View {
                 Button("Guess from the location", systemImage: "wand.and.stars") { Task { await chores.markEvent(key, away: nil) } }
             }
         }
+    }
+
+    /// A group as one card: its name, how many of its tasks are done, Done-all / later / tomorrow for the open ones,
+    /// and each task under it (done ones checked, "auto" when its sensor / photo / scan marked it).
+    @ViewBuilder
+    private func groupRow(_ gid: Int, _ items: [PlanItem], today: Bool) -> some View {
+        let group = chores.groups.first { $0.id == gid }
+        let byId = Dictionary(chores.chores.compactMap { c in c.id.map { ($0, c) } }, uniquingKeysWith: { a, _ in a })
+        let memberIds = (group?.members ?? items.map(\.choreId)).filter { byId[$0]?.active ?? true }
+        let open = Set(group?.pending ?? items.map(\.choreId))
+        let doneCount = memberIds.filter { !open.contains($0) }.count
+        let start = items.first?.start ?? Date()
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(start.formatted(date: .omitted, time: .shortened))
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(group?.name ?? "Group", systemImage: "square.stack").fontWeight(.semibold)
+                    HStack(spacing: 6) {
+                        Text("\(doneCount) of \(memberIds.count) done")
+                        Text("\(items.reduce(0) { $0 + $1.minutes }) min")
+                        if let r = items.first?.room, !r.isEmpty { Text(r) }
+                        if items.contains(where: { $0.moved }) { Text("moved").foregroundStyle(.orange) }
+                        if items.contains(where: { $0.reason == "overdue" }) { Text("overdue").foregroundStyle(.red) }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if today {
+                    Button { Task { await chores.actGroup(gid, "done") } } label: {
+                        Image(systemName: "checkmark.circle").font(.title2)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            ForEach(memberIds, id: \.self) { cid in
+                memberRow(cid, chore: byId[cid], planned: items.first { $0.choreId == cid }, isDone: !open.contains(cid),
+                          today: today)
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            Button("Tomorrow") { Task { await chores.actGroup(gid, "tomorrow") } }.tint(.indigo)
+            Button("1 h") { Task { await chores.actGroup(gid, "later", minutes: 60) } }.tint(.orange)
+        }
+        .swipeActions(edge: .leading) {
+            Button("All done") { Task { await chores.actGroup(gid, "done") } }.tint(.green)
+        }
+        .contextMenu {
+            Button("All done") { Task { await chores.actGroup(gid, "done") } }
+            Button("In 1 hour") { Task { await chores.actGroup(gid, "later", minutes: 60) } }
+            Button("In 3 hours") { Task { await chores.actGroup(gid, "later", minutes: 180) } }
+            Button("Tomorrow") { Task { await chores.actGroup(gid, "tomorrow") } }
+            if let group { Button("Edit group…") { editingGroup = group } }
+        }
+    }
+
+    /// One task under its group: a check when done (and "auto" when a rule marked it), else a circle to mark it done.
+    private func memberRow(_ cid: Int, chore c: Chore?, planned: PlanItem?, isDone: Bool, today: Bool) -> some View {
+        let how = chores.doneToday.last { $0.choreId == cid }?.how
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if isDone {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            } else if today, planned != nil {
+                Button { Task { await chores.act(cid, "done") } } label: { Image(systemName: "circle") }
+                    .buttonStyle(.borderless)
+            } else {
+                Image(systemName: "circle").foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(c?.name ?? planned?.name ?? "Task").foregroundStyle(isDone ? Color.secondary : Color.primary)
+                Text(memberDetail(c, planned: planned, isDone: isDone, how: how, today: today))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.leading, 80)
+    }
+
+    /// "4 min · marks itself done" / "done 8:12 AM · auto" / "Sat 10:00 AM"
+    private func memberDetail(_ c: Chore?, planned: PlanItem?, isDone: Bool, how: String?, today: Bool) -> String {
+        if isDone {
+            let when = c?.lastDone.map { Calendar.current.isDateInToday($0) ? $0.formatted(date: .omitted, time: .shortened)
+                                                                            : $0.formatted(.dateTime.weekday(.abbreviated)) } ?? ""
+            let auto = how.map { $0 == "tap" ? "" : " · auto" } ?? ""
+            return (when.isEmpty ? "done" : "done " + when) + auto
+        }
+        var parts = ["\(planned?.minutes ?? c?.minutes ?? 0) min"]
+        if let p = planned {
+            if !today { parts.append(p.start.formatted(date: .omitted, time: .shortened)) }
+        } else {
+            parts.append("planned another day")
+        }
+        if c?.done != nil { parts.append("marks itself done") }
+        return parts.joined(separator: " · ")
     }
 
     private func row(_ it: PlanItem, today: Bool) -> some View {
@@ -771,9 +969,23 @@ struct ChoresView: View {
 struct ChoreListView: View {
     @ObservedObject private var chores = Chores.shared
     @State private var editing: Chore?
+    @State private var editingGroup: ChoreGroup?
 
     var body: some View {
         List {
+            Section {
+                if chores.groups.isEmpty { Text("No groups yet").foregroundStyle(.secondary) }
+                ForEach(chores.groups) { g in
+                    Button { editingGroup = g } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(g.name, systemImage: "square.stack").foregroundStyle(g.active ? Color.primary : Color.secondary)
+                            Text(groupLine(g)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } header: { Text("Groups") } footer: {
+                Text("A group's tasks are due together on its schedule, in order; each can still be done on its own.")
+            }
             let rooms = Array(Set(chores.chores.map(\.room))).sorted { ($0.isEmpty ? "~" : $0) < ($1.isEmpty ? "~" : $1) }
             ForEach(rooms, id: \.self) { room in
                 Section(room.isEmpty ? "Anywhere" : room) {
@@ -784,7 +996,8 @@ struct ChoreListView: View {
                                     Text(c.name).foregroundStyle(c.active ? Color.primary : Color.secondary)
                                     if c.isSensor { Image(systemName: "sensor").font(.caption).foregroundStyle(.secondary) }
                                 }
-                                Text([c.schedule, "\(c.minutes) min", c.lastDone.map { "done " + Fmt.ago($0) } ?? ""]
+                                Text([c.groupId.flatMap { id in chores.groups.first { $0.id == id }.map { "in " + $0.name } } ?? c.schedule,
+                                      "\(c.minutes) min", c.lastDone.map { "done " + Fmt.ago($0) } ?? ""]
                                         .filter { !$0.isEmpty }.joined(separator: " · "))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
@@ -795,9 +1008,25 @@ struct ChoreListView: View {
         }
         .navigationTitle("All tasks")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { Button { editing = Chore() } label: { Image(systemName: "plus") } }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("New task", systemImage: "checklist") { editing = Chore() }
+                    Button("New group", systemImage: "square.stack") { editingGroup = ChoreGroup() }
+                } label: { Image(systemName: "plus") }
+            }
         }
         .sheet(item: $editing) { c in ChoreEditView(chore: c) }
+        .sheet(item: $editingGroup) { g in ChoreGroupEditView(group: g) }
+    }
+
+    /// "once a week, Sat or Sun · 2 tasks · next Sat" / "done Sun"
+    private func groupLine(_ g: ChoreGroup) -> String {
+        let n = g.members.count
+        var parts = [g.schedule, "\(n) task" + (n == 1 ? "" : "s")]
+        if let d = g.dueFrom { parts.append("next " + d.formatted(.dateTime.weekday(.abbreviated).month().day())) }
+        if let l = g.lastComplete { parts.append("all done " + Fmt.ago(l)) }
+        if !g.active { parts.append("off") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -835,7 +1064,19 @@ struct ChoreEditView: View {
                         Text("Low").tag("low")
                     }
                 }
-                if chore.triggerFixed {
+                if !chores.groups.isEmpty || chore.groupId != nil {
+                    Section {
+                        Picker("Group", selection: $chore.groupId) {
+                            Text("None").tag(Int?.none)
+                            ForEach(chores.groups) { g in Text(g.name).tag(g.id) }
+                        }
+                    } footer: {
+                        if chore.groupId != nil { Text("Due with the group's other tasks, on its schedule.") }
+                    }
+                }
+                if let g = chores.groups.first(where: { $0.id != nil && $0.id == chore.groupId }), g.active {
+                    Section("How often") { Text("With \(g.name): \(g.schedule)").foregroundStyle(.secondary) }
+                } else if chore.triggerFixed {
                     Section("Due") { Text(chore.schedule).foregroundStyle(.secondary) }
                 } else {
                     Section {

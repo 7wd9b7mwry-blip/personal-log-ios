@@ -5,7 +5,7 @@ import SwiftUI
 /// editor can't show, is kept as its JSON (kind "raw").
 struct CondLeaf: Identifiable, Hashable {
     var id = UUID()
-    var kind = "sensor"     // sensor | room | time | weekday | event | no_event | chore | weight | photos | raw
+    var kind = "sensor"     // sensor | room | time | weekday | event | no_event | chore | weight | photos | withings_scan | raw
     var negate = false
     var entity = ""
     var op = ">"            // < > = !=
@@ -21,9 +21,10 @@ struct CondLeaf: Identifiable, Hashable {
     static let kinds: [(String, String)] = [
         ("sensor", "A sensor reading"), ("room", "I'm in a zone"), ("time", "Time of day"), ("weekday", "Weekdays"),
         ("event", "An event was logged"), ("no_event", "Nothing logged for a while"), ("chore", "Another chore is done"),
-        ("weight", "I weighed in"), ("photos", "The morning photos are taken"),
+        ("weight", "I weighed in"), ("photos", "Photos are taken"), ("withings_scan", "The Withings longevity scan synced"),
         ("at", "I'm at a place"), ("ble", "A Bluetooth device was heard"),
     ]
+    static let morningPhotos = ["Face", "Left Hand", "Right Hand"]
     static let places = ["BJJ", "YMCA", "Work", "Movie Theater", "Outside Key Places", "Bradley Apt"]
 
     init() {}
@@ -62,7 +63,10 @@ struct CondLeaf: Identifiable, Hashable {
         } else if j["weight"] as? Bool == true {
             kind = "weight"
         } else if j["photos"] != nil {
-            kind = "photos"
+            kind = "photos"   // the photo labels (Face, Left Hand, Right Hand / Urine Strip), kept as they are
+            name = (j["photos"] as? [String])?.joined(separator: ", ") ?? ""
+        } else if j["withings_scan"] as? Bool == true {
+            kind = "withings_scan"
         } else {
             kind = "raw"; negate = false; raw = CondLeaf.text(any)
         }
@@ -116,7 +120,10 @@ struct CondLeaf: Identifiable, Hashable {
             j = ["ble": name.trimmingCharacters(in: .whitespaces)]
             if minutes > 0 { j["within_minutes"] = minutes }
         case "weight": j = ["weight": true]
-        case "photos": j = ["photos": ["Face", "Left Hand", "Right Hand"]]
+        case "photos":
+            let labels = name.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            j = ["photos": labels.isEmpty ? CondLeaf.morningPhotos : labels]
+        case "withings_scan": j = ["withings_scan": true]
         default: return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? NSNull()
         }
         if negate {
@@ -147,7 +154,10 @@ struct CondLeaf: Identifiable, Hashable {
         case "at": s = name.isEmpty ? "Choose a place" : "I'm at \(name)"
         case "ble": s = name.isEmpty ? "Name the device" : "\(name) heard" + (minutes > 0 ? " in the last \(minutes) min" : "")
         case "weight": s = "weighed in"
-        case "photos": s = "morning photos taken"
+        case "photos":
+            let labels = name.isEmpty ? CondLeaf.morningPhotos.joined(separator: ", ") : name
+            s = labels == CondLeaf.morningPhotos.joined(separator: ", ") ? "morning photos taken" : "\(labels) photo taken"
+        case "withings_scan": s = "Withings longevity scan synced (ECG, vascular age, nerve score)"
         default: s = "(set by the AI) " + raw
         }
         return negate ? "not: " + s : s
@@ -327,6 +337,8 @@ struct LeafEditor: View {
             TextField("Device name (e.g. Philips Sonicare)", text: $leaf.name).textInputAutocapitalization(.never)
             Stepper(leaf.minutes == 0 ? "Since it was due (or the last 30 min)" : "In the last \(leaf.minutes) min",
                     value: $leaf.minutes, in: 0...720, step: 15)
+        case "photos":
+            TextField("Photo labels (Face, Left Hand, Right Hand)", text: $leaf.name)
         case "raw":
             Text(leaf.raw).font(.caption.monospaced())
             Text("Ask the AI to change this one, or pick a kind above to replace it.").font(.footnote).foregroundStyle(.secondary)
