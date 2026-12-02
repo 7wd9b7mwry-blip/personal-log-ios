@@ -4,7 +4,9 @@ import SwiftUI
 /// bottle-tracked item (Iron, Naproxen, Hydr Pam ...). public.app_dose_day shows a day's status per item;
 /// public.app_dose_log stores the dose as the same event the pill-bottle sensor makes (source manual; the same dose
 /// within the sensor's merge minutes isn't stored twice); public.app_dose_skip records a skip (not a dose: the analysis
-/// tells taken, skipped and missed apart) and stops that day's reminder; undo takes it back.
+/// tells taken, skipped and missed apart) and stops that day's reminder; undo takes it back. "Not all of it…" marks
+/// components of a dose not taken that day (public.app_dose_except: e.g. supplements taken while away but not the
+/// Adderall / Prozac): the food log and the analysis count only the rest.
 /// Shown on the Log tab (Supplements: Morning / Night today) and as a screen (every item, any day) from there and Doses.
 struct DoseDay: Codable {
     let day: String
@@ -26,14 +28,36 @@ struct DoseItem: Codable, Hashable, Identifiable {
         let at: Date
     }
 
+    /// A component of the dose (a supplement / medication taken with it) and whether it was left out that day.
+    struct Component: Codable, Hashable, Identifiable {
+        let key: String
+        let name: String
+        let kind: String?
+        let except: Bool
+        var id: String { key }
+    }
+
     let name: String
     let slot: String?        // morning | night (the supplement box), else nil
     let taken: [Taken]
     let skip: Skip?
+    let excepted: [String]?      // component names not taken that day
+    let components: [Component]?
     let after: String?       // its chore's start time (HH:MM), when it has one
     let status: String       // taken | skipped | due | later | missed | none
 
     var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name, slot, taken, skip, components, after, status
+        case excepted = "except"
+    }
+
+    /// " · not Adderall, Prozac" when components were left out.
+    var exceptText: String {
+        guard let e = excepted, !e.isEmpty else { return "" }
+        return " · not " + e.joined(separator: ", ")
+    }
 
     /// Morning / Night on the Log tab, the event name elsewhere.
     var short: String { slot == "morning" ? "Morning" : slot == "night" ? "Night" : name }
@@ -41,9 +65,9 @@ struct DoseItem: Codable, Hashable, Identifiable {
     func statusText(times: Bool) -> String {
         switch status {
         case "taken":
-            guard times else { return "Taken" }
-            return "Taken " + taken.map { $0.at.formatted(date: .omitted, time: .shortened) + " · " + Self.sourceName($0.source) }
-                .joined(separator: ", ")
+            guard times else { return "Taken" + exceptText }
+            let when = taken.map { $0.at.formatted(date: .omitted, time: .shortened) + " · " + Self.sourceName($0.source) }
+            return "Taken " + when.joined(separator: ", ") + exceptText
         case "skipped":
             return "Skipped" + (skip?.reason.map { " · " + $0 } ?? "")
         case "due":
@@ -127,6 +151,23 @@ final class DoseModel: ObservableObject {
                 note = nil
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
+            await load(api, day: day)
+            return nil
+        } catch {
+            let e = APIError.describe(error)
+            self.error = e
+            return e
+        }
+    }
+
+    /// Sets which components weren't taken that day (the exact set; empty = all taken).
+    @discardableResult
+    func except(_ api: API, _ item: DoseItem, keys: [String]) async -> String? {
+        var args: [String: Any] = ["p_name": item.name, "p_keys": keys]
+        if let d = data?.day ?? day { args["p_day"] = d }
+        do {
+            _ = try await api.rpc("app_dose_except", json: args)
+            note = nil
             await load(api, day: day)
             return nil
         } catch {
@@ -239,6 +280,7 @@ struct DoseDayView: View {
     @State private var day = LogDay.today()
     @State private var skipping: DoseItem?
     @State private var loggingAt: DoseItem?
+    @State private var partial: DoseItem?
 
     private var isToday: Bool { day == LogDay.today() }
 
@@ -247,7 +289,7 @@ struct DoseDayView: View {
             Section {
                 DayPicker(day: $day).frame(maxWidth: .infinity)
             } footer: {
-                Text("Log a dose (tap and hold for a time), skip one with a reason, swipe a dose to delete it. A skip isn't a dose: the analysis tells taken, skipped and missed apart.")
+                Text("Log a dose (tap and hold for a time), skip one with a reason, swipe a dose to delete it. A skip isn't a dose: the analysis tells taken, skipped and missed apart. \"Not all of it…\" leaves out parts of a dose that day (e.g. the medication while away).")
             }
             if let note = model.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
             if let error = model.error { Text(error).font(.footnote).foregroundStyle(.red) }
@@ -262,6 +304,13 @@ struct DoseDayView: View {
                              logAt: { loggingAt = item },
                              skip: { skipping = item },
                              unskip: { Task { await model.skip(API(creds: store.creds), item, reason: nil, undo: true) } })
+                    if (item.components?.count ?? 0) > 1 && item.status != "skipped" {
+                        Button {
+                            partial = item
+                        } label: {
+                            Label(partLabel(item), systemImage: "minus.circle").font(.subheadline)
+                        }
+                    }
                     ForEach(item.taken) { t in
                         HStack {
                             Text(t.at.formatted(date: .omitted, time: .shortened))
@@ -289,8 +338,19 @@ struct DoseDayView: View {
         .sheet(item: $loggingAt) { i in
             DoseTimeSheet(item: i, day: day) { at in await model.log(API(creds: store.creds), i, at: at) }
         }
+        .sheet(item: $partial) { i in
+            DosePartSheet(item: i, day: day) { keys in await model.except(API(creds: store.creds), i, keys: keys) }
+        }
         .refreshable { await model.load(API(creds: store.creds), day: LogDay.key(day)) }
         .task(id: LogDay.key(day)) { await model.load(API(creds: store.creds), day: LogDay.key(day)) }
+    }
+}
+
+extension DoseDayView {
+    /// "Not all of it…", or what was left out that day.
+    func partLabel(_ item: DoseItem) -> String {
+        let e = item.excepted ?? []
+        return e.isEmpty ? "Not all of it…" : "Left out: " + e.joined(separator: ", ")
     }
 }
 
@@ -375,5 +435,56 @@ struct DoseTimeSheet: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+/// Which parts of a dose weren't taken that day (public.app_dose_except): unticked = left out. Medications first.
+struct DosePartSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: DoseItem
+    let day: Date
+    let save: ([String]) async -> String?
+    @State private var left: Set<String> = []
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+                Section {
+                    ForEach(item.components ?? []) { c in
+                        Toggle(c.name, isOn: binding(c.key))
+                    }
+                } header: {
+                    Text(LogDay.title(day))
+                } footer: {
+                    Text("Untick what you didn't take with this dose. The food log and the analysis count only the rest that day.")
+                }
+            }
+            .navigationTitle("What was taken")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        busy = true
+                        Task {
+                            if let e = await save(Array(left).sorted()) { error = e; busy = false } else { dismiss() }
+                        }
+                    }
+                    .disabled(busy)
+                }
+            }
+            .onAppear { left = Set((item.components ?? []).filter { $0.except }.map { $0.key }) }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func binding(_ key: String) -> Binding<Bool> {
+        Binding(get: { !left.contains(key) },
+                set: { on in
+                    if on { left.remove(key) } else { left.insert(key) }
+                })
     }
 }
