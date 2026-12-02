@@ -381,7 +381,10 @@ final class Monitor: NSObject, ObservableObject {
         minuteStart = Date()
         Uploader.shared.poll()   // chore nudges
         BMSession.shared.poll()   // bowel movement sessions / presses to capture, queued windows
-        if Calendar.current.component(.minute, from: minuteStart) % 5 == 0 { Uploader.shared.flush() }
+        if Calendar.current.component(.minute, from: minuteStart) % 5 == 0 {
+            Uploader.shared.flush()
+            if !SharedFace.queuedDoses.isEmpty { Task { await SharedFace.flushDoses() } }   // Log medication offline
+        }
     }
 }
 

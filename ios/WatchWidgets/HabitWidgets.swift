@@ -367,6 +367,7 @@ struct HabitWidgets: WidgetBundle {
             WaterControl()
             BowelMovementControl()
             NotAHabitControl()
+            MedicationControl()
         }
     }
 }

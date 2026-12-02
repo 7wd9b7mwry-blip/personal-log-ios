@@ -1,5 +1,8 @@
 import AppIntents
 import WidgetKit
+#if canImport(WatchKit)
+import WatchKit
+#endif
 
 // The watch's quick actions as App Intents (2026-12-01), run by its Controls (Control Center / Smart Stack,
 // WatchWidgets/Controls.swift, watchOS 26) and Shortcuts. In both the watch app and the HabitWidgets extension
@@ -40,5 +43,25 @@ struct NotAHabitIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         SharedFace.queueAction("not_habit")
         return .result()
+    }
+}
+
+/// Log medication (feature request 65): the chosen dose (Settings > Medication button, default Adderall) through
+/// public.app_dose_log, with no app launch: a success tap and "Logged" when it arrived, a double tap and "Saved" when
+/// there's no network (queued with its time, sent by the next press or when the watch app runs).
+struct LogMedicationIntent: AppIntent {
+    static let title: LocalizedStringResource = "Log medication"
+    static let description = IntentDescription("Logs your medication dose now (Habits > Settings > Medication button).")
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let name = SharedFace.medicationName
+        SharedFace.queuedDoses = SharedFace.queuedDoses + [SharedFace.QueuedDose(name: name, at: Date())]
+        let waiting = await SharedFace.flushDoses()
+        #if canImport(WatchKit)
+        WKInterfaceDevice.current().play(waiting == 0 ? .success : .retry)
+        #endif
+        if waiting == 0 { return .result(dialog: "Logged \(name)") }
+        return .result(dialog: "Saved \(name): sends when online")
     }
 }

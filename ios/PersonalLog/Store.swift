@@ -60,7 +60,8 @@ final class Store: ObservableObject {
         }
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
-            Task { @MainActor [weak self] in await self?.flush(); await self?.flushFood(); await self?.flushPhotos() }
+            Task { @MainActor [weak self] in await self?.flush(); await self?.flushFood(); await self?.flushPhotos()
+                await DoseQueue.shared.flush() }
         }
         monitor.start(queue: DispatchQueue(label: "net"))
     }

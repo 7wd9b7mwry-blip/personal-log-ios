@@ -153,3 +153,68 @@ extension SharedFace {
         return n
     }
 }
+
+// MARK: - Medication (feature request 65, 2026-12-02): the "Log medication" Control logs a dose with no app launch
+
+extension SharedFace {
+    /// The dose the Log medication control logs (the watch app's Settings > Medication button; default Adderall, the
+    /// work-time one). Any of events.dose_items (public.app_dose_day's items).
+    static var medicationName: String {
+        get { SharedFace.get("medication_name").flatMap { String(data: $0, encoding: .utf8) } ?? "Adderall" }
+        set { SharedFace.set("medication_name", Data(newValue.utf8)) }
+    }
+
+    struct QueuedDose: Codable { let name: String; let at: Date }
+
+    /// Doses not sent yet (no network): kept in the shared Keychain with the time they were taken, sent by the next
+    /// control press or the watch app (on opening and every 5 min while it watches).
+    static var queuedDoses: [QueuedDose] {
+        get { SharedFace.get("dose_queue").flatMap { try? JSONDecoder().decode([QueuedDose].self, from: $0) } ?? [] }
+        set { SharedFace.set("dose_queue", newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue)) }
+    }
+
+    enum DoseSend { case sent, refused(String), offline }
+
+    /// public.app_dose_log with the taken time: the same dose within its merge window isn't stored twice, so a retry of
+    /// one that did arrive is harmless.
+    static func sendDose(_ d: QueuedDose) async -> DoseSend {
+        guard let lg = get("login"), let c = try? JSONSerialization.jsonObject(with: lg) as? [String: String],
+              var base = c["url"], let key = c["key"], let token = c["token"] else { return .offline }
+        while base.hasSuffix("/") { base.removeLast() }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let url = URL(string: base + "/rest/v1/rpc/app_dose_log"),
+              let body = try? JSONSerialization.data(withJSONObject: ["p_name": d.name, "p_at": f.string(from: d.at),
+                                                                      "p_notes": "logged on the watch"])
+        else { return .offline }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue(key, forHTTPHeaderField: "apikey")
+        req.setValue(token, forHTTPHeaderField: "x-ingest-token")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        guard let r = try? await URLSession.shared.data(for: req) else { return .offline }
+        let code = (r.1 as? HTTPURLResponse)?.statusCode ?? 0
+        if code / 100 == 2 { return .sent }
+        if code == 400 {   // not a dose (renamed / removed): dropping it beats retrying forever
+            let msg = (try? JSONSerialization.jsonObject(with: r.0) as? [String: Any])?["message"] as? String
+            return .refused(msg ?? "refused")
+        }
+        return .offline   // 401 (token), 5xx, timeouts: keep it
+    }
+
+    /// Sends the queued doses, oldest first; stops at the first one that can't go now. The number still waiting.
+    @discardableResult
+    static func flushDoses() async -> Int {
+        var q = queuedDoses
+        while let d = q.first {
+            switch await sendDose(d) {
+            case .sent, .refused: q.removeFirst()
+            case .offline: queuedDoses = q; return q.count
+            }
+        }
+        queuedDoses = []
+        return 0
+    }
+}

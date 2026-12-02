@@ -251,6 +251,7 @@ struct DoseDayView: View {
             }
             if let note = model.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
             if let error = model.error { Text(error).font(.footnote).foregroundStyle(.red) }
+            if isToday { QuickDoseSection(names: (model.data?.items ?? []).map(\.name)) }
             ForEach(model.data?.items ?? []) { item in
                 Section {
                     DoseLine(item: item, title: item.name, times: false,

@@ -95,6 +95,7 @@ struct HomeView: View {
                     Toggle("Smart vibes", isOn: $mon.smartVibesOn)
                     Toggle("Chore buzz", isOn: $chores.buzz)
                     WaterButtonPicker()
+                    MedicationButtonPicker()
                     NavigationLink("Calibrate") { CalibrateView() }
                 }
                 Section("Upload") {
@@ -126,6 +127,7 @@ struct HomeView: View {
                     proxy.scrollTo("clock", anchor: .top)
                     Uploader.shared.poll()
                     Uploader.shared.flush()   // what's waiting goes on every open too, not only while watching
+                    Task { await SharedFace.flushDoses() }   // the Log medication control's offline doses
                     Uploader.shared.askPhone()   // no settings yet: ask the phone
                     BMSession.shared.poll()
                 }
@@ -332,5 +334,26 @@ struct WaterButtonPicker: View {
             ForEach(options, id: \.self) { Text($0).tag($0) }
         }
         .onChange(of: choice) { _, v in SharedFace.waterRecipe = v }
+    }
+}
+
+/// Settings: which dose the Log medication Control logs (SharedFace.medicationName): the dose items of
+/// public.app_dose_day (Morning / Night Supplements, the Medication buttons, the bottles).
+struct MedicationButtonPicker: View {
+    @State private var choice = SharedFace.medicationName
+    @State private var names: [String] = []
+
+    var body: some View {
+        let options = names.contains(choice) ? names : names + [choice]
+        Picker("Medication button", selection: $choice) {
+            ForEach(options, id: \.self) { Text($0).tag($0) }
+        }
+        .onChange(of: choice) { _, v in SharedFace.medicationName = v }
+        .task {
+            guard let d = await SharedFace.rpc("app_dose_day", [:]),
+                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let items = j["items"] as? [[String: Any]] else { return }
+            names = items.compactMap { $0["name"] as? String }
+        }
     }
 }

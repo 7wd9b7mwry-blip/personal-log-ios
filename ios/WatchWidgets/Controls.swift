@@ -43,3 +43,16 @@ struct NotAHabitControl: ControlWidget {
         .description("Marks the last habit buzz as a false alarm.")
     }
 }
+
+@available(watchOS 26.0, *)
+struct MedicationControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.personaldb.log.control.medication") {
+            ControlWidgetButton(action: LogMedicationIntent()) {
+                Label("Medication", systemImage: "pills.fill")
+            }
+        }
+        .displayName("Log medication")
+        .description("Logs your medication dose now, without opening the app.")
+    }
+}
