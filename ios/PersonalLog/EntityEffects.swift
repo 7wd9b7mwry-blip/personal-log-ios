@@ -133,7 +133,7 @@ struct EntityEffectSheet: View {
                 if let c = info.confidence { Pill(text: c, kind: c == "strong" ? .good : c == "moderate" ? .info : .warn) }
             }
             if let s = info.score {
-                Muted(text: String(format: "%+.4f SD on the average of your goal outcomes, for a typical day's difference.", s)).padding(.top, 4)
+                Muted(text: String(format: "%+.4f on your goal outcomes (in usual day-to-day swings), for a typical day's difference in it.", s)).padding(.top, 4)
             }
             if let levers = data["levers"] as? [String], !levers.isEmpty {
                 Muted(text: "From: " + levers.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")).padding(.top, 2)
@@ -187,11 +187,11 @@ struct EntityEffectSheet: View {
                 Text(o["outcome"] as? String ?? "?").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
                 Spacer()
                 if let e = (o["effect_sd"] as? NSNumber)?.doubleValue {
-                    Text(String(format: "%+.2f SD", e)).font(.system(size: 13).monospacedDigit()).foregroundStyle(good ? Theme.good : Theme.warn)
+                    Text(String(format: "%+.2f swings", e)).font(.system(size: 13).monospacedDigit()).foregroundStyle(good ? Theme.good : Theme.warn)
                 }
             }
             Muted(text: [o["lever"] as? String,
-                         (o["q"] as? NSNumber).map { String(format: "q %.2f", $0.doubleValue) },
+                         (o["q"] as? NSNumber).map { String(format: "%.0f%% chance a fluke (after testing many pairs)", $0.doubleValue * 100) },
                          (o["p_real"] as? NSNumber).map { String(format: "%.0f%% likely real", $0.doubleValue * 100) },
                          (o["n"] as? NSNumber).map { "\($0.intValue) days" }].compactMap { $0 }.joined(separator: " · "))
         }
@@ -295,9 +295,7 @@ struct RecsSectionView: View {
             Theme.page.ignoresSafeArea()
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    if section != "supplements" {
-                        RecsSummaryCard(section: section == "food_attributes" ? "food" : section, reload: refreshes)
-                    }
+                    RecsSummaryCard(section: section == "food_attributes" ? "food" : section, reload: refreshes)
                     controls
                     if let n = data["note"] as? String { Muted(text: n) }
                     if let r = data["report"] as? [String: Any], (r["lab_on"] as? Bool) == false {
