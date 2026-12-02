@@ -89,7 +89,18 @@ struct Recipe: Codable, Hashable {
     var subcategory: String?  // the AI's second level under the category (none while the category is small)
     var score: Double?        // how much it is used lately (recency-weighted logs, macrofactor.recipe_score)
     var prompt: String?       // the recipe's own "how many" question (e.g. How many waffles?)
+    var cost: RecipeCost?     // one serving's estimated cost (food.recipe_cost)
     let items: [RecipeItem]
+}
+
+/// A recipe's estimated cost: one serving, its calories, $ per 100 kcal, and how many servings are usually logged.
+struct RecipeCost: Codable, Hashable {
+    var cost: Double?
+    var kcal: Double?
+    var per_100kcal: Double?
+    var priced_share: Double?
+    var unpriced: Int?
+    var usual_servings: Double?
 }
 
 struct RecipeBook: Codable {

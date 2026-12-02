@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 /// The food prices (public.app_food_prices): every priced food and every food eaten in the last 90 days, with what it
@@ -29,14 +30,68 @@ struct FoodPrices: Codable {
             return parts.isEmpty ? "no price" : parts.joined(separator: " · ")
         }
     }
-    struct Last30: Codable, Hashable {
-        let days: Int?
-        let avg_cost: Double?
+    /// One food or recipe on the Good value list (eaten in the last 90 days, priced as bought).
+    struct Value: Codable, Hashable, Identifiable {
+        let title: String
+        let logs: Int
+        let kcal_per_usd: Double?
+        let protein_per_usd: Double?
         let per_100kcal: Double?
+        var cost: Double? = nil   // recipes: one serving
+        var kcal: Double? = nil
+        var id: String { title }
+    }
+    struct ValueLists: Codable, Hashable {
+        let foods: [Value]
+        let recipes: [Value]
+    }
+    struct DayCost: Codable, Hashable, Identifiable {
+        let day: String
+        let cost: Double
+        var id: String { day }
+        var date: Date { LogDay.date(day) }
+    }
+    struct Summary: Codable, Hashable {
+        let periods: [String: FoodCostPeriod]
+        let trend: [DayCost]
     }
     let office_food_free: Bool
-    let last_30: Last30?
+    var summary: Summary? = nil
+    var value: ValueLists? = nil
     let foods: [Food]
+}
+
+/// One period's food cost (food.cost_summary): the total, the days with food logged, per day, per 100 kcal.
+struct FoodCostPeriod: Codable, Hashable {
+    let from: String
+    let to: String
+    let total: Double
+    let days: Int
+    let per_day: Double?
+    let per_100kcal: Double?
+}
+
+/// The periods in the order they're shown.
+let foodCostPeriods: [(key: String, name: String)] = [
+    ("today", "Today"), ("this_month", "This month"), ("last_month", "Last month"), ("last_30", "Last 30 days"),
+    ("last_90", "Last 90 days"),
+]
+
+/// One period's line: total, and the per-day average over the days with food logged.
+struct FoodCostPeriodRow: View {
+    let name: String
+    let period: FoodCostPeriod
+
+    var body: some View {
+        LabeledContent {
+            VStack(alignment: .trailing) {
+                Text(Fmt.usd(period.total)).monospacedDigit()
+                if name != "Today", let d = period.per_day {
+                    Text("\(Fmt.usd(d)) a day · \(period.days) days").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } label: { Text(name) }
+    }
 }
 
 extension Store {
@@ -81,6 +136,7 @@ struct FoodPricesView: View {
     @State private var search = ""
     @State private var editing: FoodPriceEdit?
     @State private var officeFree = true
+    @State private var byProtein = false
 
     private func load() async {
         prices = await store.fetchFoodPrices()
@@ -93,11 +149,44 @@ struct FoodPricesView: View {
 
     var body: some View {
         List {
-            if let l = prices?.last_30, let avg = l.avg_cost {
+            if search.isEmpty, let sum = prices?.summary {
                 Section {
-                    LabeledContent("A day, last 30 days") { Text(Fmt.usd(avg)) }
-                    if let k = l.per_100kcal { LabeledContent("Per 100 kcal") { Text(Fmt.usd(k)) } }
-                } footer: { Text("Over \(l.days ?? 0) logged days with most of their calories priced.") }
+                    ForEach(foodCostPeriods, id: \.key) { p in
+                        if let v = sum.periods[p.key] { FoodCostPeriodRow(name: p.name, period: v) }
+                    }
+                    if sum.trend.count >= 3 {
+                        Chart(sum.trend) { d in
+                            BarMark(x: .value("Day", d.date, unit: .day), y: .value("Cost", d.cost))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .chartYAxis {
+                            AxisMarks { v in
+                                AxisGridLine()
+                                AxisValueLabel { if let x = v.as(Double.self) { Text("$\(Int(x))") } }
+                            }
+                        }
+                        .frame(height: 110)
+                    }
+                } header: { Text("Spent on food (estimated)") } footer: {
+                    Text("A day = the average over days with food logged (days under 1,000 kcal left out). The bars: the last 30 days.")
+                }
+            }
+            if search.isEmpty, let v = prices?.value, !(v.foods.isEmpty && v.recipes.isEmpty) {
+                Section {
+                    Picker("Rank by", selection: $byProtein) {
+                        Text("Calories per $").tag(false)
+                        Text("Protein per $").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    DisclosureGroup("Recipes (\(v.recipes.count))") {
+                        ForEach(ranked(v.recipes)) { valueRow($0, recipe: true) }
+                    }
+                    DisclosureGroup("Foods (\(v.foods.count))") {
+                        ForEach(ranked(v.foods)) { valueRow($0, recipe: false) }
+                    }
+                } header: { Text("Good value") } footer: {
+                    Text("What you ate in the last 90 days, most for your money first, priced as bought (the office food at what it would cost).")
+                }
             }
             Section {
                 Toggle("Office food is free", isOn: $officeFree)
@@ -137,6 +226,25 @@ struct FoodPricesView: View {
         .sheet(item: $editing, onDismiss: { Task { await load() } }) { e in FoodPriceView(edit: e) }
         .refreshable { await load() }
         .task { await load() }
+    }
+
+    private func ranked(_ list: [FoodPrices.Value]) -> [FoodPrices.Value] {
+        list.sorted { byProtein ? ($0.protein_per_usd ?? 0) > ($1.protein_per_usd ?? 0)
+                                : ($0.kcal_per_usd ?? 0) > ($1.kcal_per_usd ?? 0) }
+    }
+
+    private func valueRow(_ v: FoodPrices.Value, recipe: Bool) -> some View {
+        let price = v.per_100kcal.map { "\(Fmt.usd($0)) / 100 kcal" } ?? ""
+        let serving = recipe ? (v.cost.map { " · \(Fmt.usd($0)) a serving" } ?? "") : ""
+        return HStack {
+            VStack(alignment: .leading) {
+                Text(v.title)
+                Text(price + serving + " · \(v.logs)× in 90 days").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(byProtein ? "\(Fmt.amount(v.protein_per_usd ?? 0)) g/$" : "\(Int(v.kcal_per_usd ?? 0)) kcal/$")
+                .monospacedDigit().foregroundStyle(.secondary)
+        }
     }
 
     private func row(_ f: FoodPrices.Food) -> some View {

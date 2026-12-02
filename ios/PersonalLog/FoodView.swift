@@ -151,6 +151,9 @@ struct FoodView: View {
             HStack {
                 Text(name).foregroundStyle(Color.primary)
                 Spacer()
+                if let c = store.recipes.recipes[name]?.cost?.cost, c > 0 {
+                    Text(Fmt.usd(c)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                }
                 if store.recipes.recipes[name]?.items.contains(where: { $0.kind == "water" }) == true {
                     Image(systemName: "drop.fill").foregroundStyle(.blue)
                 }
@@ -190,6 +193,19 @@ struct RecipeSheet: View {
                     }
                 }
                 Section { preview }
+                if let c = recipe?.cost, let one = c.cost, one > 0 {
+                    Section {
+                        LabeledContent("This log") { Text(Fmt.usd(one * servings)) }
+                        LabeledContent("A serving") {
+                            Text(Fmt.usd(one) + (c.per_100kcal.map { " · \(Fmt.usd($0)) / 100 kcal" } ?? ""))
+                        }
+                        if let u = c.usual_servings, u != 1 {
+                            LabeledContent("As usually logged (\(Fmt.amount(u)))") { Text(Fmt.usd(one * u)) }
+                        }
+                    } header: { Text("Cost (estimated)") } footer: {
+                        if let n = c.unpriced, n > 0 { Text("\(n) of its foods have no price yet (Food > Today > Prices).") }
+                    }
+                }
                 Section("Logs") {
                     ForEach(Array((recipe?.items ?? []).enumerated()), id: \.offset) { _, it in
                         line(it)

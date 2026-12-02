@@ -64,6 +64,7 @@ struct FoodDay: Codable {
     let logs: [Log]
     var cost: Double? = nil                // the day's estimated cost
     var cost_priced_share: Double? = nil   // the share of its calories with a price
+    var cost_summary: [String: FoodCostPeriod]? = nil   // today's view: today, this / last month, 30 / 90 days
 
     func goal(_ k: String) -> Double? { target[k] ?? nil }
 }
@@ -115,6 +116,15 @@ enum LogDay {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f.string(from: d)
+    }
+
+    /// "2026-11-30" -> that day (local midnight).
+    static func date(_ key: String) -> Date {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: key) ?? Date()
     }
 
     static func title(_ d: Date) -> String {
@@ -283,8 +293,13 @@ struct FoodTodayView: View {
                 }
             }
             Section {
-                NavigationLink { FoodPricesView() } label: { Label("Prices", systemImage: "dollarsign.circle") }
-            } footer: { Text("Estimated cost per food; edit one to use your own price.") }
+                if let sum = shown?.cost_summary {
+                    ForEach(foodCostPeriods.filter { $0.key != "today" }, id: \.key) { p in
+                        if let v = sum[p.key] { FoodCostPeriodRow(name: p.name, period: v) }
+                    }
+                }
+                NavigationLink { FoodPricesView() } label: { Label("Prices and good value", systemImage: "dollarsign.circle") }
+            } header: { Text("Food cost") } footer: { Text("Estimated, from a price per food; edit one to use your own.") }
         }
         .overlay {
             if !isToday && (shown?.logs.isEmpty ?? true) {
