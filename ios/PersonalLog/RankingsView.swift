@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The Report tab's Rankings report: the best thing for a criteria, consumed or not (Recommendations is for
-/// something new; Analysis for patterns). Habits (rank / outcome / type) and Food (RecsSectionView, from
-/// analysis.entity_effect), then every title of a kind ranked by a criteria, rated / watched / played ones included
+/// something new; Analysis for patterns). Habits (rank / outcome / type), Food and Supplements (RecsSectionView, from
+/// analysis.entity_effect and the research job), then every title of a kind ranked by a criteria, rated / watched / played ones included
 /// (public.app_rank_media), each with its AI summary (app-insight 'recs:habits' / 'recs:food' / 'rank:<kind>').
 struct RankingsView: View {
     var body: some View {
@@ -14,8 +14,11 @@ struct RankingsView: View {
                         link("Habits", icon: "figure.walk", detail: "Chores and choices by their effect · by outcome and type") {
                             RecsSectionView(section: "habits", title: "Habits")
                         }
-                        link("Food", icon: "fork.knife", detail: "By outcome, cost, calories or protein per $") {
+                        link("Food", icon: "fork.knife", detail: "By outcome, research, cost, calories or protein per $") {
                             RecsSectionView(section: "food", title: "Food")
+                        }
+                        link("Supplements", icon: "pills", detail: "Research, your data, both combined, cost and effect per $") {
+                            RecsSectionView(section: "supplements", title: "Supplements")
                         }
                         link("Shows", icon: "tv", detail: "Your rating, predicted, effect on you") { MediaRankView(kind: "shows") }
                         link("Movies", icon: "film", detail: "Your rating, predicted, effect on you") { MediaRankView(kind: "movies") }

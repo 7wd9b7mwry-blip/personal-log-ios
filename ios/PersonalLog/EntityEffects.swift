@@ -276,7 +276,7 @@ struct RecsSummaryCard: View {
 struct RecsSectionView: View {
     @EnvironmentObject var store: Store
     @Environment(\.openURL) private var openURL
-    let section: String   // habits | food | food_attributes | podcasts | audiobooks | youtube | music
+    let section: String   // habits | food | food_attributes | supplements | podcasts | audiobooks | youtube | music
     var title: String? = nil
     @State private var sort = "overall"
     @State private var scope = "overall"   // food: the outcome picker (all goal outcomes or one outcome group)
@@ -288,13 +288,16 @@ struct RecsSectionView: View {
     @State private var open: EffectTarget?
     @State private var refreshes = 0
     @State private var openFamilies: Set<String> = []   // habits: the families shown unfolded
+    @State private var openSupplement: SupplementItem?   // supplements: the research / data / price sheet
 
     var body: some View {
         ZStack {
             Theme.page.ignoresSafeArea()
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    RecsSummaryCard(section: section == "food_attributes" ? "food" : section, reload: refreshes)
+                    if section != "supplements" {
+                        RecsSummaryCard(section: section == "food_attributes" ? "food" : section, reload: refreshes)
+                    }
                     controls
                     if let n = data["note"] as? String { Muted(text: n) }
                     if let r = data["report"] as? [String: Any], (r["lab_on"] as? Bool) == false {
@@ -337,16 +340,25 @@ struct RecsSectionView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(sort)|\(scope)|\(fits)|\(rank)|\(type ?? "")") { await load() }
         .sheet(item: $open) { t in EntityEffectSheet(target: t) }
+        .sheet(item: $openSupplement) { s in SupplementSheet(item: s) { await load() } }
     }
 
     @ViewBuilder private var controls: some View {
-        if section == "food" {
+        if section == "supplements" {
+            PickerRow(label: "Rank by", selection: $sort,
+                      options: [("overall", "Research + my data"), ("research", "Research"), ("data", "My data"),
+                                ("value", "Effect per $"), ("cost", "Cheapest")])
+            outcomePicker($scope)
+            if let r = data["refreshed_at"] as? String { Muted(text: "Research refreshed " + String(r.prefix(10)) + " (weekly).") }
+        } else if section == "food" {
             HStack {
                 Text("Rank by").font(.system(size: 14)).foregroundStyle(Theme.muted)
                 Spacer()
                 Picker("Rank by", selection: $sort) {
                     Text("Outcome per $").tag("overall")
                     Text("Outcome").tag("outcome")
+                    Text("Research").tag("research")
+                    Text("Research + model").tag("combined")
                     Text("Cheapest").tag("cost")
                     Text("Calories per $").tag("value")
                     Text("Protein per $").tag("protein")
@@ -365,6 +377,7 @@ struct RecsSectionView: View {
                 Text("Most helpful").tag("helpful")
                 Text("Most harmful").tag("harmful")
                 Text("Largest effect").tag("largest")
+                if section == "food_attributes" { Text("Research").tag("research") }
             }
             .pickerStyle(.segmented)
             outcomePicker($sort)
@@ -399,8 +412,10 @@ struct RecsSectionView: View {
             }
     }
 
-    private var isMedia: Bool { !["habits", "food", "food_attributes"].contains(section) }
-    private var ranksLikeHabits: Bool { section == "habits" || section == "food_attributes" || section == "music" }
+    private var isMedia: Bool { !["habits", "food", "food_attributes", "supplements"].contains(section) }
+    private var ranksLikeHabits: Bool { section == "habits" || section == "food_attributes" || section == "music" || section == "supplements" }
+    /// The row's number is a signed effect (green helps / red hurts); not for a price.
+    private var signedValue: Bool { ranksLikeHabits && !(section == "supplements" && sort == "cost") }
 
     /// The ranked list with each family of 3+ levers (same type + measure, family_n from the server) folded under its
     /// first (best-placed) member; ranks stay the list's own.
@@ -423,6 +438,7 @@ struct RecsSectionView: View {
         let name = x["name"] as? String ?? x["key"] as? String ?? "?"
         return Button {
             if section == "food_attributes" { return }
+            if section == "supplements" { openSupplement = SupplementItem(raw: x); return }
             if isMedia {   // opens in its app (YouTube, Podcasts, Books / Audible, YouTube Music, Open Library)
                 if let u = (x["url"] as? String).flatMap(URL.init(string:)) { openURL(u) }
             } else {
@@ -448,7 +464,7 @@ struct RecsSectionView: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(ranksLikeHabits ? ((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
+                            .foregroundStyle(signedValue ? ((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
                         Text(info.confidence ?? "").font(.caption2).foregroundStyle(Theme.muted)
                     }
                 }
@@ -469,10 +485,20 @@ struct RecsSectionView: View {
         if section == "food" {
             switch sort {
             case "outcome": return num(x, "outcome_per_100kcal").map { String(format: "%+.4f", $0) } ?? "–"
+            case "research": return num(x, "research_per_100kcal").map { String(format: "%+.4f", $0) } ?? "no research"
+            case "combined": return num(x, "combined_per_100kcal").map { String(format: "%+.4f", $0) } ?? "no research"
             case "value": return num(x, "kcal_per_usd").map { String(format: "%.0f", $0) } ?? "–"
             case "protein": return num(x, "protein_per_usd").map { String(format: "%.1f g", $0) } ?? "–"
             case "cost": return num(x, "per_100kcal").map { String(format: "$%.2f", $0) } ?? "no price"
             default: return num(x, "overall").map { String(format: "%.2f", $0) } ?? "no price"
+            }
+        }
+        if section == "supplements" {
+            switch sort {
+            case "cost": return num(x, "usd_per_day").map { String(format: "$%.2f", $0) } ?? "no price"
+            case "value": return num(x, "per_usd").map { String(format: "%+.3f/$", $0) } ?? "no price"
+            case "data": return num(x, "own").map { String(format: "%+.3f", $0) } ?? "no data"
+            default: return num(x, "value").map { String(format: "%+.3f", $0) } ?? "–"
             }
         }
         return num(x, "value").map { String(format: "%+.4f", $0) } ?? "–"
@@ -495,11 +521,26 @@ struct RecsSectionView: View {
             return [num(x, "sd").map { String(format: "± %.3f", $0) },
                     num(x, "used").map { String(format: "used %+.3f", $0) },
                     num(x, "same_sign").map { String(format: "same sign %.0f%%", $0 * 100) },
-                    num(x, "usual").map { String(format: "usual %.0f ", $0) + (x["unit"] as? String ?? "") }]
+                    num(x, "usual").map { String(format: "usual %.0f ", $0) + (x["unit"] as? String ?? "") },
+                    rank == "research" ? nil : num(x, "research").map { String(format: "research %+.3f", $0) + " (\(x["research_grade"] as? String ?? "none"))" },
+                    rank == "research" ? (x["research_why"] as? String) : nil]
                 .compactMap { $0 }.joined(separator: " · ")
+        }
+        if section == "supplements" {
+            var parts: [String] = []
+            if let d = num(x, "dose") { parts.append(String(format: "%g ", d) + (x["unit"] as? String ?? "") + " a day") }
+            if let r = num(x, "research") { parts.append(String(format: "research %+.3f", r) + " (\(x["grade"] as? String ?? "none"))") }
+            else { parts.append("no research yet") }
+            if let o = num(x, "own"), let se = num(x, "own_se") { parts.append(String(format: "mine %+.2f ± %.2f", o, se)) }
+            else { parts.append("no own estimate") }
+            if let n = (x["same_days"] as? NSNumber)?.intValue, n > 0 { parts.append("same days as \(n) others") }
+            if let u = num(x, "usd_per_day") { parts.append(String(format: "$%.2f a day", u) + ((x["price_source"] as? String) == "user" ? "" : " (est.)")) }
+            return parts.joined(separator: " · ")
         }
         if section == "food" {
             return [(x["why"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    num(x, "research_per_100kcal").map { String(format: "research %+.4f", $0) },
+                    (x["research_top"] as? [[String: Any]])?.first.flatMap { $0["attr"] as? String }.map { "mostly " + $0 },
                     num(x, "per_100kcal").map { String(format: "$%.2f / 100 kcal", $0) },
                     num(x, "benefit_per_100kcal").map { String(format: "benefit %.2f", $0) },
                     num(x, "cost").map { String(format: "$%.2f a serving", $0) },
@@ -519,6 +560,7 @@ struct RecsSectionView: View {
             body["p_filter"] = ((fits ? ["fits"] : []) + (scope == "overall" ? [] : ["g:" + scope])).joined(separator: ",")
         }
         if section == "food_attributes" { body["p_filter"] = rank }
+        if section == "supplements" { body["p_filter"] = scope }
         if section == "habits" || section == "music" { body["p_filter"] = rank; if let type { body["p_type"] = type } }
         do {
             let d = try await API(creds: store.creds).rpc("app_recs_section", json: body)
@@ -641,6 +683,127 @@ struct BookProgressSheet: View {
             do {
                 _ = try await API(creds: store.creds).rpc("app_book_progress_set", json: body)
                 await done()
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// One row of the Rankings' Supplements section (public.app_recs_section 'supplements'), for its sheet.
+struct SupplementItem: Identifiable {
+    let raw: [String: Any]
+    var id: String { raw["key"] as? String ?? "" }
+}
+
+/// A supplement's research (per outcome group: the expected effect at my dose, its grade, why; the summary and the
+/// papers), my own data next to it, the two combined, and its price ($ a day: the estimate, or mine once set:
+/// public.app_supplement_price_set).
+struct SupplementSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let item: SupplementItem
+    var saved: () async -> Void
+    @State private var price = ""
+    @State private var error: String?
+
+    private func num(_ k: String) -> Double? { (item.raw[k] as? NSNumber)?.doubleValue }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Research") {
+                    if let s = item.raw["summary"] as? String, !s.isEmpty { Text(s).font(.system(size: 14)) }
+                    if let d = item.raw["dose_note"] as? String, !d.isEmpty { Text(d).font(.system(size: 13)).foregroundStyle(Theme.muted) }
+                    if let r = num("research") {
+                        LabeledContent("Expected effect", value: String(format: "%+.3f", r) + " · " + (item.raw["grade"] as? String ?? "none"))
+                    } else {
+                        Text("No research yet: the PC's research job adds it within the week.").foregroundStyle(Theme.muted)
+                    }
+                    ForEach(Array((item.raw["research_groups"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, g in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(g["scope"] as? String ?? "").font(.system(size: 14, weight: .semibold))
+                                Spacer()
+                                let e = (g["effect"] as? NSNumber)?.doubleValue ?? 0
+                                Text(String(format: "%+.2f", e)).font(.system(size: 14).monospacedDigit())
+                                    .foregroundStyle(e > 0 ? Theme.good : e < 0 ? Color.red : Theme.muted)
+                                if let gr = g["grade"] as? String { Pill(text: gr, kind: gr == "strong" ? .good : gr == "moderate" ? .info : .warn) }
+                            }
+                            if let w = g["rationale"] as? String, !w.isEmpty { Text(w).font(.system(size: 12)).foregroundStyle(Theme.muted) }
+                        }
+                    }
+                }
+                Section("My data") {
+                    if let o = num("own"), let se = num("own_se") {
+                        LabeledContent("Day on vs off", value: String(format: "%+.3f ± %.3f", o, se))
+                    } else {
+                        Text("No own estimate (too few days on or off).").foregroundStyle(Theme.muted)
+                    }
+                    if let on = (item.raw["days_on"] as? NSNumber)?.intValue, let off = (item.raw["days_off"] as? NSNumber)?.intValue {
+                        LabeledContent("Days on / off", value: "\(on) / \(off)")
+                    }
+                    if let n = (item.raw["same_days"] as? NSNumber)?.intValue, n > 0 {
+                        Text("Taken on exactly the same days as \(n) other supplements: your data can't tell them apart.")
+                            .font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    }
+                }
+                Section("Combined") {
+                    if let c = num("combined"), let sd = num("combined_sd") {
+                        LabeledContent("Research + my data", value: String(format: "%+.3f ± %.3f", c, sd))
+                    }
+                    if let p = num("per_usd") { LabeledContent("Per $ a day", value: String(format: "%+.3f", p)) }
+                }
+                let cites = item.raw["citations"] as? [[String: Any]] ?? []
+                if !cites.isEmpty {
+                    Section("Papers") {
+                        ForEach(Array(cites.enumerated()), id: \.offset) { _, c in
+                            let title = (c["title"] as? String ?? "") + ((c["year"] as? NSNumber).map { " (\($0.intValue))" } ?? "")
+                            if let u = link(c) {
+                                Link(title, destination: u).font(.system(size: 13))
+                            } else {
+                                Text(title).font(.system(size: 13))
+                            }
+                        }
+                    }
+                }
+                Section {
+                    TextField("$ a day", text: $price).keyboardType(.decimalPad)
+                    Button("Save price") { save(Double(price.replacingOccurrences(of: "$", with: ""))) }
+                        .disabled(Double(price.replacingOccurrences(of: "$", with: "")) == nil)
+                    if (item.raw["price_source"] as? String) == "user" {
+                        Button("Back to the estimate", role: .destructive) { save(nil) }
+                    }
+                } header: {
+                    Text("Price")
+                } footer: {
+                    Text(((item.raw["price_source"] as? String) == "user" ? "Set by you." : "Estimate")
+                         + ((item.raw["product"] as? String).map { ": " + $0 } ?? "."))
+                }
+                if let error { Section { Text(error).foregroundStyle(.red) } }
+            }
+            .navigationTitle(item.raw["name"] as? String ?? "Supplement")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .onAppear { if let u = num("usd_per_day") { price = String(format: "%.2f", u) } }
+        }
+    }
+
+    private func link(_ c: [String: Any]) -> URL? {
+        if let d = c["doi"] as? String, !d.isEmpty { return URL(string: "https://doi.org/" + d) }
+        if let p = c["pmid"] as? String, !p.isEmpty { return URL(string: "https://pubmed.ncbi.nlm.nih.gov/\(p)/") }
+        if let p = c["pmid"] as? NSNumber { return URL(string: "https://pubmed.ncbi.nlm.nih.gov/\(p.intValue)/") }
+        return nil
+    }
+
+    private func save(_ usd: Double?) {
+        Task {
+            var body: [String: Any] = ["p_key": item.id]
+            if let usd { body["p_usd_per_day"] = usd }
+            do {
+                _ = try await API(creds: store.creds).rpc("app_supplement_price_set", json: body)
+                await saved()
                 dismiss()
             } catch {
                 self.error = error.localizedDescription
