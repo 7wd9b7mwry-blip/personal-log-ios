@@ -223,15 +223,9 @@ struct WatchedView: View {
                     aiPicks(l["list"] as? String ?? "films", title: "AI picks", live: l["items"] as? [[String: Any]] ?? [])
                     skipCard(l["list"] as? String ?? "films")
                     crossCard(l["list"] as? String ?? "")
-                    if isGames {
-                        Picker("Co-op", selection: $coop) {
-                            Text("All").tag("all")
-                            Text("Couch co-op").tag("couch co-op")
-                            Text("Online co-op").tag("online co-op")
-                        }
-                        .pickerStyle(.segmented)
-                    }
                     if l["list"] as? String != "videos" {
+                        // one segmented control; the other choices are menu rows (the user, 2026-12-02: "prefer not
+                        // stacking these")
                         Picker("Sort", selection: $mediaSort) {
                             Text("Overall").tag("overall")
                             Text("My predicted").tag("predicted")
@@ -239,13 +233,15 @@ struct WatchedView: View {
                         }
                         .pickerStyle(.segmented)
                         if mediaSort == "outcome" {
-                            Picker("Rank", selection: $mediaRank) {
-                                Text("Most helpful").tag("helpful")
-                                Text("Most harmful").tag("harmful")
-                                Text("Largest effect").tag("largest")
-                            }
-                            .pickerStyle(.segmented)
+                            PickerRow(label: "Rank", selection: $mediaRank,
+                                      options: [("helpful", "Most helpful"), ("harmful", "Most harmful"), ("largest", "Largest effect")])
                         }
+                    }
+                    if isGames {
+                        PickerRow(label: "Play", selection: $coop,
+                                  options: [("all", "All"), ("couch co-op", "Couch co-op"), ("online co-op", "Online co-op")])
+                    }
+                    if l["list"] as? String != "videos" {
                         if mediaSort == "outcome" && !items.contains(where: { $0.effect != nil }) {
                             Muted(text: "No title has an effect estimate yet: the genre sessions need about 4 weeks of history before the analysis estimates them.")
                         }

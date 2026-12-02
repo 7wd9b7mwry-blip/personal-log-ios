@@ -67,12 +67,8 @@ struct MediaRankView: View {
                     }
                     .pickerStyle(.segmented)
                     if sort == "outcome" {
-                        Picker("Rank", selection: $rank) {
-                            Text("Most helpful").tag("helpful")
-                            Text("Most harmful").tag("harmful")
-                            Text("Largest effect").tag("largest")
-                        }
-                        .pickerStyle(.segmented)
+                        PickerRow(label: "Rank", selection: $rank,
+                                  options: [("helpful", "Most helpful"), ("harmful", "Most harmful"), ("largest", "Largest effect")])
                         if ((data["with_effect"] as? NSNumber)?.intValue ?? 0) == 0 {
                             Muted(text: "No title has an effect estimate yet: the genre sessions need about 4 weeks of history before the analysis estimates them.")
                         }
@@ -183,6 +179,25 @@ struct RankSummaryCard: View {
                let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
                 ai = j
             }
+        }
+    }
+}
+
+/// A labeled menu picker row (label left, choice right), for a page's second and later choices so segmented controls
+/// don't stack (the user, 2026-12-02).
+struct PickerRow: View {
+    let label: String
+    @Binding var selection: String
+    let options: [(String, String)]   // (tag, title)
+
+    var body: some View {
+        HStack {
+            Text(label).font(.system(size: 14)).foregroundStyle(Theme.muted)
+            Spacer()
+            Picker(label, selection: $selection) {
+                ForEach(options, id: \.0) { o in Text(o.1).tag(o.0) }
+            }
+            .pickerStyle(.menu)
         }
     }
 }
