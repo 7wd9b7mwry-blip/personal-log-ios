@@ -102,13 +102,7 @@ struct UrineView: View {
             Section {
                 if let d = dippedAt {
                     TimelineView(.periodic(from: d, by: 1)) { ctx in
-                        let s = Int(ctx.date.timeIntervalSince(d))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(String(format: "%d:%02d since dipping", s / 60, s % 60)).font(.title3.monospacedDigit().bold())
-                            Text(s < 60 ? "Photo at 1:00 to 2:00 (the pads read from 30 s to 2 min)"
-                                 : s <= 120 ? "Take the photo now" : "Past 2 min: the colours keep changing, read it soon")
-                                .font(.caption).foregroundStyle(s >= 60 && s <= 120 ? .green : s > 120 ? .orange : .secondary)
-                        }
+                        timer(Int(ctx.date.timeIntervalSince(d)))
                     }
                 } else {
                     Button { dippedAt = Date() } label: { Label("Dipped: start the timer", systemImage: "timer") }
@@ -161,14 +155,32 @@ struct UrineView: View {
         }
     }
 
+    private func timer(_ s: Int) -> some View {
+        let hint: String
+        let color: Color
+        if s < 60 {
+            hint = "Photo at 1:00 to 2:00 (the pads read from 30 s to 2 min)"
+            color = .secondary
+        } else if s <= 120 {
+            hint = "Take the photo now"
+            color = .green
+        } else {
+            hint = "Past 2 min: the colours keep changing, read it soon"
+            color = .orange
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(String(format: "%d:%02d since dipping", s / 60, s % 60)).font(.title3.monospacedDigit().bold())
+            Text(hint).font(.caption).foregroundStyle(color)
+        }
+    }
+
     @ViewBuilder private var calibrationSection: some View {
         Section {
             if let c = state?.calibration {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(c.status == "done" ? (c.has_refs ? "Chart colours stored" : "Chart photo kept for the AI (colours not found)")
                          : c.status == "queued" ? "Chart photo waiting for the PC" : "The chart photo couldn't be read")
-                    Text([DevicesView.date(c.taken_at).map { "taken " + Fmt.ago($0) }, c.error].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(calText(c)).font(.caption).foregroundStyle(.secondary)
                 }
                 Button { camera = "Urine Chart" } label: { Label("Retake chart photo", systemImage: "camera") }
             } else {
@@ -182,6 +194,13 @@ struct UrineView: View {
         }
     }
 
+    private func calText(_ c: UrineCalibration) -> String {
+        var parts: [String] = []
+        if let d = DevicesView.date(c.taken_at) { parts.append("taken " + Fmt.ago(d)) }
+        if let e = c.error, !e.isEmpty { parts.append(e) }
+        return parts.joined(separator: " · ")
+    }
+
     private func row(_ r: UrineReading, _ specs: [UrinePadSpec]) -> some View {
         let off = specs.filter { p in r.pads[p.key]?.value.map { !p.isNormal($0) } ?? false }
         return VStack(alignment: .leading, spacing: 3) {
@@ -191,13 +210,18 @@ struct UrineView: View {
                 case "queued": Text(r.attempts > 0 ? "waiting to retry: \(r.error ?? "")" : "waiting for the PC").foregroundStyle(.secondary)
                 case "failed": Text("couldn't be read: \(r.error ?? "")").foregroundStyle(.red)
                 default:
-                    Text(off.isEmpty ? "all in the normal range" : off.map { "\($0.name) \(r.pads[$0.key]?.label ?? "")" }.joined(separator: ", "))
-                        .foregroundStyle(off.isEmpty ? Color.secondary : Color.orange)
+                    Text(offText(r, off)).foregroundStyle(off.isEmpty ? Color.secondary : Color.orange)
                 }
             }
             .font(.caption).lineLimit(2)
             if r.status == "done" { Text(UrineReading.methodText(r.method)).font(.caption2).foregroundStyle(.tertiary) }
         }
+    }
+
+    private func offText(_ r: UrineReading, _ off: [UrinePadSpec]) -> String {
+        if off.isEmpty { return "all in the normal range" }
+        let parts: [String] = off.map { p in p.name + " " + (r.pads[p.key]?.label ?? "") }
+        return parts.joined(separator: ", ")
     }
 
     private func pickFromLibrary(_ item: PhotosPickerItem, as name: String) async {
@@ -299,16 +323,39 @@ struct UrineReadingView: View {
             HStack {
                 Text(p.name)
                 Spacer()
-                Text(v?.label.map { $0 + (p.unit.isEmpty || $0 == "Negative" ? "" : " " + p.unit) } ?? "–")
-                    .bold().foregroundStyle(abnormal ? .orange : .primary)
+                Text(valueText(p, v)).bold().foregroundStyle(abnormal ? Color.orange : Color.primary)
             }
-            Text(["normal " + p.normalText,
-                  "chart " + (p.blocks.first?.label ?? "") + " … " + (p.blocks.last?.label ?? ""),
-                  v?.method.map { m in m == "auto" ? "PC" : m == "claude" ? "AI" + (v?.confidence.map { " (\($0))" } ?? "") : "by hand" },
-                  (v?.auto_block).flatMap { ab in v?.method != "auto" && ab != v?.block ? "PC read " + p.blocks[min(ab, p.blocks.count - 1)].label : nil }]
-                    .compactMap { $0 }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text(detail(p, v)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
+    }
+
+    private func valueText(_ p: UrinePadSpec, _ v: UrinePad?) -> String {
+        guard let l = v?.label else { return "–" }
+        if p.unit.isEmpty || l == "Negative" { return l }
+        return l + " " + p.unit
+    }
+
+    /// "normal Negative · chart Negative … Large +++ · AI (high) · PC read Trace"
+    private func detail(_ p: UrinePadSpec, _ v: UrinePad?) -> String {
+        var parts: [String] = []
+        parts.append("normal " + p.normalText)
+        let first = p.blocks.first?.label ?? ""
+        let last = p.blocks.last?.label ?? ""
+        parts.append("chart " + first + " … " + last)
+        if let m = v?.method {
+            switch m {
+            case "auto": parts.append("PC")
+            case "claude":
+                let conf: String = v?.confidence ?? ""
+                parts.append(conf.isEmpty ? "AI" : "AI (" + conf + ")")
+            default: parts.append("by hand")
+            }
+            if m != "auto", let ab = v?.auto_block, ab != v?.block, !p.blocks.isEmpty {
+                let i: Int = min(ab, p.blocks.count - 1)
+                parts.append("PC read " + p.blocks[i].label)
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func save(_ p: [String: Any]) async {
