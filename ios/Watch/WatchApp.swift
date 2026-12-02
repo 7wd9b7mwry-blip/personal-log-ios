@@ -148,22 +148,17 @@ struct ClockRow: View {
                     }
                 }
                 .font(.caption).lineLimit(1).minimumScaleFactor(0.6)
-                HStack(spacing: 6) {
-                    if let f, let k = f.kcal {
-                        Label(kilo(k) + (f.kcalTarget.map { "/" + kilo($0) } ?? ""), systemImage: "flame.fill")
-                            .foregroundStyle(.orange)
-                    }
-                    if let f, let w = f.waterMl {
-                        Label(liters(w) + (f.waterTarget.map { "/" + liters($0) } ?? "") + "L", systemImage: "drop.fill")
-                            .foregroundStyle(.cyan)
-                    }
-                    battery
+                // 2026-12-01: "2.7k/3.…" cut off on a 46 mm Watch 10: calories as what's left, every label at its full
+                // width, the battery dropped from this line only when the rest doesn't fit
+                ViewThatFits(in: .horizontal) {
+                    statsRow(f, withBattery: true)
+                    statsRow(f, withBattery: false)
                 }
-                .font(.caption2).lineLimit(1).minimumScaleFactor(0.6).labelStyle(TightLabel())
+                .font(.caption2).lineLimit(1).labelStyle(TightLabel())
                 if let n = f?.next {
-                    HStack(spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
                         Image(systemName: n.kind == "event" ? "calendar" : "checklist")
-                        Text(n.title).lineLimit(1).truncationMode(.tail)
+                        Text(n.title).lineLimit(2).truncationMode(.tail).minimumScaleFactor(0.85)
                         Text("· " + when(Date(timeIntervalSince1970: n.at), now: ctx.date)).fixedSize()
                     }
                     .font(.caption2)
@@ -172,6 +167,21 @@ struct ClockRow: View {
                     .foregroundStyle(mon.running ? Color.green : Color.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private func statsRow(_ f: WatchFace?, withBattery: Bool) -> some View {
+        HStack(spacing: 6) {
+            if let f, let k = f.kcal {
+                Label(f.kcalTarget.map { $0 - k >= 0 ? kilo($0 - k) + " left" : kilo(k - $0) + " over" } ?? kilo(k),
+                      systemImage: "flame.fill")
+                    .foregroundStyle(.orange).fixedSize()
+            }
+            if let f, let w = f.waterMl {
+                Label(liters(w) + (f.waterTarget.map { "/" + liters($0) } ?? "") + "L", systemImage: "drop.fill")
+                    .foregroundStyle(.cyan).fixedSize()
+            }
+            if withBattery { battery.fixedSize() }
         }
     }
 
