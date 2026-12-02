@@ -44,6 +44,7 @@ final class Monitor: NSObject, ObservableObject {
     // daily run can compare them like the vibe trials (analysis/vibe_trials.py)
     private var boutStrength: BuzzStrength?
     private var lastEpisodeEndMs = Int.min / 2
+    private var runningSince = Date()
     private var seq = 0
     // the current minute's sums
     private var minuteStart = Date()
@@ -74,7 +75,8 @@ final class Monitor: NSObject, ObservableObject {
 
     // MARK: session
 
-    func start() async {
+    /// via: how it was started (hand, phone, resume, reminder, control, bm), recorded with session_start.
+    func start(via: String = "hand") async {
         guard !running else { return }
         let share: Set<HKSampleType> = [HKObjectType.workoutType()]
         let read: Set<HKObjectType> = [HKQuantityType(.heartRate)]
@@ -97,7 +99,13 @@ final class Monitor: NSObject, ObservableObject {
             Beacons.shared.start()
             running = true
             status = "Watching"
-            record("session_start", ["battery": battery, "energy": energy])
+            runningSince = Date()
+            if let lost = SessionKeeper.shared.takeLost() { record("session_lost", lost) }   // the last run died
+            SessionKeeper.shared.started()
+            record("session_start", ["battery": battery, "energy": energy, "via": via])
+            if let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
+                record("alive", f)
+            }
             Uploader.shared.flush()
         } catch {
             status = "Couldn't start: \(error.localizedDescription)"
@@ -139,7 +147,11 @@ final class Monitor: NSObject, ObservableObject {
         Beacons.shared.start()
         running = true
         status = "Watching"
-        record("session_recovered", ["kept": true, "battery": battery, "energy": energy])
+        runningSince = Date()
+        var f: [String: Any] = ["kept": true, "battery": battery, "energy": energy]
+        if let lost = SessionKeeper.shared.takeLost() { f["lost"] = lost }
+        SessionKeeper.shared.started()
+        record("session_recovered", f)
         Uploader.shared.flush()
     }
 
@@ -156,7 +168,9 @@ final class Monitor: NSObject, ObservableObject {
         running = false
         status = "Off"
         flushMinute()
-        record("session_end", ["why": why, "battery": battery])
+        // by hand: no "habit watch is off" reminders until tomorrow; otherwise they go off (SessionKeeper)
+        SessionKeeper.shared.stopped(byUser: why == "user" || why == "bm_capture_done")
+        record("session_end", ["why": why, "battery": battery, "ran_min": Int(Date().timeIntervalSince(runningSince) / 60)])
         Uploader.shared.flush()
     }
 
@@ -276,6 +290,15 @@ final class Monitor: NSObject, ObservableObject {
         Uploader.shared.flush()
     }
 
+    /// "It was": within a minute of an alert, the buzz was right (the labels for the detector's precision).
+    func confirmHabit() {
+        guard let a = lastAlert, Date().timeIntervalSince(a.at) < 60 else { return }
+        record("habit_confirm", ["region": a.region.name, "after_s": Int(Date().timeIntervalSince(a.at))])
+        lastAlert = nil
+        WKInterfaceDevice.current().play(.click)
+        Uploader.shared.flush()
+    }
+
     /// "Not a habit": within a minute of an alert; the window is remembered so the same motion there doesn't start one.
     func falseAlarm() {
         guard let a = lastAlert, Date().timeIntervalSince(a.at) < 60 else { return }
@@ -377,6 +400,9 @@ final class Monitor: NSObject, ObservableObject {
         if !b.isEmpty { m["beacons"] = b }
         Uploader.shared.add(minute: m)
         if running { smartMinute(hr: hr, motion: mMotion / mN) }
+        if running, let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
+            record("alive", f)   // memory / CPU every 15 min: why a session dies (SessionKeeper)
+        }
         mMotion = 0; mGyro = 0; mN = 0; mNear = 0; mGrav = [0, 0, 0]; mHr = 0; mHrN = 0
         minuteStart = Date()
         Uploader.shared.poll()   // chore nudges

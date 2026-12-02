@@ -3,9 +3,14 @@ import SwiftUI
 import WatchKit
 
 final class AppDelegate: NSObject, WKApplicationDelegate {
+    /// the "habit watch is off" reminders and their Start button (SessionKeeper)
+    func applicationDidFinishLaunching() {
+        MainActor.assumeIsolated { SessionKeeper.shared.setup() }
+    }
+
     /// The iPhone app's "Start on watch" (HKHealthStore.startWatchApp) lands here.
     func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
-        Task { @MainActor in await Monitor.shared.start() }
+        Task { @MainActor in await Monitor.shared.start(via: "phone") }
     }
 
     /// Relaunched with a session still live (the app ended mid-session): take it back (Monitor.recovered), so it is
@@ -58,6 +63,9 @@ struct HomeView: View {
                                 Label("Not a habit", systemImage: "hand.raised.slash")
                             }
                             .handGestureShortcut(.primaryAction)   // double tap marks it
+                            Button { mon.confirmHabit() } label: {   // the right buzzes: precision labels
+                                Label("It was", systemImage: "checkmark")
+                            }
                         }
                     }
                 }
@@ -118,6 +126,7 @@ struct HomeView: View {
                     switch SharedFace.takeAction() {
                     case "bm"?: if BMSession.shared.active == nil { BMSession.shared.startManual() }
                     case "not_habit"?: mon.falseAlarm()
+                    case "start"?: if !mon.running { await mon.start(via: "control") }
                     default: break
                     }
                     try? await Task.sleep(for: .seconds(1.5))
@@ -132,6 +141,14 @@ struct HomeView: View {
                     Task { await PillTag.shared.refresh(force: true) }   // the pill case tag (set in the phone app)
                     Uploader.shared.askPhone()   // no settings yet: ask the phone
                     BMSession.shared.poll()
+                    // it stopped by itself (not by hand): any open starts it again. After a short wait, so a
+                    // session watchOS hands back on relaunch (handleActiveWorkoutRecovery) is taken first.
+                    if !mon.running && SessionKeeper.shared.wanted {
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            if !mon.running && SessionKeeper.shared.wanted { await mon.start(via: "resume") }
+                        }
+                    }
                 }
             }
         }

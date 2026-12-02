@@ -32,6 +32,19 @@ struct BowelMovementControl: ControlWidget {
 }
 
 @available(watchOS 26.0, *)
+struct StartHabitWatchControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.personaldb.log.control.habitwatch") {
+            ControlWidgetButton(action: StartHabitWatchIntent()) {
+                Label("Habit watch", systemImage: "hand.raised.fingers.spread")
+            }
+        }
+        .displayName("Start habit watch")
+        .description("Starts nail biting / skin picking detection when it has stopped.")
+    }
+}
+
+@available(watchOS 26.0, *)
 struct NotAHabitControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.personaldb.log.control.nothabit") {

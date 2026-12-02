@@ -35,6 +35,19 @@ struct StartBowelMovementIntent: AppIntent {
     }
 }
 
+/// Start the habit watch (2026-12-02): a workout session can only start from the app in front, so this opens it with
+/// the start queued (HomeView takes it).
+struct StartHabitWatchIntent: AppIntent {
+    static let title: LocalizedStringResource = "Start habit watch"
+    static let description = IntentDescription("Starts the habit watch (nail biting / skin picking detection) in the Habits app.")
+    static let openAppWhenRun = true
+
+    func perform() async throws -> some IntentResult {
+        SharedFace.queueAction("start")
+        return .result()
+    }
+}
+
 struct NotAHabitIntent: AppIntent {
     static let title: LocalizedStringResource = "Not a habit"
     static let description = IntentDescription("Marks the last habit buzz (within a minute) as a false alarm.")

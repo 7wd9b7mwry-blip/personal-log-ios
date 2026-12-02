@@ -12,6 +12,7 @@ struct PersonalLogApp: App {
         MainActor.assumeIsolated {
             LocationSync.shared.resume(Credentials.load())
             HealthSync.shared.observe()   // Health's new-data deliveries (sleep, HRV, workouts) need their queries at launch
+            AppleWatch.shared.observeHeartRate()   // the habit watch keeper (restarts the watch session when it stopped)
         }
     }
 
@@ -26,6 +27,7 @@ struct PersonalLogApp: App {
             if p == .active {
                 store.askForHealth()
                 AppleWatch.shared.sync(store.creds)   // the watch app's database settings, new watch ECGs
+                Task { await AppleWatch.shared.keepRunning(store.creds, background: false) }   // habit watch stopped?
                 Task { await HealthSync.shared.sync(store.creds) }   // Apple Health, in place of Health Auto Export
                 LocationSync.shared.resume(store.creds)   // location, in place of Overland
                 Task { await HeadMotion.shared.resume(store.creds) }   // Labs: AirPods head tilt, only while open
@@ -45,6 +47,7 @@ struct PersonalLogApp: App {
         .backgroundTask(.appRefresh(Self.morningTask)) {
             Self.scheduleMorningRefresh()
             await Chores.shared.refreshMorning()
+            await AppleWatch.shared.keepRunning(Credentials.load(), background: true)
             await HealthSync.shared.sync(Credentials.load(), force: true)
         }
     }

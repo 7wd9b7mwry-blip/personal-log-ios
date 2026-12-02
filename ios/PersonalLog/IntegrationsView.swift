@@ -101,6 +101,7 @@ struct IntegrationDetailView: View {
     let reload: () async -> Void
     @State private var busy = false
     @State private var result: String?
+    @ObservedObject private var watch = AppleWatch.shared
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -119,6 +120,10 @@ struct IntegrationDetailView: View {
                     Text(note)
                     if let u = item.fixURL, let url = URL(string: u) {
                         Button(item.fixKind == "ha" || item.fixKind == "signal" ? "Open in Home Assistant" : "Open sign-in page") { openURL(url) }
+                    }
+                    if item.fixKind == "applewatch" {   // the habit watch: startWatchApp from here
+                        Button("Start on the watch") { watch.startOnWatch() }
+                        if let m = watch.message { Text(m).font(.footnote).foregroundStyle(.secondary) }
                     }
                     if item.fixKind == "psn" || item.fixKind == "stremio" {
                         Button(busy ? "Connecting…" : "Paste & connect") { Task { await connect() } }.disabled(busy)
