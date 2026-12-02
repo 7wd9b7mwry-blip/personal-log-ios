@@ -19,6 +19,7 @@ struct WatchedView: View {
     @Environment(\.openURL) private var openURL
     @State private var error: String?
     @State private var loads = 0   // bumped by each load, so the across-kinds card reloads with the page
+    @State private var coop = "all"   // the Games ranking's filter: all / couch co-op / online co-op
 
     struct Title: Identifiable {
         let id: String
@@ -45,6 +46,7 @@ struct WatchedView: View {
         let hours: Double?
         let progress: Double?
         let lastWatched: String?
+        let modes: [String]   // games: how it's played, from Steam's tags (media.game_modes)
 
         init(_ j: [String: Any]) {
             id = j["imdb"] as? String ?? UUID().uuidString
@@ -71,6 +73,12 @@ struct WatchedView: View {
             hours = (j["hours"] as? NSNumber)?.doubleValue
             progress = (j["progress"] as? NSNumber)?.doubleValue
             lastWatched = j["last_watched"] as? String
+            modes = j["modes"] as? [String] ?? []
+        }
+
+        /// The game's co-op, for its badge: couch first (local / split screen), else online.
+        var coopBadge: String? {
+            modes.contains("couch co-op") ? "Couch co-op" : modes.contains("online co-op") ? "Online co-op" : nil
         }
 
         var isGame: Bool { kind == "game" }
@@ -173,7 +181,9 @@ struct WatchedView: View {
     /// One kind's report: its AI picks (a card each, with its questions), then its overall ranking.
     private func report(_ k: Int) -> some View {
         let l = k < lists.count ? lists[k] : [:]
+        let isGames = l["list"] as? String == "games"
         let items = (l["items"] as? [[String: Any]] ?? []).map(Title.init)
+            .filter { !isGames || coop == "all" || $0.modes.contains(coop) }
         return ZStack {
             Theme.page.ignoresSafeArea()
             ScrollView {
@@ -181,6 +191,14 @@ struct WatchedView: View {
                     aiPicks(l["list"] as? String ?? "films", title: "AI picks", live: l["items"] as? [[String: Any]] ?? [])
                     skipCard(l["list"] as? String ?? "films")
                     crossCard(l["list"] as? String ?? "")
+                    if isGames {
+                        Picker("Co-op", selection: $coop) {
+                            Text("All").tag("all")
+                            Text("Couch co-op").tag("couch co-op")
+                            Text("Online co-op").tag("online co-op")
+                        }
+                        .pickerStyle(.segmented)
+                    }
                     Card(title: "Ranking", intro: l["list"] as? String == "videos"
                          ? "0-100: how much of that channel's videos you finish, and how close it is to the videos you finished. Tap one to open it in YouTube."
                          : "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
@@ -312,7 +330,14 @@ struct WatchedView: View {
                     Text("\(t.rank ?? 0)").font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.muted)
                         .frame(width: 28, alignment: .trailing)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                        HStack(spacing: 6) {
+                            Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                            if let b = t.coopBadge {
+                                Text(b).font(.caption2.weight(.semibold)).foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Theme.accent.opacity(0.15), in: Capsule())
+                            }
+                        }
                         Muted(text: ([t.year].compactMap { $0 } + t.genres.prefix(3)).joined(separator: " · "))
                         if !t.scores.isEmpty { Text(t.scores).font(.caption2).foregroundStyle(Theme.muted) }
                         if let w = t.why { Text(w).font(.caption2).foregroundStyle(Theme.muted.opacity(0.8)).lineLimit(1) }
