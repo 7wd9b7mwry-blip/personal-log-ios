@@ -537,6 +537,8 @@ struct ChoresView: View {
     @State private var askAI = false
     @State private var morningSettings = false
     @State private var openFood = false   // a food goal's task tapped: the food log
+    @State private var effects: [String: EffectInfo] = [:]   // chore name -> its effect badge (app_entity_badges)
+    @State private var effectOpen: EffectTarget?
 
     var body: some View {
         NavigationStack {
@@ -625,7 +627,10 @@ struct ChoresView: View {
                     }
                 }
             }
-            .refreshable { await chores.refresh(); mediaToRate = await MediaToRateView.titles(store).count }
+            .refreshable {
+                await chores.refresh(); mediaToRate = await MediaToRateView.titles(store).count
+                effects = await EffectInfo.load(store, kind: "chore")
+            }
             .navigationTitle("Tasks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -643,9 +648,11 @@ struct ChoresView: View {
             .sheet(isPresented: $askAI) { AskAIView(kind: "chore") { await chores.refresh() } }
             .sheet(isPresented: $morningSettings) { MorningSettingsView() }
             .navigationDestination(isPresented: $openFood) { FoodView(embedded: true) }
+            .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
             .task {
                 if chores.loadedAt == nil || Date().timeIntervalSince(chores.loadedAt!) > 60 { await chores.refresh() }
                 mediaToRate = await MediaToRateView.titles(store).count
+                effects = await EffectInfo.load(store, kind: "chore")
             }
         }
     }
@@ -712,7 +719,14 @@ struct ChoresView: View {
             Text(it.start.formatted(date: .omitted, time: .shortened))
                 .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).frame(width: 72, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(it.name).fontWeight(it.priority == "must" ? .semibold : .regular)
+                HStack(spacing: 6) {
+                    Text(it.name).fontWeight(it.priority == "must" ? .semibold : .regular)
+                    // which way it leans for my goal outcomes (and its timing); tap: what it helps and hurts
+                    if let e = effects[it.name], e.leans != "none" {
+                        EffectBadge(info: e, showTiming: true)
+                            .onTapGesture { effectOpen = EffectTarget(kind: "chore", key: it.name, title: it.name) }
+                    }
+                }
                 HStack(spacing: 6) {
                     Text("\(it.minutes) min" + (it.waitMinutes > 0 ? ", then \(it.waitMinutes) min wait" : ""))
                     if let r = it.room, !r.isEmpty { Text(r) }

@@ -20,6 +20,9 @@ struct WatchedView: View {
     @State private var error: String?
     @State private var loads = 0   // bumped by each load, so the across-kinds card reloads with the page
     @State private var coop = "all"   // the Games ranking's filter: all / couch co-op / online co-op
+    @State private var mediaSort = "overall"   // a kind's ranking: overall / predicted (my score) / outcome (effect on me)
+    @State private var effects: [String: EffectInfo] = [:]   // title id -> its effect badge (app_entity_badges film / game)
+    @State private var effectOpen: EffectTarget?
 
     struct Title: Identifiable {
         let id: String
@@ -136,6 +139,24 @@ struct WatchedView: View {
                     aiPicks("all", title: "For you", live: lists.flatMap { $0["items"] as? [[String: Any]] ?? [] })
                     skipCard("all")
                     AcrossKindsCard(version: loads) { t in looking = t }
+                    if embedded {
+                        Card(title: "Habits and food", intro: "Ranked by what the analysis finds they do for your goal outcomes; food by that per $.") {
+                            NavigationLink { RecsSectionView(section: "habits") } label: {
+                                CardLine(chevron: true) {
+                                    Label("Habits", systemImage: "figure.walk").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                                    Muted(text: "Chores and choices by their net effect · AI summary")
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            NavigationLink { RecsSectionView(section: "food") } label: {
+                                CardLine(chevron: true) {
+                                    Label("Food", systemImage: "fork.knife").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                                    Muted(text: "Benefit per 100 kcal over its price · AI summary")
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                     Card(title: "Reports") {
                         ForEach(lists.indices, id: \.self) { k in
                             NavigationLink(value: k) {
@@ -164,6 +185,7 @@ struct WatchedView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
+        .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
     }
 
     private var lists: [[String: Any]] { data["lists"] as? [[String: Any]] ?? [] }
@@ -182,12 +204,17 @@ struct WatchedView: View {
     private func report(_ k: Int) -> some View {
         let l = k < lists.count ? lists[k] : [:]
         let isGames = l["list"] as? String == "games"
-        let items = (l["items"] as? [[String: Any]] ?? []).map(Title.init)
-            .filter { !isGames || coop == "all" || $0.modes.contains(coop) }
+        let items = ordered((l["items"] as? [[String: Any]] ?? []).map(Title.init)
+            .filter { !isGames || coop == "all" || $0.modes.contains(coop) })
         return ZStack {
             Theme.page.ignoresSafeArea()
             ScrollView {
                 LazyVStack(spacing: 14) {
+                    if let h = (ai[l["list"] as? String ?? "films"] ?? [:])["headline"] as? String, !h.isEmpty {
+                        Card(title: "AI summary") {
+                            Text(h).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     aiPicks(l["list"] as? String ?? "films", title: "AI picks", live: l["items"] as? [[String: Any]] ?? [])
                     skipCard(l["list"] as? String ?? "films")
                     crossCard(l["list"] as? String ?? "")
@@ -198,6 +225,17 @@ struct WatchedView: View {
                             Text("Online co-op").tag("online co-op")
                         }
                         .pickerStyle(.segmented)
+                    }
+                    if l["list"] as? String != "videos" {
+                        Picker("Sort", selection: $mediaSort) {
+                            Text("Overall").tag("overall")
+                            Text("My predicted").tag("predicted")
+                            Text("Effect on me").tag("outcome")
+                        }
+                        .pickerStyle(.segmented)
+                        if mediaSort == "outcome" && !items.contains(where: { $0.effect != nil }) {
+                            Muted(text: "No title has an effect estimate yet: the genre sessions need about 4 weeks of history before the analysis estimates them.")
+                        }
                     }
                     Card(title: "Ranking", intro: l["list"] as? String == "videos"
                          ? "0-100: how much of that channel's videos you finish, and how close it is to the videos you finished. Tap one to open it in YouTube."
@@ -211,6 +249,16 @@ struct WatchedView: View {
         }
         .navigationTitle(l["label"] as? String ?? "")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// A kind's ranking in the chosen order: overall (as ranked), my predicted score, or the effect on me (titles
+    /// without one after, in their overall order).
+    private func ordered(_ items: [Title]) -> [Title] {
+        switch mediaSort {
+        case "predicted": return items.sorted { ($0.predicted ?? -1, -($0.rank ?? 0)) > ($1.predicted ?? -1, -($1.rank ?? 0)) }
+        case "outcome": return items.sorted { ($0.effect ?? -9, -($0.rank ?? 0)) > ($1.effect ?? -9, -($1.rank ?? 0)) }
+        default: return items
+        }
     }
 
     @ViewBuilder private var trakt: some View {
@@ -332,6 +380,7 @@ struct WatchedView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                            if let e = effects[t.id], e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
                             if let b = t.coopBadge {
                                 Text(b).font(.caption2.weight(.semibold)).foregroundStyle(Theme.accent)
                                     .padding(.horizontal, 6).padding(.vertical, 1)
@@ -353,7 +402,14 @@ struct WatchedView: View {
             }
         }
         .buttonStyle(.plain)
-        .contextMenu { if !t.isVideo { Button("Seen it: rate", systemImage: "star") { rating = t } } }
+        .contextMenu {
+            if !t.isVideo { Button("Seen it: rate", systemImage: "star") { rating = t } }
+            if effects[t.id] != nil {
+                Button("What it does for me", systemImage: "heart.text.square") {
+                    effectOpen = EffectTarget(kind: t.isGame ? "game" : "film", key: t.id, title: t.name)
+                }
+            }
+        }
     }
 
     /// Stremio's catalog (movies, shows) and Steam's store search (games), no keys.
@@ -394,6 +450,7 @@ struct WatchedView: View {
             self.error = error.localizedDescription
         }
         loads += 1
+        effects = (await EffectInfo.load(store, kind: "film")).merging(await EffectInfo.load(store, kind: "game")) { a, _ in a }
         // the AI picks for each list: made on the PC after each daily report (asked for here if they're missing)
         for list in ["all", "shows", "movies", "games"] {
             if let d = try? await API(creds: store.creds).function("app-insight", json: ["page": "watched", "list": list], timeout: 30),

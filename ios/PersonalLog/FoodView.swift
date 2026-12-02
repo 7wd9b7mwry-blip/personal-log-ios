@@ -8,6 +8,8 @@ struct FoodView: View {
     @State private var chosen: Choice?
     @State private var askAI = false
     @State private var openMore: Set<String> = []
+    @State private var effects: [String: EffectInfo] = [:]   // recipe -> its effect badge (app_entity_badges 'food')
+    @State private var effectOpen: EffectTarget?
 
     var embedded = false   // a category of the Log tab (pushed there), not a tab of its own
 
@@ -20,6 +22,7 @@ struct FoodView: View {
         }
         .sheet(item: $chosen) { c in RecipeSheet(name: c.name, startServings: c.servings) }
         .sheet(isPresented: $askAI) { AskAIView(kind: "food") { await store.refresh() } }
+        .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
     }
 
     /// The food screen; inside Log (embedded) it rides Log's navigation, on its own it has its own.
@@ -60,7 +63,7 @@ struct FoodView: View {
                 }
             }
             .refreshable { await store.refresh(); await store.flushFood(); await store.loadFoodDay() }
-            .task { await store.loadFoodDay() }
+            .task { await store.loadFoodDay(); effects = await EffectInfo.load(store, kind: "food") }
             .overlay {
                 if store.recipes.names.isEmpty {
                     ContentUnavailableView("No recipes", systemImage: "fork.knife",
@@ -150,6 +153,8 @@ struct FoodView: View {
         Button { chosen = Choice(name: name) } label: {
             HStack {
                 Text(name).foregroundStyle(Color.primary)
+                // which way it leans for my goal outcomes, only when it leans (hold: what it helps and hurts)
+                if let e = effects[name], e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
                 Spacer()
                 if let c = store.recipes.recipes[name]?.cost?.cost, c > 0 {
                     Text(Fmt.usd(c)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -158,6 +163,11 @@ struct FoodView: View {
                     Image(systemName: "drop.fill").foregroundStyle(.blue)
                 }
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .contextMenu {
+            Button("What it does for me", systemImage: "heart.text.square") {
+                effectOpen = EffectTarget(kind: "food", key: name, title: name)
             }
         }
     }
