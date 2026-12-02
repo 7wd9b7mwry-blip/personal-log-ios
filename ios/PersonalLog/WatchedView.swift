@@ -186,7 +186,10 @@ struct WatchedView: View {
     private var lists: [[String: Any]] { data["lists"] as? [[String: Any]] ?? [] }
 
     private func sectionRow(_ section: String, label: String, icon: String, detail: String) -> some View {
-        NavigationLink { RecsSectionView(section: section, title: label) } label: {
+        NavigationLink {
+            if section == "supplements_discovery" { SupplementDiscoveryView() }   // New / Changes to current
+            else { RecsSectionView(section: section, title: label) }
+        } label: {
             CardLine(chevron: true) {
                 Label(label, systemImage: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
                 Muted(text: detail)
@@ -227,7 +230,7 @@ struct WatchedView: View {
                         // one segmented control; the other choices are menu rows (the user, 2026-12-02: "prefer not
                         // stacking these")
                         Picker("Sort", selection: $mediaSort) {
-                            Text("Overall").tag("overall")
+                            Text("Best pick").tag("overall")
                             Text("My predicted").tag("predicted")
                             Text("Effect on me").tag("outcome")
                         }
@@ -248,7 +251,7 @@ struct WatchedView: View {
                     }
                     Card(title: "Ranking", intro: l["list"] as? String == "videos"
                          ? "0-100: how much of that channel's videos you finish, and how close it is to the videos you finished. Tap one to open it in YouTube."
-                         : "Overall 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
+                         : "Pick score 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
                         ForEach(items) { t in rankRow(t) }
                     }
                 }
@@ -367,7 +370,7 @@ struct WatchedView: View {
                     if let c = t.combined {
                         VStack(alignment: .trailing, spacing: 0) {
                             Text("\(c)").font(.title3.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
-                            Text("overall").font(.caption2).foregroundStyle(Theme.muted)
+                            Text("pick").font(.caption2).foregroundStyle(Theme.muted)   // the pick score (lists + predicted + effect); Rankings' "overall" is rating-or-predicted
                         }
                     }
                 }
@@ -409,7 +412,7 @@ struct WatchedView: View {
                     if let c = t.combined {
                         VStack(alignment: .trailing, spacing: 0) {
                             Text("\(c)").font(.title3.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
-                            Text("overall").font(.caption2).foregroundStyle(Theme.muted)
+                            Text("pick").font(.caption2).foregroundStyle(Theme.muted)   // the pick score (lists + predicted + effect); Rankings' "overall" is rating-or-predicted
                         }
                     }
                 }
@@ -592,7 +595,7 @@ struct LookupSheet: View {
                 }
                 if let c = overall {
                     Section {
-                        Text("Overall for you: \(c)").font(.headline)
+                        Text("Pick score for you: \(c)").font(.headline)
                         let names = ["discovery": "Where similar-taste lists put it", "model": "My predicted score",
                                      "effect": "Effect on my key markers"]
                         ForEach(["discovery", "model", "effect"], id: \.self) { k in

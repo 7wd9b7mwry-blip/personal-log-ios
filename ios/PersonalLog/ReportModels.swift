@@ -544,5 +544,12 @@ enum DayParse {
     }()
 
     static func day(_ s: Any?) -> Date? { (s as? String).flatMap { f.date(from: $0) } }
+
+    /// The first of the last n calendar days (today included), as the same UTC-midnight date the day values use.
+    static func lastDays(_ n: Int) -> Date {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        let today = f.date(from: String(format: "%04d-%02d-%02d", c.year ?? 2000, c.month ?? 1, c.day ?? 1)) ?? Date()
+        return today.addingTimeInterval(-Double(max(n - 1, 0)) * 86400)
+    }
     static func num(_ x: Any?) -> Double? { (x as? NSNumber)?.doubleValue }
 }

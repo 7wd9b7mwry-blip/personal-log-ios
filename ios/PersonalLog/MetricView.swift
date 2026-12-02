@@ -206,7 +206,9 @@ struct MetricView: View {
                 HStack(spacing: 18) {
                     // the same spans as the range picker: only those the data reaches into
                     ForEach(RangePicker.options(oldest: days.first?.day), id: \.self) { d in
-                        let since = Calendar.current.date(byAdding: .day, value: -d, to: Date()) ?? Date()
+                        // the last d calendar days, today included: the report's 7-day mean (avg_7d) is the same
+                        // days. Day values are UTC-midnight dates, so "now minus d x 24 h" dropped a day after 7 PM ET.
+                        let since = DayParse.lastDays(d)
                         stat(d == 365 ? "Year" : "\(d) days", mean(days.filter { $0.day >= since }[...]), m)
                     }
                 }
