@@ -730,10 +730,19 @@ struct SuggestionView: View {
         let unit = x.percent == true ? "percent" : r.metric(x.target)?.unit
         return CardRow(route: .pair(lever: t.lever, target: x.target)) {
             Text(r.name(x.target)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-            Muted(text: "\(Units.signed(x.expected ?? 0, unit, weightUnit: r.weightUnit)) expected · "
+            Muted(text: "\(Units.signed(x.expected ?? 0, unit, weightUnit: r.weightUnit)) expected"
+                  + Self.likely(x.expected_ci, unit, r.weightUnit) + " · "
                   + ReportData.chance(x.p ?? 1)
                   + (x.trend.map { " · \($0)" } ?? ""))
         }
+    }
+}
+
+extension SuggestionView {
+    /// " (likely +1.0 to +5.0 bpm)": the expected change's 95 % range, in the outcome's own units
+    static func likely(_ ci: [Double?]?, _ unit: String?, _ weightUnit: String) -> String {
+        guard let ci, ci.count == 2, let lo = ci[0], let hi = ci[1] else { return "" }
+        return " (likely \(Units.signed(lo, unit, weightUnit: weightUnit)) to \(Units.signed(hi, unit, weightUnit: weightUnit)))"
     }
 }
 

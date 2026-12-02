@@ -34,6 +34,10 @@ struct PairView: View {
                         Text("1 SD \(r.moreWord(lever)) \(r.name(lever)) → "
                              + String(format: "%+.2f SD", e.effect_sd ?? 0) + " of \(r.name(target))")
                             .font(.system(size: 14)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                        if let ci = e.effect_ci, ci.count == 2, let lo = ci[0], let hi = ci[1] {
+                            Muted(text: String(format: "Likely between %+.2f and %+.2f swings", lo, hi)
+                                  + ((lo < 0) != (hi < 0) ? ", which includes no effect" : ""))
+                        }
                         HStack(alignment: .firstTextBaseline) {
                             Muted(text: ReportData.chance(e.p ?? 1)
                                   + String(format: " · q = %.2f after testing many pairs · %d days · %d other factors held equal",

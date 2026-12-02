@@ -249,6 +249,7 @@ struct REffect: Codable, Hashable, Identifiable {
     var n_controls: Int?
     var factor: Bool?
     var good: Bool?
+    var effect_ci: [Double?]?   // likely range of effect_sd (95 %, after the shrinkage toward 0)
     var id: String { "\(lever)-\(target)-\(lag)-\(horizon ?? "")" }
     var robust: Bool { (q ?? 1) < 0.1 }
 }
@@ -281,6 +282,7 @@ struct RTarget: Codable, Hashable {
     let target: Int
     var target_key: String?
     var expected: Double?
+    var expected_ci: [Double?]?   // likely range of `expected` (95 %)
     var effect_sd: Double?
     var p: Double?
     var support: [String]?
