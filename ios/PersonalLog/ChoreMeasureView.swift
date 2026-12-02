@@ -118,7 +118,7 @@ struct ChoreMeasureView: View {
                 }
                 ForEach(derived) { m in
                     Section {
-                        LabeledContent(m.label, value: derivedValue(m).map { format($0, m) + suffix(m.unit) } ?? "–")
+                        LabeledContent(m.label, value: derivedText(m))
                         lastRow(m)
                     } footer: {
                         if !m.help.isEmpty { Text(m.help) }
@@ -177,10 +177,10 @@ struct ChoreMeasureView: View {
                     Button("Save") { Task { await save() } }.disabled(saving || values().isEmpty)
                 }
             }
-            .confirmationDialog("Delete this entry?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                                titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { if let d = deleting { Task { await remove(d) } } }
-            } message: {
+            .confirmationDialog("Delete this entry?", isPresented: deletingShown, titleVisibility: .visible,
+                                presenting: deleting) { d in
+                Button("Delete", role: .destructive) { Task { await remove(d) } }
+            } message: { _ in
                 Text("Its numbers leave the trends, and the task is no longer done at that time.")
             }
             .task {
@@ -208,9 +208,7 @@ struct ChoreMeasureView: View {
     private func lastRow(_ m: ChoreMeasure) -> some View {
         if let v = m.lastValue {
             HStack {
-                Text("Last " + format(shown(v, m), m) + suffix(shownUnit(m))
-                     + (m.lastAt.map { " · " + $0.formatted(.dateTime.month().day()) } ?? ""))
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(lastText(m, v)).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if m.series.count >= 2 {
                     Sparkline(days: m.series).frame(width: 90, height: 24)
@@ -220,6 +218,27 @@ struct ChoreMeasureView: View {
     }
 
     // MARK: values
+
+    private var deletingShown: Binding<Bool> {
+        Binding(get: { deleting != nil }, set: { shown in if !shown { deleting = nil } })
+    }
+
+    private func derivedText(_ m: ChoreMeasure) -> String {
+        guard let v = derivedValue(m) else { return "–" }
+        return format(v, m) + suffix(m.unit)
+    }
+
+    /// "Last 84.3 cm · Nov 28"
+    private func lastText(_ m: ChoreMeasure, _ v: Double) -> String {
+        var s = "Last " + format(shown(v, m), m) + suffix(shownUnit(m))
+        if let d = m.lastAt { s += " · " + d.formatted(.dateTime.month().day()) }
+        return s
+    }
+
+    /// "Waist 84.3 cm"
+    private func valueText(_ m: ChoreMeasure, _ v: Double) -> String {
+        m.label + " " + format(shown(v, m), m) + suffix(shownUnit(m))
+    }
 
     private func shownUnit(_ m: ChoreMeasure) -> String { useAlt && m.altUnit != nil ? m.altUnit! : m.unit }
     private func shown(_ v: Double, _ m: ChoreMeasure) -> Double { useAlt && m.altUnit != nil ? v / m.altFactor : v }
@@ -273,7 +292,8 @@ struct ChoreMeasureView: View {
     }
 
     private func summary(_ e: MeasureEntry) -> String {
-        var parts = inputs.compactMap { m in e.vals[m.key].map { m.label + " " + format(shown($0, m), m) + suffix(shownUnit(m)) } }
+        var parts: [String] = []
+        for m in inputs { if let v = e.vals[m.key] { parts.append(valueText(m, v)) } }
         if !e.notes.isEmpty { parts.append(e.notes) }
         return parts.joined(separator: " · ")
     }
@@ -334,11 +354,13 @@ struct ChoreMeasureView: View {
             return
         }
         for m in targets {
-            let v = m.prefill == "hr_peak" ? peak : m.prefill == "hr_1min" ? one : nil
+            let v: Double? = m.prefill == "hr_peak" ? peak : (m.prefill == "hr_1min" ? one : nil)
             if let v, overwrite || (text[m.key] ?? "").isEmpty { setText(m, v) }
         }
-        hrNote = "Peak \(Int(peak)) bpm" + (peakAt.map { " at " + $0.formatted(date: .omitted, time: .shortened) } ?? "")
-            + (one.map { ", \(Int($0)) a minute later" } ?? ", no reading a minute later (enter it)")
+        var note = "Peak \(Int(peak)) bpm"
+        if let t = peakAt { note += " at " + t.formatted(date: .omitted, time: .shortened) }
+        if let one { note += ", \(Int(one)) a minute later" } else { note += ", no reading a minute later (enter it)" }
+        hrNote = note
     }
 
     private func save() async {
