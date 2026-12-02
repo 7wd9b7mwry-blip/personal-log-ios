@@ -276,7 +276,7 @@ struct RecsSummaryCard: View {
 struct RecsSectionView: View {
     @EnvironmentObject var store: Store
     @Environment(\.openURL) private var openURL
-    let section: String   // habits | food | podcasts | books | pickup | youtube | music
+    let section: String   // habits | food | food_attributes | podcasts | audiobooks | youtube | music
     var title: String? = nil
     @State private var sort = "overall"
     @State private var scope = "overall"   // food: the outcome picker (all goal outcomes or one outcome group)
@@ -305,6 +305,7 @@ struct RecsSectionView: View {
                         if items.isEmpty { Muted(text: "Nothing to rank yet.") }
                         ForEach(Array(items.enumerated()), id: \.offset) { i, x in row(i + 1, x) }
                     }
+                    if section == "audiobooks" { LibraryProgressCard() }
                 }
                 .padding(16)
             }
@@ -336,13 +337,7 @@ struct RecsSectionView: View {
                 Label("Attributes: what in food moves each outcome", systemImage: "list.bullet.rectangle")
                     .font(.system(size: 14))
             }
-        } else if section == "music" {
-            Picker("Sort", selection: $sort) {
-                Text("Overall").tag("overall")
-                Text("Outcome").tag("outcome")
-            }
-            .pickerStyle(.segmented)
-        } else if !isMedia {
+        } else if !isMedia || section == "music" {
             // two choices: how to rank (the effect of MORE of it on the outcome), and which outcome
             Picker("Rank", selection: $rank) {
                 Text("Most helpful").tag("helpful")
@@ -351,7 +346,7 @@ struct RecsSectionView: View {
             }
             .pickerStyle(.segmented)
             outcomePicker($sort)
-            if section == "habits" { typePicker }
+            if section == "habits" || section == "music" { typePicker }
         }
     }
 
@@ -383,7 +378,7 @@ struct RecsSectionView: View {
     }
 
     private var isMedia: Bool { !["habits", "food", "food_attributes"].contains(section) }
-    private var ranksLikeHabits: Bool { section == "habits" || section == "food_attributes" }
+    private var ranksLikeHabits: Bool { section == "habits" || section == "food_attributes" || section == "music" }
 
     private func row(_ n: Int, _ x: [String: Any]) -> some View {
         let info = EffectInfo(x)
@@ -430,9 +425,7 @@ struct RecsSectionView: View {
     private func value(_ x: [String: Any]) -> String {
         if isMedia {
             switch section {
-            case "pickup": return num(x, "progress").map { String(format: "%.0f%%", $0) } ?? "–"
-            case "music": return (sort == "outcome" ? num(x, "outcome").map { String(format: "%+.4f", $0) }
-                                                      : num(x, "overall").map { String(format: "%+.3f", $0) }) ?? "–"
+            case "music": return num(x, "value").map { String(format: "%+.4f", $0) } ?? "no lever"
             default: return num(x, "overall").map { String(format: "%.0f", $0) } ?? "–"
             }
         }
@@ -452,11 +445,13 @@ struct RecsSectionView: View {
         if isMedia {
             var parts: [String] = []
             if let c = x["channel"] as? String, !c.isEmpty { parts.append(c) }
-            if section == "pickup", let a = x["app"] as? String { parts.append(a) }
             if let m = num(x, "minutes"), m > 0 { parts.append(String(format: "%.0f min", m)) }
             if let st = num(x, "stay") { parts.append(String(format: "likely %.0f%% in", st * 100)) }
             if let w = x["why"] as? String, !w.isEmpty { parts.append(w) }
-            if section == "music", let l = x["outcome_lever"] as? String { parts.append("outcome: " + l) }
+            if section == "music" {
+                if let f = num(x, "focus_calm") { parts.append(String(format: "focus / calm score %+.3f", f)) }
+                if let l = x["outcome_lever"] as? String { parts.append("effect: " + l) }
+            }
             return parts.joined(separator: " · ")
         }
         if section == "food_attributes" {
@@ -487,13 +482,132 @@ struct RecsSectionView: View {
             body["p_filter"] = ((fits ? ["fits"] : []) + (scope == "overall" ? [] : ["g:" + scope])).joined(separator: ",")
         }
         if section == "food_attributes" { body["p_filter"] = rank }
-        if section == "habits" { body["p_filter"] = rank; if let type { body["p_type"] = type } }
+        if section == "habits" || section == "music" { body["p_filter"] = rank; if let type { body["p_type"] = type } }
         do {
             let d = try await API(creds: store.creds).rpc("app_recs_section", json: body)
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+
+/// The library's progress (Audiobooks report; ebooks and PDFs too on a switch): how far in each title is, and where
+/// that number comes from: set by you, listened (what Audible's log says was actually played, scrubs and jumps left
+/// out), finished in the app, or the player's furthest point (which jumps to the end when you skip ahead). Tap a
+/// title to set it: 0-100 %, finished, abandoned, or back to automatic (public.app_book_progress_set). The audiobook
+/// picks use it as how far you get (scripts/book_recs.py, media.book_progress).
+struct LibraryProgressCard: View {
+    @EnvironmentObject var store: Store
+    @State private var books: [[String: Any]] = []
+    @State private var all = false
+    @State private var editing: LibraryBook?
+
+    struct LibraryBook: Identifiable {
+        let raw: [String: Any]
+        var id: String { (raw["source"] as? String ?? "") + ":" + (raw["book_id"] as? String ?? "") }
+        var title: String { raw["title"] as? String ?? "?" }
+        var progress: Double { (raw["progress"] as? NSNumber)?.doubleValue ?? 0 }
+    }
+
+    var body: some View {
+        Card(title: "Your library", intro: "How far in you are, and where the number comes from. Tap one to correct it.") {
+            Toggle("Ebooks and PDFs too", isOn: $all).font(.system(size: 14))
+            if books.isEmpty { Muted(text: "No titles from the iPhone backup yet.") }
+            ForEach(books.indices, id: \.self) { i in
+                let b = books[i]
+                Button { editing = LibraryBook(raw: b) } label: {
+                    CardLine {
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(b["title"] as? String ?? "?").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                                Muted(text: [b["author"] as? String, b["kind"] as? String, source(b)].compactMap { $0 }.joined(separator: " · "))
+                            }
+                            Spacer()
+                            Text(state(b)).font(.system(size: 15, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.text)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .task(id: all) { await load() }
+        .sheet(item: $editing) { b in BookProgressSheet(book: b) { await load() } }
+    }
+
+    private func state(_ b: [String: Any]) -> String {
+        if (b["state"] as? String) == "finished" { return "finished" }
+        let p = (b["progress"] as? NSNumber)?.intValue ?? 0
+        return (b["state"] as? String) == "abandoned" ? "\(p)% · stopped" : "\(p)%"
+    }
+
+    private func source(_ b: [String: Any]) -> String? {
+        guard let s = b["progress_source"] as? String else { return nil }
+        if s == "listened", let m = (b["listened_min"] as? NSNumber)?.intValue, let t = (b["minutes"] as? NSNumber)?.intValue {
+            return "listened \(m) of \(t) min"
+        }
+        return s == "you" ? "set by you" : s
+    }
+
+    func load() async {
+        if let d = try? await API(creds: store.creds).rpc("app_library_books", json: ["p_all": all]),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
+            books = j
+        }
+    }
+}
+
+/// Set one library title's progress: a percentage, finished, abandoned at a percentage, or back to automatic.
+struct BookProgressSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let book: LibraryProgressCard.LibraryBook
+    var done: () async -> Void
+    @State private var pct: Double = 0
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Now", value: "\(Int(book.progress))%")
+                    if let f = (book.raw["furthest"] as? NSNumber)?.intValue { LabeledContent("Player's furthest point", value: "\(f)%") }
+                    if let l = (book.raw["listened"] as? NSNumber)?.intValue { LabeledContent("Actually listened", value: "\(l)%") }
+                } footer: {
+                    Text((book.raw["progress_source"] as? String) == "you" ? "Set by you." : "Automatic: " + (book.raw["progress_source"] as? String ?? "?"))
+                }
+                Section("Set it") {
+                    Slider(value: $pct, in: 0...100, step: 1)
+                    Button("Save \(Int(pct))%") { save(progress: pct, state: nil) }
+                    Button("Finished") { save(progress: nil, state: "finished") }
+                    Button("Abandoned at \(Int(pct))%") { save(progress: pct, state: "abandoned") }
+                }
+                if (book.raw["overridden"] as? Bool) == true {
+                    Section { Button("Back to automatic", role: .destructive) { save(progress: nil, state: nil) } }
+                }
+                if let error { Section { Text(error).foregroundStyle(.red) } }
+            }
+            .navigationTitle(book.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .onAppear { pct = book.progress }
+        }
+    }
+
+    private func save(progress: Double?, state: String?) {
+        Task {
+            var body: [String: Any] = ["p_source": book.raw["source"] as? String ?? "", "p_book_id": book.raw["book_id"] as? String ?? ""]
+            if let progress { body["p_progress"] = progress }
+            if let state { body["p_state"] = state }
+            do {
+                _ = try await API(creds: store.creds).rpc("app_book_progress_set", json: body)
+                await done()
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 }
