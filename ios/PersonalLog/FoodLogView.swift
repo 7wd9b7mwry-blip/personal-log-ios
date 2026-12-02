@@ -54,6 +54,8 @@ struct FoodDay: Codable {
         let expenditure: Double
         let suggested: Double
         let weight_trend_lb: Double?
+        var typical_error: Double? = nil   // held-out: median miss of its 14-day weight-change predictions, kcal/day
+        var error_n: Int? = nil
     }
     let day: String
     let totals: [String: Double]
@@ -213,7 +215,8 @@ struct FoodTodayView: View {
                     if let t = d.tdee {
                         Text("Our estimate: you burn about \(Int(t.baseline)) kcal on a typical day (\(Int(t.expenditure)) with today's activity so far)"
                              + (t.weight_trend_lb.map { ", weight trend \(Fmt.amount($0)) lb" } ?? "")
-                             + ". For your goal that suggests about \(Int(t.suggested)) kcal a day.")
+                             + ". For your goal that suggests about \(Int(t.suggested)) kcal a day."
+                             + (t.typical_error.map { " Typically off by about \(Int($0)) kcal a day (how far its two-week predictions missed the scale" + (t.error_n.map { ", \($0) tries" } ?? "") + ")." } ?? ""))
                     }
                     if d.mirror_macrofactor {
                         Text("Also logged in MacroFactor while we compare the two. Deleting here doesn't delete it there.")

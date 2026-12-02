@@ -17,7 +17,14 @@ struct AlarmsView: View {
         Form {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             if let next = data["next"] as? String, let d = ISO8601DateFormatter().date(from: next) {
-                Section { LabeledContent("Next wake-up", value: d.formatted(.dateTime.weekday(.wide).hour().minute())) }
+                Section {
+                    LabeledContent("Next wake-up", value: d.formatted(.dateTime.weekday(.wide).hour().minute()))
+                } footer: {
+                    if let e = data["wake_error"] as? [String: Any], let typ = (e["typical"] as? NSNumber)?.doubleValue,
+                       let n = (e["n"] as? NSNumber)?.intValue, n > 0 {
+                        Text("Typically off by \(Int(typ.rounded())) min: when the ring says you woke vs what this said at 3 AM, last \(n) mornings.")
+                    }
+                }
             }
             Section {
                 ForEach(Array(days.enumerated()), id: \.offset) { _, d in dayRow(d) }

@@ -569,9 +569,14 @@ struct RecsSectionView: View {
             if let d = num(x, "dose") { parts.append(String(format: "%g ", d) + (x["unit"] as? String ?? "") + " a day") }
             if let r = num(x, "research") { parts.append(String(format: "research %+.3f", r) + " (\(x["grade"] as? String ?? "none"))") }
             else { parts.append("no research yet") }
-            if let o = num(x, "own"), let se = num(x, "own_se") { parts.append(String(format: "mine %+.2f ± %.2f", o, se)) }
-            else { parts.append("no own estimate") }
-            if let n = (x["same_days"] as? NSNumber)?.intValue, n > 0 { parts.append("same days as \(n) others") }
+            if let pack = x["pack"] as? String, !pack.isEmpty {
+                parts.append("part of \(pack)")
+                if let o = num(x, "own"), let se = num(x, "own_se") { parts.append(String(format: "pack %+.2f ± %.2f", o, se)) }
+            } else {
+                if let o = num(x, "own"), let se = num(x, "own_se") { parts.append(String(format: "mine %+.2f ± %.2f", o, se)) }
+                else { parts.append("no own estimate") }
+                if let n = (x["same_days"] as? NSNumber)?.intValue, n > 0 { parts.append("same days as \(n) others") }
+            }
             if let u = num(x, "usd_per_day") { parts.append(String(format: "$%.2f a day", u) + ((x["price_source"] as? String) == "user" ? "" : " (est.)")) }
             return parts.joined(separator: " · ")
         }
@@ -779,14 +784,20 @@ struct SupplementSheet: View {
                 }
                 Section {
                     if let o = num("own"), let se = num("own_se") {
-                        LabeledContent("Day on vs off", value: String(format: "%+.3f ± %.3f", o, se))
+                        LabeledContent((item.raw["pack"] as? String).map { "\($0), day on vs off" } ?? "Day on vs off",
+                                       value: String(format: "%+.3f ± %.3f", o, se))
                     } else {
                         Text("No own estimate (too few days on or off).").foregroundStyle(Theme.muted)
                     }
                     if let on = (item.raw["days_on"] as? NSNumber)?.intValue, let off = (item.raw["days_off"] as? NSNumber)?.intValue {
                         LabeledContent("Days on / off", value: "\(on) / \(off)")
                     }
-                    if let n = (item.raw["same_days"] as? NSNumber)?.intValue, n > 0 {
+                    if let pack = item.raw["pack"] as? String, !pack.isEmpty {
+                        let n = (item.raw["pack_size"] as? NSNumber)?.intValue ?? 0
+                        Text("Part of \(pack)" + (n > 0 ? " (\(n) supplements taken on exactly the same days)" : "")
+                             + ": your data measures the pack as one, so the number above is the whole pack's. This supplement's combined value is its research value plus its share of the pack's difference from research, in proportion to how uncertain its research is.")
+                            .font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    } else if let n = (item.raw["same_days"] as? NSNumber)?.intValue, n > 0 {
                         Text("Taken on exactly the same days as \(n) other supplements: your data can't tell them apart.")
                             .font(.system(size: 13)).foregroundStyle(Theme.muted)
                     }
