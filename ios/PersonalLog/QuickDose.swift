@@ -174,11 +174,11 @@ struct PillTagView: View {
                 }
                 .pickerStyle(.menu)
                 Stepper("In hand: \(rssiMin) dBm or louder", value: $rssiMin, in: -95...(-30))
-                Toggle("Once a day", isOn: $oncePerDay)
+                Toggle("Tag: once a day", isOn: $oncePerDay)
                 Button(saved ? "Saved" : "Save") { Task { await save() } }.disabled(busy)
             } footer: {
                 Text("""
-                A Minew E8 tag (the home's spares work) inside the pill case. The watch scans for it every 20 s while                 the habit watch runs; when the case starts moving and the watch hears it loud (in your hand, next to                 the watch, not in the backpack on your back) it logs the dose, once a day. Offline, it's sent later.                 Check the loudness: hold the case and see Habits > Settings > Pill case tag on the watch.
+                A Minew E8 tag (the home's spares work) inside the pill case. The watch scans for it every 20 s while                 the habit watch runs; when the case starts moving and the watch hears it loud (in your hand, next to                 the watch, not in the backpack on your back) it logs a dose (on top of the morning pack's: a second dose adds to the day). Opens within 30 min are one; "once a day" stops a second tag dose that day. Offline, it's sent later.                 Check the loudness: hold the case and see Habits > Settings > Pill case tag on the watch.
                 """)
             }
             Section("Heard opening") {
@@ -215,7 +215,7 @@ struct PillTagView: View {
         mac = s["mac"] as? String ?? ""
         dose = s["dose"] as? String ?? "Adderall"
         rssiMin = (s["rssi_min"] as? NSNumber)?.intValue ?? -62
-        oncePerDay = s["once_per_day"] as? Bool ?? true
+        oncePerDay = s["once_per_day"] as? Bool ?? false
         opens = j["opens"] as? [[String: Any]] ?? []
     }
 

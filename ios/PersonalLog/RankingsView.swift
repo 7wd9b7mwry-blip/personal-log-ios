@@ -46,11 +46,14 @@ struct RankingsView: View {
 
 /// Every title of a kind by a criteria: overall (your rating, else predicted), your rating, predicted, or the effect
 /// on your goal outcomes (most helpful / most harmful / largest). The AI summary on top is for the whole page.
+/// My rating has an Order row: highest first, or Model vs me (largest gap between my rating and the model's held-out
+/// score for that title, fitted without my rating).
 struct MediaRankView: View {
     @EnvironmentObject var store: Store
     let kind: String   // shows | movies | games
     @State private var sort = "overall"
     @State private var rank = "helpful"
+    @State private var order = "rating"   // My rating: "rating" (highest first) or "gap" (model vs me)
     @State private var data: [String: Any] = [:]
     @State private var error: String?
     @State private var refreshes = 0
@@ -69,6 +72,10 @@ struct MediaRankView: View {
                         Text("Effect on me").tag("outcome")
                     }
                     .pickerStyle(.segmented)
+                    if sort == "rating" {
+                        PickerRow(label: "Order", selection: $order,
+                                  options: [("rating", "Highest first"), ("gap", "Model vs me")])
+                    }
                     if sort == "outcome" {
                         PickerRow(label: "Rank", selection: $rank,
                                   options: [("helpful", "Most helpful"), ("harmful", "Most harmful"), ("largest", "Largest effect")])
@@ -89,7 +96,7 @@ struct MediaRankView: View {
         }
         .navigationTitle(kind.capitalized)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(sort)|\(rank)") { await load() }
+        .task(id: "\(sort)|\(rank)|\(order)") { await load() }
         .sheet(item: $open) { t in EntityEffectSheet(target: t) }
     }
 
@@ -128,6 +135,7 @@ struct MediaRankView: View {
     }
 
     private func value(_ x: [String: Any]) -> String {
+        if apiSort == "gap" { return num(x, "gap").map { String(format: "%+.0f", $0) } ?? "–" }
         switch sort {
         case "rating": return num(x, "my_rating").map { String(format: "%.0f", $0) } ?? "–"
         case "predicted": return num(x, "predicted").map { String(format: "%.0f", $0) } ?? "–"
@@ -136,9 +144,12 @@ struct MediaRankView: View {
         }
     }
 
+    /// "gap": my rated titles by |predicted - my rating| (the value shown is predicted minus mine)
+    private var apiSort: String { sort == "rating" && order == "gap" ? "gap" : sort }
+
     private func load() async {
         do {
-            let d = try await API(creds: store.creds).rpc("app_rank_media", json: ["p_kind": kind, "p_sort": sort, "p_rank": rank])
+            let d = try await API(creds: store.creds).rpc("app_rank_media", json: ["p_kind": kind, "p_sort": apiSort, "p_rank": rank])
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
