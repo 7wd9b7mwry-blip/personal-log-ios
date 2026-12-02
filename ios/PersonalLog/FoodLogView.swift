@@ -174,6 +174,18 @@ struct FoodTodayView: View {
     private var shown: FoodDay? { isToday ? store.foodDay : other }
 
     /// "$30.26", or "$22.10 · 85% priced" when some of the day's calories have no price.
+    private func tdeeText(_ t: FoodDay.TDEE) -> String {
+        var s: String = "Our estimate: you burn about \(Int(t.baseline)) kcal on a typical day (\(Int(t.expenditure)) with today's activity so far)"
+        if let w = t.weight_trend_lb { s += ", weight trend \(Fmt.amount(w)) lb" }
+        s += ". For your goal that suggests about \(Int(t.suggested)) kcal a day."
+        if let e = t.typical_error {
+            s += " Typically off by about \(Int(e)) kcal a day (how far its two-week predictions missed the scale"
+            if let n = t.error_n { s += ", \(n) tries" }
+            s += ")."
+        }
+        return s
+    }
+
     private func costText(_ cost: Double, share: Double?) -> String {
         guard let share, share < 0.995 else { return Fmt.usd(cost) }
         return Fmt.usd(cost) + " · \(Int((share * 100).rounded()))% priced"
@@ -213,10 +225,7 @@ struct FoodTodayView: View {
                     }
                 } footer: {
                     if let t = d.tdee {
-                        Text("Our estimate: you burn about \(Int(t.baseline)) kcal on a typical day (\(Int(t.expenditure)) with today's activity so far)"
-                             + (t.weight_trend_lb.map { ", weight trend \(Fmt.amount($0)) lb" } ?? "")
-                             + ". For your goal that suggests about \(Int(t.suggested)) kcal a day."
-                             + (t.typical_error.map { " Typically off by about \(Int($0)) kcal a day (how far its two-week predictions missed the scale" + (t.error_n.map { ", \($0) tries" } ?? "") + ")." } ?? ""))
+                        Text(tdeeText(t))
                     }
                     if d.mirror_macrofactor {
                         Text("Also logged in MacroFactor while we compare the two. Deleting here doesn't delete it there.")
