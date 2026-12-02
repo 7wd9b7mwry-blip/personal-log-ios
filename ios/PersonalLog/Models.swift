@@ -7,6 +7,7 @@ struct ButtonSpec: Codable, Hashable, Identifiable {
     let kind: String
     var unit: String?
     var value: Double?
+    var ask: [String]?        // choices that become the note (Palpitations: where / how), asked in a sheet
     var id: String { name }
 }
 

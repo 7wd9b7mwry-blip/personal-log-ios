@@ -6,6 +6,8 @@ import SwiftUI
 /// they were last logged.
 /// Log's Food screen, as a value of Log's navigation.
 struct FoodPage: Hashable {}
+/// Log's ECG recordings (ECGView.swift), as a value of Log's navigation.
+struct ECGListPage: Hashable {}
 
 struct LogView: View {
     @EnvironmentObject var store: Store
@@ -35,6 +37,10 @@ struct LogView: View {
                         NavigationLink(value: UrinePage()) {
                             Label("Urine strip", systemImage: "testtube.2")
                         }
+                        // Body Scan / Apple Watch recordings: strip, beat analysis, symptoms near them
+                        NavigationLink(value: ECGListPage()) {
+                            Label("ECG", systemImage: "waveform.path.ecg")
+                        }
                         ForEach(store.config.groups) { g in
                             NavigationLink(value: g) {
                                 LabeledContent {
@@ -61,6 +67,7 @@ struct LogView: View {
             .navigationDestination(for: FoodPage.self) { _ in FoodView(embedded: true) }
             .navigationDestination(for: DoseDayPage.self) { _ in DoseDayView() }
             .navigationDestination(for: UrinePage.self) { _ in UrineView() }
+            .navigationDestination(for: ECGListPage.self) { _ in ECGListView() }
             .navigationDestination(for: ButtonGroup.self) { g in
                 VStack(spacing: 0) {
                     TimeBar()
@@ -112,6 +119,7 @@ struct ButtonGrid: View {
     @EnvironmentObject var store: Store
     let buttons: [ButtonSpec]
     @Binding var amountFor: ButtonSpec?
+    @State private var askFor: ButtonSpec?   // a button with choices (Palpitations: where / how)
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 10)]
 
@@ -121,13 +129,16 @@ struct ButtonGrid: View {
                 ForEach(buttons) { b in tile(b, now: ctx.date) }
             }
         }
+        .sheet(item: $askFor, onDismiss: { store.backdate = nil }) { b in
+            SymptomLogSheet(name: b.name, choices: b.ask ?? [], at: store.backdate ?? Date())
+        }
     }
 
     @ViewBuilder
     private func tile(_ b: ButtonSpec, now: Date) -> some View {
         let started = store.running[b.name]
         Button {
-            if b.kind == "val" { amountFor = b } else { store.tap(b) }
+            if b.kind == "val" { amountFor = b } else if let a = b.ask, !a.isEmpty, b.kind == "log" { askFor = b } else { store.tap(b) }
         } label: {
             VStack(spacing: 4) {
                 Text(b.name).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center).lineLimit(2)

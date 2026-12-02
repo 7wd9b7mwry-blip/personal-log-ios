@@ -23,6 +23,15 @@ struct MetricView: View {
             LazyVStack(spacing: 14) {
                 Card(title: m?.name, intro: subtitle(m)) { chart(m) }
                 if let w = weighIns, !w.readings.isEmpty { weighInsCard(w, m) }
+                if (m?.key ?? "").hasPrefix("ecg_") {
+                    Card(title: "Recordings", intro: "Each ECG with its strip, beat-by-beat analysis and symptoms logged near it.") {
+                        CardRow {
+                            NavigationLink { ECGListView() } label: {
+                                Label("ECG recordings", systemImage: "waveform.path.ecg").font(.system(size: 14))
+                            }
+                        }
+                    }
+                }
                 InsightCard(page: .metric(id))
                 if let k = key { drivers(k, m) }
                 let timing = r.timing.filter { $0.target == id }

@@ -1,0 +1,567 @@
+import Charts
+import SwiftUI
+
+/// ECG recordings (Log > ECG, and from the ECG metrics): every Withings Body Scan and Apple Watch recording with the
+/// device's verdict, and per recording the strip (six limb leads for the Body Scan: I, II, III from the database, aVR,
+/// aVL, aVF derived; lead I for the watch), the beat-by-beat analysis (analysis/ecg_beats.py: heart rate, RR
+/// variability, early beats and their pause, pauses, beats whose QRS differs, axis, QRS / PR / QT) and the symptoms
+/// logged within 10 minutes (public.app_ecgs, public.app_ecg). Logging a symptom at a recording's time links it.
+
+struct ECGListItem: Decodable, Identifiable, Hashable {
+    let source: String
+    let id: String
+    let at: String
+    let device: String
+    let verdict: String?
+    let device_hr: Double?
+    let leads: Int
+    let hr: Double?
+    let early: Int?
+    let unusual: Int?
+    let pauses: Int?
+    let symptoms: [String]
+
+    var date: Date? { DevicesView.date(at) }
+}
+
+struct ECGSymptom: Decodable, Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let at: String
+    let notes: String?
+    let minutes: Double
+}
+
+struct ECGEarly: Decodable, Hashable {
+    let t: Double
+    let coupling_ms: Double
+    let after_ms: Double
+    let usual_ms: Double
+    let compensatory: Bool
+    let different_qrs: Bool?
+}
+
+struct ECGPause: Decodable, Hashable {
+    let t: Double
+    let rr_ms: Double
+    let usual_ms: Double
+    let in_noise: Bool?
+}
+
+struct ECGUnusual: Decodable, Hashable {
+    let t: Double
+    let corr: Double
+    let lead: String?
+    let size: Double
+}
+
+struct ECGDetail: Decodable {
+    let early: [ECGEarly]?
+    let pauses: [ECGPause]?
+    let unusual: [ECGUnusual]?
+    let notes: [String]?
+}
+
+struct ECGBeats: Decodable {
+    let t: [Double]
+    let rr: [Double?]
+    let label: [String]
+}
+
+struct ECGTemplate: Decodable {
+    let fs: Double
+    let r_at: Int
+    let I: [Double]?
+    let II: [Double]?
+    let III: [Double]?
+}
+
+struct ECGAnalysis: Decodable {
+    let leads: [String]
+    let n_beats: Int?
+    let hr_median: Double?
+    let hr_mean: Double?
+    let rr_min_ms: Double?
+    let rr_max_ms: Double?
+    let sdnn_ms: Double?
+    let rmssd_ms: Double?
+    let sdnn_normal_ms: Double?
+    let rmssd_normal_ms: Double?
+    let early_beats: Int?
+    let early_compensatory: Int?
+    let early_different_qrs: Int?
+    let pauses: Int?
+    let unusual_beats: Int?
+    let noisy_beats: Int?
+    let axis_deg: Double?
+    let qrs_ms: Double?
+    let pr_ms: Double?
+    let qt_ms: Double?
+    let qtc_ms: Double?
+    let detail: ECGDetail?
+    let beats: ECGBeats?
+    let template: ECGTemplate?
+}
+
+struct ECGRecording: Decodable {
+    let source: String
+    let id: String
+    let at: String
+    let device: String
+    let verdict: String?
+    let device_hr: Double?
+    let apple_symptoms: String?
+    let fs: Double
+    let leads: [String: [Double]]
+    let analysis: ECGAnalysis?
+    let symptoms: [ECGSymptom]
+
+    /// The six limb leads from I, II, III (Einthoven / Goldberger), or what there is.
+    var allLeads: [(String, [Double])] {
+        guard let i = leads["I"] ?? zip2(leads["II"], leads["III"], -), let ii = leads["II"], let iii = leads["III"] else {
+            return leads["I"].map { [("I", $0)] } ?? []
+        }
+        let n = min(i.count, ii.count, iii.count)
+        let avr = (0..<n).map { -(i[$0] + ii[$0]) / 2 }
+        let avl = (0..<n).map { i[$0] - ii[$0] / 2 }
+        let avf = (0..<n).map { ii[$0] - i[$0] / 2 }
+        return [("I", i), ("II", ii), ("III", iii), ("aVR", avr), ("aVL", avl), ("aVF", avf)]
+    }
+
+    private func zip2(_ a: [Double]?, _ b: [Double]?, _ f: (Double, Double) -> Double) -> [Double]? {
+        guard let a, let b else { return nil }
+        return zip(a, b).map(f)
+    }
+}
+
+enum ECGText {
+    static func ms(_ v: Double?) -> String { v.map { "\(Int($0.rounded())) ms" } ?? "–" }
+    static func bpm(_ v: Double?) -> String { v.map { "\(Int($0.rounded())) bpm" } ?? "–" }
+    static func sec(_ t: Double) -> String { String(format: "%.1f s", t) }
+    static func when(_ d: Date?) -> String {
+        guard let d else { return "" }
+        return d.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+}
+
+// MARK: list
+
+struct ECGListView: View {
+    @EnvironmentObject var store: Store
+    @State private var items: [ECGListItem] = []
+    @State private var error: String?
+    @State private var loaded = false
+
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            ForEach(items) { e in
+                NavigationLink {
+                    ECGDetailView(source: e.source, id: e.id)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(ECGText.when(e.date)).font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text(e.hr.map { "\(Int($0)) bpm" } ?? e.device_hr.map { "\(Int($0)) bpm" } ?? "")
+                                .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Text("\(e.device) · \(e.leads == 6 ? "6 leads" : "1 lead") · \(e.verdict ?? "no verdict")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        let flags = flags(e)
+                        if !flags.isEmpty || !e.symptoms.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(flags, id: \.self) { Pill(text: $0, kind: .warn) }
+                                ForEach(e.symptoms, id: \.self) { Pill(text: $0, kind: .info) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .overlay {
+            if loaded && items.isEmpty && error == nil {
+                ContentUnavailableView("No recordings", systemImage: "waveform.path.ecg")
+            }
+        }
+        .navigationTitle("ECG")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func flags(_ e: ECGListItem) -> [String] {
+        var out: [String] = []
+        if let n = e.early, n > 0 { out.append("\(n) early") }
+        if let n = e.pauses, n > 0 { out.append("\(n) pause\(n == 1 ? "" : "s")") }
+        if let n = e.unusual, n > 0 { out.append("\(n) unusual QRS") }
+        return out
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_ecgs", json: ["p_days": 800])
+            items = try JSONDecoder().decode([ECGListItem].self, from: d)
+            error = nil
+        } catch {
+            self.error = "ECG list: \(error.localizedDescription)"
+        }
+        loaded = true
+    }
+}
+
+// MARK: detail
+
+struct ECGDetailView: View {
+    @EnvironmentObject var store: Store
+    let source: String
+    let id: String
+    @State private var rec: ECGRecording?
+    @State private var error: String?
+    @State private var lead = "All"
+    @State private var logging = false
+    @State private var editing: LoggedEvent?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+                if let r = rec {
+                    summaryCard(r)
+                    stripCard(r)
+                    if let a = r.analysis {
+                        beatsCard(a)
+                        if let b = a.beats { rrCard(b) }
+                        intervalsCard(a)
+                        if let t = a.template { medianBeatCard(t, a) }
+                    } else {
+                        Card(title: "Beat analysis", intro: "Not analysed yet: the PC analyses new recordings within 10 minutes.") { EmptyView() }
+                    }
+                } else if error == nil {
+                    ProgressView().padding(40)
+                }
+            }
+            .padding(12)
+        }
+        .background(Theme.page)
+        .navigationTitle(rec.map { "\($0.device) · " + ECGText.when(DevicesView.date($0.at)) } ?? "ECG")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(isPresented: $logging, onDismiss: { Task { await load() } }) {
+            if let r = rec, let d = DevicesView.date(r.at) {
+                SymptomLogSheet(name: "Palpitations", choices: Self.palpitationChoices(store), at: d)
+            }
+        }
+        .sheet(item: $editing, onDismiss: { Task { await load() } }) { e in EventEditView(event: e) }
+    }
+
+    static func palpitationChoices(_ store: Store) -> [String] {
+        store.config.groups.flatMap(\.buttons).first { $0.name == "Palpitations" }?.ask ?? []
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_ecg", json: ["p_source": source, "p_id": id])
+            rec = try JSONDecoder().decode(ECGRecording.self, from: d)
+            error = nil
+        } catch {
+            self.error = "ECG: \(error.localizedDescription)"
+        }
+    }
+
+    private func summaryCard(_ r: ECGRecording) -> some View {
+        Card(title: r.verdict ?? "No verdict", intro: "\(r.device)'s own reading" + (r.device_hr.map { " · \(Int($0)) bpm" } ?? "")) {
+            ForEach(r.symptoms) { s in
+                CardRow {
+                    Button {
+                        if let d = DevicesView.date(s.at) {
+                            editing = LoggedEvent(id: s.id, name: s.name, kind: "log", at: d, value: nil, unit: nil,
+                                                  editable: true, from: "app", guava: false, notes: s.notes, source: "app")
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                            Text(offset(s.minutes) + (s.notes.map { " · " + $0 } ?? ""))
+                                .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if r.apple_symptoms == "present" {
+                CardRow { Text("Symptoms noted in Apple Health with this recording").font(.system(size: 13)).foregroundStyle(Theme.sub) }
+            }
+            CardRow {
+                Button { logging = true } label: {
+                    Label("Log a symptom at this recording", systemImage: "plus.circle").font(.system(size: 14))
+                }
+            }
+        }
+    }
+
+    private func offset(_ m: Double) -> String {
+        if abs(m) < 0.5 { return "at the recording" }
+        return "\(Int(abs(m).rounded())) min \(m < 0 ? "before" : "after")"
+    }
+
+    // the strip: all six leads stacked (scrolling together) or one lead larger
+    private func stripCard(_ r: ECGRecording) -> some View {
+        let all = r.allLeads
+        let names = all.map(\.0)
+        let shown = lead == "All" ? all : all.filter { $0.0 == lead }
+        let marks = r.analysis?.beats.map { b in
+            zip(b.t, b.label).filter { $0.1 != "N" }.map { ($0.0, $0.1) }
+        } ?? []
+        return Card(title: "Strip", intro: names.count > 1 ? "Six limb leads (I, II, III recorded; aVR, aVL, aVF derived). Scroll sideways; marks: early beat (red), pause (blue), unusual QRS (orange), noise (grey)."
+                    : "Lead I. Scroll sideways; marks: early beat (red), pause (blue), unusual QRS (orange), noise (grey).") {
+            if names.count > 1 {
+                Picker("Lead", selection: $lead) {
+                    Text("All").tag("All")
+                    ForEach(names, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .padding(.bottom, 8)
+            }
+            ScrollView(.horizontal, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(shown, id: \.0) { l in
+                        ECGStrip(name: l.0, values: l.1, fs: r.fs, marks: marks, height: shown.count == 1 ? 180 : 74)
+                    }
+                    ECGTimeAxis(seconds: Double(shown.first?.1.count ?? 0) / r.fs)
+                }
+            }
+        }
+    }
+
+    private func beatsCard(_ a: ECGAnalysis) -> some View {
+        Card(title: "Beats", intro: "\(a.n_beats ?? 0) beats over 30 s, found on \(a.leads.count == 6 ? "all six leads" : "lead I").") {
+            row("Heart rate", "\(ECGText.bpm(a.hr_median)) (median beat), \(ECGText.bpm(a.hr_mean)) over the strip")
+            row("RR range", "\(ECGText.ms(a.rr_min_ms)) – \(ECGText.ms(a.rr_max_ms))")
+            row("Beat-to-beat variability", "SDNN \(ECGText.ms(a.sdnn_ms)), RMSSD \(ECGText.ms(a.rmssd_ms))"
+                + (a.rmssd_normal_ms.map { "; normal beats only: SDNN \(ECGText.ms(a.sdnn_normal_ms)), RMSSD \(ECGText.ms($0))" } ?? ""))
+            row("Early beats", earlyText(a))
+            ForEach(a.detail?.early ?? [], id: \.self) { e in
+                CardRow {
+                    Text("At \(ECGText.sec(e.t)): \(Int(e.coupling_ms)) ms after the beat before (usual \(Int(e.usual_ms))), then \(Int(e.after_ms)) ms")
+                        .font(.system(size: 13)).foregroundStyle(Theme.text)
+                    Text((e.compensatory ? "Full compensatory pause" : "Rhythm reset (no full pause)")
+                         + " · " + (e.different_qrs == true ? "QRS shape differs" : "same QRS shape as the usual beats"))
+                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                }
+            }
+            row("Pauses", (a.pauses ?? 0) == 0 ? "None (no RR over 1.6 x the ones before it)" : "\(a.pauses ?? 0)")
+            ForEach(a.detail?.pauses ?? [], id: \.self) { p in
+                CardRow {
+                    Text("At \(ECGText.sec(p.t)): \(Int(p.rr_ms)) ms (usual \(Int(p.usual_ms)))" + (p.in_noise == true ? ", in noise" : ""))
+                        .font(.system(size: 13)).foregroundStyle(Theme.text)
+                }
+            }
+            row("Unusual QRS", unusualText(a))
+            if let n = a.noisy_beats, n > 0 { row("In noise", "\(n) beats (movement or contact), not judged") }
+        }
+    }
+
+    private func unusualText(_ a: ECGAnalysis) -> String {
+        let n = a.unusual_beats ?? 0
+        if n == 0 { return a.leads.count == 6 ? "None: every beat matches the median beat in every lead" : "None: every beat matches the median beat" }
+        let times: [String] = (a.detail?.unusual ?? []).map { u in
+            let lead = u.lead.map { " (\($0))" } ?? ""
+            return ECGText.sec(u.t) + lead
+        }
+        return "\(n): " + times.joined(separator: ", ")
+    }
+
+    private func earlyText(_ a: ECGAnalysis) -> String {
+        let n = a.early_beats ?? 0
+        if n == 0 { return "None (no RR under 0.85 x the usual one)" }
+        return "\(n): \(a.early_compensatory ?? 0) with a full compensatory pause, \(a.early_different_qrs ?? 0) with a different QRS"
+    }
+
+    private func intervalsCard(_ a: ECGAnalysis) -> some View {
+        Card(title: "Waves", intro: a.leads.count == 6 ? "On the median beat of the six leads." : "On the median beat of lead I: no axis or PR from one lead.") {
+            if let ax = a.axis_deg { row("QRS axis", "\(Int(ax.rounded()))°") }
+            row("QRS", ECGText.ms(a.qrs_ms))
+            row("PR", a.pr_ms.map { ECGText.ms($0) } ?? "Not measured (P wave not distinct)")
+            row("QT / QTc (Fridericia)", "\(ECGText.ms(a.qt_ms)) / \(ECGText.ms(a.qtc_ms))")
+            ForEach(a.detail?.notes ?? [], id: \.self) { n in
+                CardRow { Text(n).font(.system(size: 12)).foregroundStyle(Theme.muted) }
+            }
+        }
+    }
+
+    private func rrCard(_ b: ECGBeats) -> some View {
+        let pts: [(Double, Double, String)] = zip(zip(b.t, b.rr), b.label).compactMap { p, l in
+            p.1.map { (p.0, $0, l) }
+        }
+        return Card(title: "Beat to beat", intro: "Each beat's RR interval (ms) along the strip.") {
+            Chart {
+                ForEach(Array(pts.enumerated()), id: \.offset) { _, p in
+                    LineMark(x: .value("s", p.0), y: .value("RR", p.1)).foregroundStyle(Theme.muted.opacity(0.5))
+                    PointMark(x: .value("s", p.0), y: .value("RR", p.1))
+                        .foregroundStyle(ECGStrip.color(p.2) ?? Theme.accent)
+                        .symbolSize(p.2 == "N" ? 14 : 40)
+                }
+            }
+            .chartXAxisLabel("s")
+            .frame(height: 160)
+        }
+    }
+
+    private func medianBeatCard(_ t: ECGTemplate, _ a: ECGAnalysis) -> some View {
+        let series: [(String, [Double])] = [("I", t.I), ("II", t.II), ("III", t.III)].compactMap { n, v in v.map { (n, $0) } }
+        return Card(title: "Median beat", intro: "The typical beat (ms from the R wave).") {
+            Chart {
+                ForEach(series, id: \.0) { s in
+                    ForEach(Array(s.1.enumerated()), id: \.offset) { i, v in
+                        LineMark(x: .value("ms", (Double(i) - Double(t.r_at)) / t.fs * 1000), y: .value("uV", v),
+                                 series: .value("lead", s.0))
+                            .foregroundStyle(by: .value("lead", s.0))
+                    }
+                }
+            }
+            .chartXAxisLabel("ms")
+            .frame(height: 180)
+        }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        CardRow {
+            Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
+            Text(value).font(.system(size: 14)).foregroundStyle(Theme.text)
+        }
+    }
+}
+
+/// One lead as a line, 100 points per second, with a light 0.2 s / 1 s grid and the beat marks.
+struct ECGStrip: View {
+    let name: String
+    let values: [Double]
+    let fs: Double
+    let marks: [(Double, String)]
+    let height: CGFloat
+    static let perSecond: CGFloat = 100
+
+    static func color(_ label: String) -> Color? {
+        switch label {
+        case "E": return .red
+        case "P": return .blue
+        case "U": return .orange
+        case "X": return .gray
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        let width = CGFloat(Double(values.count) / fs) * Self.perSecond
+        Canvas { ctx, size in
+            let secs = Double(values.count) / fs
+            for k in 0...Int(secs * 5) {
+                let x = CGFloat(Double(k) / 5) * Self.perSecond
+                var p = Path()
+                p.move(to: CGPoint(x: x, y: 0))
+                p.addLine(to: CGPoint(x: x, y: size.height))
+                ctx.stroke(p, with: .color(Color.red.opacity(k % 5 == 0 ? 0.18 : 0.07)), lineWidth: 0.5)
+            }
+            for (t, l) in marks {
+                guard let c = Self.color(l) else { continue }
+                let x = CGFloat(t) * Self.perSecond
+                ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(c.opacity(0.35)))
+            }
+            guard values.count > 1 else { return }
+            let sorted = values.sorted()
+            let lo = sorted[Int(Double(sorted.count) * 0.005)], hi = sorted[Int(Double(sorted.count) * 0.995)]
+            let span = max(hi - lo, 1)
+            var line = Path()
+            for (i, v) in values.enumerated() {
+                let x = CGFloat(Double(i) / fs) * Self.perSecond
+                let y = size.height - 4 - CGFloat((min(max(v, lo - span * 0.2), hi + span * 0.2) - lo) / span) * (size.height - 8)
+                if i == 0 { line.move(to: CGPoint(x: x, y: y)) } else { line.addLine(to: CGPoint(x: x, y: y)) }
+            }
+            ctx.stroke(line, with: .color(Theme.text), lineWidth: 1)
+        }
+        .frame(width: width, height: height)
+        .overlay(alignment: .topLeading) {
+            Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted).padding(3)
+        }
+    }
+}
+
+struct ECGTimeAxis: View {
+    let seconds: Double
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(0..<max(Int(seconds), 1), id: \.self) { s in
+                Text("\(s) s").font(.system(size: 10)).foregroundStyle(Theme.muted)
+                    .frame(width: ECGStrip.perSecond, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// Log a symptom with where / how (the button's "ask" choices become the note) at a given time: from the Log tab's
+/// button (now, or the time bar's earlier time) or from an ECG (its time). History edits or deletes it.
+struct SymptomLogSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let name: String
+    let choices: [String]
+    @State var at: Date
+    @State private var picked: [String] = []
+    @State private var note = ""
+    @State private var error: String?
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if !choices.isEmpty {
+                    Section("Where / how") {
+                        let columns = [GridItem(.adaptive(minimum: 110), spacing: 8)]
+                        LazyVGrid(columns: columns, spacing: 8) {
+                            ForEach(choices, id: \.self) { c in
+                                let on = picked.contains(c)
+                                Button {
+                                    if on { picked.removeAll { $0 == c } } else { picked.append(c) }
+                                } label: {
+                                    Text(c).font(.subheadline).frame(maxWidth: .infinity).padding(.vertical, 8)
+                                        .background(on ? Theme.accent : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                                        .foregroundStyle(on ? Color.white : Color.primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                Section {
+                    TextField("Note (optional)", text: $note, axis: .vertical)
+                    DatePicker("Time", selection: $at, in: ...Date())
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Log") {
+                        saving = true
+                        Task {
+                            let text = (picked + [note.trimmingCharacters(in: .whitespacesAndNewlines)]).filter { !$0.isEmpty }
+                                .joined(separator: ", ")
+                            if let e = await store.addEvent(name: name, kind: "log", at: at, notes: text) {
+                                error = e
+                                saving = false
+                            } else {
+                                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                dismiss()
+                            }
+                        }
+                    }
+                    .disabled(saving)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
