@@ -15,6 +15,8 @@ struct PairView: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var touched: Int?   // the scatter point under a finger
+    // the pair's evidence text: app_report leaves it out (2.6 of its 3 MB), so it's fetched when this page opens
+    @State private var evidence: [REvidence]?
 
     var body: some View {
         let effect = r.driver(lever, target)
@@ -41,7 +43,9 @@ struct PairView: View {
                 }
                 if let p = pair {
                     Card(title: "Evidence", intro: "Robust = a method that holds other factors equal passed its multiple-testing check; correlations alone stay tentative.") {
-                        ForEach(p.evidence, id: \.self) { ev in
+                        let shownEvidence = p.evidence.isEmpty ? (evidence ?? []) : p.evidence
+                        if shownEvidence.isEmpty { Muted(text: evidence == nil ? "Loading…" : "No evidence text for this pair.") }
+                        ForEach(shownEvidence, id: \.self) { ev in
                             CardRow {
                                 HStack { Text(ev.kind.capitalized).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.sub); Spacer(); Badge(robust: ev.robust) }
                                 Text(ev.text).font(.system(size: 13)).foregroundStyle(Theme.text)
@@ -89,6 +93,10 @@ struct PairView: View {
         .task {
             store.prefetch([.metric(lever), .metric(target)])
             dayBefore = (effect?.lag ?? 0) > 0
+            if let p = r.pair(lever, target), p.evidence.isEmpty, evidence == nil {
+                let data = try? await API(creds: store.creds).rpc("app_report_pair", json: ["p_a": p.a, "p_b": p.b])
+                evidence = data.flatMap { try? JSONDecoder().decode([REvidence].self, from: $0) } ?? []
+            }
             do { rows = try await store.pairDays(lever: lever, target: target) } catch { self.error = error.localizedDescription }
             loaded = true
         }

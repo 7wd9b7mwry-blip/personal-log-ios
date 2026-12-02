@@ -33,6 +33,13 @@ struct FoodView: View {
             List {
                 if search.isEmpty {
                     Section { NavigationLink { FoodTodayView() } label: { FoodTodayRow() } }
+                    if store.foodSuggest.isEmpty, let left = store.foodDay?.left["energy"], left <= 0 {
+                        // nothing fits what's left (feature request #60): say so rather than hide the section
+                        Section("Suggested next") {
+                            Text(left < -50 ? "Calories done for today (\(Int(-left)) kcal over)" : "Calories done for today")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     if !store.foodSuggest.isEmpty {
                         Section("Suggested next") {
                             ForEach(store.foodSuggest) { s in

@@ -287,6 +287,7 @@ struct RecsSectionView: View {
     @State private var error: String?
     @State private var open: EffectTarget?
     @State private var refreshes = 0
+    @State private var openFamilies: Set<String> = []   // habits: the families shown unfolded
 
     var body: some View {
         ZStack {
@@ -303,7 +304,28 @@ struct RecsSectionView: View {
                     Card(title: "Ranking", intro: data["formula"] as? String) {
                         let items = data["items"] as? [[String: Any]] ?? []
                         if items.isEmpty { Muted(text: "Nothing to rank yet.") }
-                        ForEach(Array(items.enumerated()), id: \.offset) { i, x in row(i + 1, x) }
+                        if section == "habits" {
+                            // one measure over many entities (each app's "Last Time to Bedtime") folds into one row
+                            // headed by its best-placed member (feature request #61; families from the server)
+                            ForEach(Array(Self.folded(items).enumerated()), id: \.offset) { _, f in
+                                row(f.rank, f.head)
+                                if !f.rest.isEmpty {
+                                    let fam = f.head["family"] as? String ?? ""
+                                    Button {
+                                        if openFamilies.contains(fam) { openFamilies.remove(fam) } else { openFamilies.insert(fam) }
+                                    } label: {
+                                        Label("\(f.rest.count) more: \(fam)", systemImage: openFamilies.contains(fam) ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 13)).foregroundStyle(Theme.muted)
+                                    }
+                                    .buttonStyle(.plain).padding(.leading, 28)
+                                    if openFamilies.contains(fam) {
+                                        ForEach(Array(f.rest.enumerated()), id: \.offset) { _, m in row(m.rank, m.item).padding(.leading, 16) }
+                                    }
+                                }
+                            }
+                        } else {
+                            ForEach(Array(items.enumerated()), id: \.offset) { i, x in row(i + 1, x) }
+                        }
                     }
                     if section == "audiobooks" { LibraryProgressCard() }
                 }
@@ -379,6 +401,21 @@ struct RecsSectionView: View {
 
     private var isMedia: Bool { !["habits", "food", "food_attributes"].contains(section) }
     private var ranksLikeHabits: Bool { section == "habits" || section == "food_attributes" || section == "music" }
+
+    /// The ranked list with each family of 3+ levers (same type + measure, family_n from the server) folded under its
+    /// first (best-placed) member; ranks stay the list's own.
+    static func folded(_ items: [[String: Any]]) -> [(rank: Int, head: [String: Any], rest: [(rank: Int, item: [String: Any])])] {
+        var out: [(rank: Int, head: [String: Any], rest: [(rank: Int, item: [String: Any])])] = []
+        var at: [String: Int] = [:]
+        for (i, x) in items.enumerated() {
+            if let fam = x["family"] as? String, ((x["family_n"] as? NSNumber)?.intValue ?? 0) >= 3 {
+                if let k = at[fam] { out[k].rest.append((i + 1, x)); continue }
+                at[fam] = out.count
+            }
+            out.append((i + 1, x, []))
+        }
+        return out
+    }
 
     private func row(_ n: Int, _ x: [String: Any]) -> some View {
         let info = EffectInfo(x)
