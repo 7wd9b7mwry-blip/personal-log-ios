@@ -31,7 +31,9 @@ struct DosesView: View {
     }
 
     private var groups: [(String, [Dose])] {
-        let all = doses.map(Dose.init)
+        // Labs switched on are tracked as 'routine' rows (labs_<key>, so the analysis sees the date): not doses; with
+        // no event they landed under Morning Supplements as "Lab: Caffeine cutoff nudge  1 on"
+        let all = doses.map(Dose.init).filter { $0.kind != "routine" }
         let order = ["Morning Supplements", "Night Supplements"]
         let keys = Array(Set(all.map(\.with))).sorted { (order.firstIndex(of: $0) ?? 9, $0) < (order.firstIndex(of: $1) ?? 9, $1) }
         return keys.map { k in (k, all.filter { $0.with == k && $0.dose > 0 }) }.filter { !$0.1.isEmpty }

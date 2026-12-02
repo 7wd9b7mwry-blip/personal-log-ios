@@ -65,6 +65,28 @@ struct ReportData: Codable {
     func drives(_ id: Int) -> [REffect] { keyMetrics.flatMap { $0.drivers.filter { $0.lever == id } } }
     func driver(_ lever: Int, _ target: Int) -> REffect? { key(target)?.drivers.first { $0.lever == lever } }
 
+    /// The lever's own direction, worded as the rankings word it (analysis.habit_label): "earlier" for a gap to
+    /// bedtime (more of it = earlier), "later" for a clock time, else "more".
+    func moreWord(_ id: Int) -> String {
+        let k = metric(id)?.key ?? ""
+        if k.hasSuffix("_to_bedtime") { return "earlier" }
+        if k.hasSuffix("_clock") || k.hasSuffix("_first_time") || k.hasSuffix("_last_time") { return "later" }
+        return "more"
+    }
+
+    /// "more helps" / "earlier hurts": the lever's direction and whether moving it that way is good for the outcome.
+    func effectLabel(_ lever: Int, good: Bool?) -> String { moreWord(lever) + (good == true ? " helps" : " hurts") }
+
+    /// An effect signed by what it does for the outcome (+ helps, − hurts), not by the outcome's own direction.
+    static func helpSigned(_ e: REffect) -> Double { abs(e.effect_sd ?? 0) * (e.good == true ? 1 : -1) }
+
+    /// A p-value in words: how often chance alone would give an effect this large.
+    static func chance(_ p: Double?) -> String {
+        guard let p, p > 0 else { return "" }
+        if p >= 0.5 { return "p = \(String(format: "%.2f", p)), often by chance" }
+        return String(format: "p = %.3f", p) + " (chance alone: 1 in \(Int((1 / p).rounded())))"
+    }
+
     /// Every metric named anywhere, by domain, for browsing.
     var byDomain: [(String, [Int])] {
         var d: [String: [Int]] = [:]

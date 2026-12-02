@@ -403,7 +403,7 @@ struct WatchedView: View {
                         }
                         Muted(text: ([t.year].compactMap { $0 } + t.genres.prefix(3)).joined(separator: " · "))
                         if !t.scores.isEmpty { Text(t.scores).font(.caption2).foregroundStyle(Theme.muted) }
-                        if let w = t.why { Text(w).font(.caption2).foregroundStyle(Theme.muted.opacity(0.8)).lineLimit(1) }
+                        if let w = t.why { Text(w).font(.caption2).foregroundStyle(Theme.muted.opacity(0.8)).lineLimit(2) }
                     }
                     Spacer()
                     if let c = t.combined {

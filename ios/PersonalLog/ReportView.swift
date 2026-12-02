@@ -655,8 +655,9 @@ struct KeyRow: View {
                     if let g = k.goal { Muted(text: g == "min" ? "· lower is better" : "· higher is better").font(.system(size: 11)) }
                 }
                 if let d = k.drivers.first {
-                    Text("\((d.effect_sd ?? 0) > 0 ? "▲" : "▼") \(r.name(d.lever))\(d.lag > 0 ? " (day before)" : "")")
-                        .font(.system(size: 12)).foregroundStyle(d.good == true ? Theme.good : Theme.warn).lineLimit(1)
+                    // the strongest driver, worded like the rankings: "Amazon Last Time to Bedtime: earlier helps"
+                    Text("\(r.name(d.lever)): \(r.effectLabel(d.lever, good: d.good))\(d.lag > 0 ? " (day before)" : "")")
+                        .font(.system(size: 12)).foregroundStyle(d.good == true ? Theme.good : Theme.warn).lineLimit(2)
                 } else {
                     Muted(text: "Nothing beyond chance yet").font(.system(size: 12))
                 }
@@ -695,7 +696,7 @@ struct TryRow: View {
         Muted(text: "Aim \(Units.span(t.aim.first ?? nil, t.aim.last ?? nil, u, weightUnit: r.weightUnit))"
               + " \(Self.per(t.horizon)) · your usual \(Units.format(t.usual, u, weightUnit: r.weightUnit))")
         Muted(text: t.targets.prefix(3).map { r.name($0.target) }.joined(separator: ", ")
-              + (t.costs.isEmpty ? "" : " · \(t.costs.count) trade-off\(t.costs.count == 1 ? "" : "s")")).lineLimit(1)
+              + (t.costs.isEmpty ? "" : " · \(t.costs.count) trade-off\(t.costs.count == 1 ? "" : "s")")).lineLimit(2)
     }
 
     static func per(_ h: String) -> String {
@@ -730,8 +731,7 @@ struct SuggestionView: View {
         return CardRow(route: .pair(lever: t.lever, target: x.target)) {
             Text(r.name(x.target)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
             Muted(text: "\(Units.signed(x.expected ?? 0, unit, weightUnit: r.weightUnit)) expected · "
-                  // the slope in the suggested direction, so its sign matches the expected change
-                  + String(format: "%+.2f SD per SD %@ · p = %.3f", (t.more ? 1 : -1) * (x.effect_sd ?? 0), t.more ? "more" : "less", x.p ?? 1)
+                  + ReportData.chance(x.p ?? 1)
                   + (x.trend.map { " · \($0)" } ?? ""))
         }
     }

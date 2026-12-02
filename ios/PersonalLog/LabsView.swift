@@ -30,6 +30,12 @@ struct LabsView: View {
         let results = lab["results"] as? [String: Any] ?? [:]
         return Section {
             Text(lab["description"] as? String ?? "").font(.footnote).foregroundStyle(.secondary)
+            // a lab's overall verdict (e.g. "Kept Old. Leave-one-out ... old 0.46 vs new -0.01"), when the job writes
+            // one for the whole lab rather than per option: it was stored but never shown
+            if let s = results["summary"] as? String, !s.isEmpty {
+                Label { Text(s).font(.footnote) } icon: { Image(systemName: "checkmark.seal") }
+                    .foregroundStyle(.primary)
+            }
             ForEach(Array(options.enumerated()), id: \.offset) { _, o in
                 let v = o["value"] as? String ?? ""
                 Button {
@@ -59,7 +65,8 @@ struct LabsView: View {
                 .disabled(busy != nil)
             }
         } header: {
-            Text(lab["title"] as? String ?? key)
+            // the area first, so 41 labs read as groups (analysis, home, media...)
+            Text(((lab["area"] as? String).map { $0.capitalized + " · " } ?? "") + (lab["title"] as? String ?? key))
         } footer: {
             if let n = lab["results_note"] as? String { Text(n) }
         }

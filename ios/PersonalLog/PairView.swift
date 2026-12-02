@@ -27,14 +27,17 @@ struct PairView: View {
         ScrollView {
             LazyVStack(spacing: 14) {
                 if let e = effect {
-                    Card(title: "Effect estimate") {
-                        Text("+1 SD of \(r.name(lever))\(e.lag > 0 ? " the day before" : "") → "
+                    // in words first ("earlier hurts"), then the number in usual swings (SD) and the evidence
+                    Card(title: "Effect estimate", intro: "SD = a usual day-to-day swing of each metric.") {
+                        Text(Self.cap(r.effectLabel(lever, good: e.good)) + (e.lag > 0 ? " (the day before)" : ""))
+                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(e.good == true ? Theme.good : Theme.warn)
+                        Text("1 SD \(r.moreWord(lever)) \(r.name(lever)) → "
                              + String(format: "%+.2f SD", e.effect_sd ?? 0) + " of \(r.name(target))")
-                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                        HStack {
-                            Muted(text: (e.good == true ? "better" : "worse")
-                                  + String(format: " · p = %.3f · q = %.2f · %d days · %d other factors held equal",
-                                           e.p ?? 1, e.q ?? 1, e.n ?? 0, e.n_controls ?? 0))
+                            .font(.system(size: 14)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                        HStack(alignment: .firstTextBaseline) {
+                            Muted(text: ReportData.chance(e.p ?? 1)
+                                  + String(format: " · q = %.2f after testing many pairs · %d days · %d other factors held equal",
+                                           e.q ?? 1, e.n ?? 0, e.n_controls ?? 0))
                             Spacer()
                             Badge(robust: e.robust)
                         }
@@ -59,10 +62,10 @@ struct PairView: View {
                 Card(title: "On your days", intro: "Raw days, nothing held equal: a picture of the data behind the estimate.") {
                     VStack(alignment: .leading, spacing: 10) {
                         RangePicker(days: $range, oldest: rows.first?.0)
-                        Picker("", selection: $dayBefore) {
-                            Text("Same day").tag(false); Text("Day before").tag(true)
-                        }
-                        .pickerStyle(.segmented)
+                        // one segmented control per page (the range); the day choice is a menu row
+                        PickerRow(label: "Lever on", selection: Binding(get: { dayBefore ? "before" : "same" },
+                                                                         set: { dayBefore = $0 == "before" }),
+                                  options: [("same", "Same day"), ("before", "Day before")])
                         Muted(text: dayBefore ? "\(r.name(lever)) the day before vs \(r.name(target))" : "\(r.name(lever)) and \(r.name(target)) the same day")
                         if pts.count >= 5 {
                             bins(pts, lu, tu)
@@ -101,6 +104,8 @@ struct PairView: View {
             loaded = true
         }
     }
+
+    static func cap(_ s: String) -> String { s.prefix(1).uppercased() + String(s.dropFirst()) }
 
     private func correlation(_ pts: [(Double, Double)]) -> String {
         let n = Double(pts.count)

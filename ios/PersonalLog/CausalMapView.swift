@@ -262,9 +262,11 @@ struct CausalMapView: View {
         let s = String(format: "%+.2f", e.size ?? 0), q = String(format: "%.3f", e.q ?? 0)
         if e.method == "discovery" {
             let period = e.mode == "daily" ? "" : " (\(e.mode) blocks)"
-            return "Causal discovery\(period): partial r \(s), \(lag)\(e.type == "-->" ? "" : ", direction unclear") · q \(q)"
+            return "Causal discovery\(period): partial r \(s) (how they move together with the rest held equal), \(lag)"
+                + "\(e.type == "-->" ? "" : ", direction unclear") · q \(q) after testing many links"
         }
-        return "Effect estimate: \(s) SD per SD, \(lag) · q \(q)"
+        // SD = a usual day-to-day swing (walkthrough 2026-12-02b: "SD per SD" alone meant nothing)
+        return "Effect estimate: \(s) of a usual swing (SD) per usual swing of the cause, \(lag) · q \(q) after testing many links"
     }
 
     // MARK: data and layout

@@ -36,16 +36,18 @@ struct MetricView: View {
                 }
                 let drives = r.drives(id)
                 if !drives.isEmpty {
-                    Card(title: "It drives", intro: "Key metrics this one moves, others held equal.") {
+                    Card(title: "It drives", intro: "Key metrics this one moves, others held equal. The number: how far each moves, in its usual day-to-day swings (SD), for a usual swing of this one; + helps, − hurts.") {
                         ForEach(drives) { d in
                             CardRow(route: .pair(lever: id, target: d.target)) {
                                 HStack {
-                                    Text("\((d.effect_sd ?? 0) > 0 ? "▲" : "▼") \(r.name(d.target))").font(.system(size: 14, weight: .semibold))
+                                    Text(r.name(d.target)).font(.system(size: 14, weight: .semibold))
                                         .foregroundStyle(Theme.text)
                                     Spacer()
-                                    Text(String(format: "%+.2f SD", d.effect_sd ?? 0)).font(.system(size: 13).monospacedDigit())
+                                    Text(String(format: "%+.2f", ReportData.helpSigned(d))).font(.system(size: 13).monospacedDigit())
                                         .foregroundStyle(d.good == true ? Theme.good : Theme.warn)
                                 }
+                                Text(r.effectLabel(id, good: d.good) + (d.lag > 0 ? " · the day before" : ""))
+                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(d.good == true ? Theme.good : Theme.warn)
                             }
                         }
                     }
@@ -98,7 +100,7 @@ struct MetricView: View {
         let habits = k.drivers.filter { $0.factor != true }
         let linked = k.drivers.filter { $0.factor == true }
         if !habits.isEmpty {
-            Card(title: "What drives it", intro: "Each with the others held equal: change per +1 SD of the lever, in SDs of \(m?.name ?? "this").") {
+            Card(title: "What drives it", intro: "Each with the others held equal. The number: how far \(m?.name ?? "this") moves, in its usual day-to-day swings (SD), for a usual swing of the lever in the way named; + helps, − hurts.") {
                 ForEach(allDrivers ? habits : Array(habits.prefix(6))) { d in driverRow(d) }
                 if habits.count > 6 {
                     Button(allDrivers ? "Show fewer" : "Show all \(habits.count)") { allDrivers.toggle() }.font(.system(size: 14)).padding(.top, 8)
@@ -117,7 +119,7 @@ struct MetricView: View {
                         Text("\(((c.kind == "peak") == (k.goal != "min")) ? "Best" : "Worst") around "
                              + "\(Units.format(c.vertex, r.metric(c.lever)?.unit, weightUnit: r.weightUnit)) of \(r.name(c.lever))"
                              + (c.lag > 0 ? " (day before)" : "")).font(.system(size: 14)).foregroundStyle(Theme.text)
-                        Muted(text: String(format: "p = %.3f, other factors held equal", c.p ?? 1))
+                        Muted(text: ReportData.chance(c.p ?? 1) + " · other factors held equal")
                     }
                 }
             }
@@ -127,15 +129,17 @@ struct MetricView: View {
 
     private func driverRow(_ d: REffect) -> some View {
         CardRow(route: .pair(lever: d.lever, target: id)) {
+            // + = helps vs usual, with the lever's own direction named ("earlier hurts"), as on the rankings
             HStack {
-                Text("\((d.effect_sd ?? 0) > 0 ? "▲" : "▼") \(r.name(d.lever))").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(r.name(d.lever)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
                 Spacer()
-                Text(String(format: "%+.2f SD", d.effect_sd ?? 0)).font(.system(size: 14).monospacedDigit())
+                Text(String(format: "%+.2f", ReportData.helpSigned(d))).font(.system(size: 14).monospacedDigit())
                     .foregroundStyle(d.good == true ? Theme.good : Theme.warn)
             }
-            HStack {
-                Muted(text: (d.lag > 0 ? "the day before" : "same day") + " · \(d.good == true ? "better" : "worse")"
-                      + String(format: " · p = %.3f · %d days", d.p ?? 1, d.n ?? 0))
+            HStack(alignment: .firstTextBaseline) {
+                Text(r.effectLabel(d.lever, good: d.good)).font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(d.good == true ? Theme.good : Theme.warn)
+                Muted(text: (d.lag > 0 ? "the day before" : "same day") + " · \(d.n ?? 0) days")
                 Spacer()
                 Badge(robust: d.robust)
             }
@@ -225,7 +229,7 @@ struct MetricView: View {
     private func weekday(_ w: RWeekday) -> some View {
         let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
         let pts = w.means.enumerated().compactMap { i, v in v.map { (names[i], $0) } }
-        return Card(title: "Weekday pattern", intro: "Best on \(names[w.best]), worst on \(names[w.worst])" + String(format: " · p = %.3f", w.p ?? 1)) {
+        return Card(title: "Weekday pattern", intro: "Best on \(names[w.best]), worst on \(names[w.worst]) · " + ReportData.chance(w.p ?? 1)) {
             Chart(pts, id: \.0) { p in
                 BarMark(x: .value("Day", p.0), y: .value("Mean", p.1))
                     .foregroundStyle(p.0 == names[w.best] ? Theme.good : p.0 == names[w.worst] ? Theme.warn : Theme.accent.opacity(0.35))
