@@ -81,8 +81,9 @@ struct ChoreGroupEditView: View {
                         HStack {
                             Text("\(i + 1).").foregroundStyle(.secondary).monospacedDigit()
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(byId[cid]?.name ?? "Task \(cid)")
-                                    .foregroundStyle(byId[cid]?.active ?? true ? Color.primary : Color.secondary)
+                                let member: Chore? = byId[cid]
+                                let on: Bool = member?.active ?? true
+                                Text(member?.name ?? "Task \(cid)").foregroundStyle(on ? Color.primary : Color.secondary)
                                 Text(memberLine(byId[cid])).font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -99,7 +100,8 @@ struct ChoreGroupEditView: View {
                         .sorted { $0.name < $1.name }
                     Menu {
                         ForEach(others) { c in
-                            Button(c.name + (c.groupId != nil && c.groupId != group.id ? " (moves from its group)" : "")) {
+                            let moves: Bool = c.groupId != nil && c.groupId != group.id
+                            Button(moves ? c.name + " (moves from its group)" : c.name) {
                                 if let id = c.id { group.members.append(id) }
                             }
                         }

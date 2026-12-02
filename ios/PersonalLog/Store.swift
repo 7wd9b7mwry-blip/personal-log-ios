@@ -392,6 +392,20 @@ final class Store: ObservableObject {
         return s
     }
 
+    /// A scale metric's weigh-ins with their context (app_weigh_ins); empty for other metrics.
+    func weighIns(_ id: Int) async throws -> WeighIns {
+        let data = try await API(creds: creds).rpc("app_weigh_ins", json: ["p_id": id, "p_limit": 60])
+        let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let rows = (r["readings"] as? [[String: Any]]) ?? []
+        return WeighIns(
+            definition: r["definition"] as? String, mode: r["mode"] as? String,
+            readings: rows.enumerated().map { i, x in
+                WeighIn(id: i, when: x["when"] as? String ?? "", value: DayParse.num(x["value"]),
+                        standard: x["standard"] as? Bool ?? false, meets: x["meets"] as? Bool ?? false,
+                        whyNot: x["why_not"] as? [String] ?? [], tags: x["tags"] as? [String] ?? [])
+            })
+    }
+
     /// Both metrics on the days both were measured (app_pair): (day, lever that day, target, lever the day before).
     func pairDays(lever: Int, target: Int) async throws -> [(Date, Double?, Double, Double?)] {
         let data = try await API(creds: creds).rpc("app_pair", json: ["p_a": lever, "p_b": target, "p_days": 365])

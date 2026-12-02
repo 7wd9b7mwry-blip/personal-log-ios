@@ -13,6 +13,8 @@ struct MetricView: View {
     @State private var allDrivers = false
     @State private var allRelated = false
     @State private var touched: Date?   // where a finger is on the chart
+    @State private var weighIns: WeighIns?
+    @State private var allWeighIns = false
 
     var body: some View {
         let m = r.metric(id)
@@ -20,6 +22,7 @@ struct MetricView: View {
         ScrollView {
             LazyVStack(spacing: 14) {
                 Card(title: m?.name, intro: subtitle(m)) { chart(m) }
+                if let w = weighIns, !w.readings.isEmpty { weighInsCard(w, m) }
                 InsightCard(page: .metric(id))
                 if let k = key { drivers(k, m) }
                 let timing = r.timing.filter { $0.target == id }
@@ -72,6 +75,40 @@ struct MetricView: View {
         .task {
             store.prefetch(oneTapAway())
             do { days = try await store.metricSeries(id) } catch { self.error = error.localizedDescription }
+            if (r.metric(id)?.domain ?? "body") == "body" { weighIns = try? await store.weighIns(id) }
+        }
+    }
+
+    /// Scale metrics: each weigh-in with its context (time, since waking, food / drinks before it...) and whether it
+    /// is the day's standard reading (Labs > Scale: which weigh-ins count).
+    private func weighInsCard(_ w: WeighIns, _ m: RMetric?) -> some View {
+        let uses = ["prefer_standard": "the standard reading when the day has one",
+                    "standard_only": "only standard readings",
+                    "adjusted": "every reading, adjusted for its context"][w.mode ?? ""] ?? "every reading, averaged per day"
+        let shown = allWeighIns ? w.readings : Array(w.readings.prefix(6))
+        return Card(title: "Weigh-ins", intro: (w.definition ?? "") + " The analysis uses \(uses) (Labs > Scale).") {
+            ForEach(shown) { x in
+                CardRow {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(x.when).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                        Spacer()
+                        Text(Units.format(x.value, m?.unit, weightUnit: r.weightUnit)).font(.system(size: 14).monospacedDigit())
+                            .foregroundStyle(Theme.text)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if x.standard {
+                            Pill(text: "standard", kind: .good)
+                        } else if let why = x.whyNot.first {
+                            Pill(text: why, kind: .warn)
+                        }
+                        Muted(text: x.tags.joined(separator: " · ")).lineLimit(2)
+                    }
+                }
+            }
+            if w.readings.count > 6 {
+                Button(allWeighIns ? "Show fewer" : "Show all \(w.readings.count)") { allWeighIns.toggle() }
+                    .font(.system(size: 14)).padding(.top, 8)
+            }
         }
     }
 

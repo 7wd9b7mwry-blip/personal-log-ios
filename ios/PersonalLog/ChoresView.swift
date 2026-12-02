@@ -897,9 +897,12 @@ struct ChoresView: View {
     /// "4 min · marks itself done" / "done 8:12 AM · auto" / "Sat 10:00 AM"
     private func memberDetail(_ c: Chore?, planned: PlanItem?, isDone: Bool, how: String?, today: Bool) -> String {
         if isDone {
-            let when = c?.lastDone.map { Calendar.current.isDateInToday($0) ? $0.formatted(date: .omitted, time: .shortened)
-                                                                            : $0.formatted(.dateTime.weekday(.abbreviated)) } ?? ""
-            let auto = how.map { $0 == "tap" ? "" : " · auto" } ?? ""
+            var when = ""
+            if let d = c?.lastDone {
+                when = Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
+                    : d.formatted(.dateTime.weekday(.abbreviated))
+            }
+            let auto: String = (how != nil && how != "tap") ? " · auto" : ""
             return (when.isEmpty ? "done" : "done " + when) + auto
         }
         var parts = ["\(planned?.minutes ?? c?.minutes ?? 0) min"]
@@ -996,9 +999,7 @@ struct ChoreListView: View {
                                     Text(c.name).foregroundStyle(c.active ? Color.primary : Color.secondary)
                                     if c.isSensor { Image(systemName: "sensor").font(.caption).foregroundStyle(.secondary) }
                                 }
-                                Text([c.groupId.flatMap { id in chores.groups.first { $0.id == id }.map { "in " + $0.name } } ?? c.schedule,
-                                      "\(c.minutes) min", c.lastDone.map { "done " + Fmt.ago($0) } ?? ""]
-                                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                                Text(taskLine(c))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -1017,6 +1018,15 @@ struct ChoreListView: View {
         }
         .sheet(item: $editing) { c in ChoreEditView(chore: c) }
         .sheet(item: $editingGroup) { g in ChoreGroupEditView(group: g) }
+    }
+
+    /// "in Longevity checkup · 4 min · done 3 days ago" / "weekly · 10 min"
+    private func taskLine(_ c: Chore) -> String {
+        var first: String = c.schedule
+        if let gid = c.groupId, let g = chores.groups.first(where: { $0.id == gid }) { first = "in " + g.name }
+        var parts: [String] = [first, "\(c.minutes) min"]
+        if let l = c.lastDone { parts.append("done " + Fmt.ago(l)) }
+        return parts.joined(separator: " · ")
     }
 
     /// "once a week, Sat or Sun · 2 tasks · next Sat" / "done Sun"

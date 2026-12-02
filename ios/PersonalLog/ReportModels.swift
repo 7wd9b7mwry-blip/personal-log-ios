@@ -515,6 +515,23 @@ struct DayValue: Identifiable, Hashable {
     var id: Date { day }
 }
 
+/// app_weigh_ins: a scale metric's weigh-ins with their context (withings.reading_context).
+struct WeighIns {
+    var definition: String?
+    var mode: String?
+    var readings: [WeighIn] = []
+}
+
+struct WeighIn: Identifiable {
+    let id: Int
+    let when: String
+    let value: Double?
+    let standard: Bool
+    let meets: Bool
+    let whyNot: [String]
+    let tags: [String]
+}
+
 enum DayParse {
     static let f: DateFormatter = {
         let f = DateFormatter()
