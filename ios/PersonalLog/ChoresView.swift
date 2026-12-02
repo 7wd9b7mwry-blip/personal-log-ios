@@ -142,6 +142,7 @@ struct ChoreGroup: Identifiable, Hashable {
     var lastComplete: Date?
     var dueFrom: Date?
     var dueDay: Date?
+    var factsLines: [String] = []     // routine.group_facts (the Longevity checkup: VO2max in METs, days at 7k+ steps)
 
     var schedule: String { Chore.cadence(everyDays, weekdays) ?? "once" }
 
@@ -162,6 +163,7 @@ struct ChoreGroup: Identifiable, Hashable {
         lastComplete = (j["last_complete"] as? String).flatMap(ChoreTime.instant)
         dueFrom = (j["due_from"] as? String).flatMap(ChoreTime.day)
         dueDay = (j["due_day"] as? String).flatMap(ChoreTime.day)
+        factsLines = j["facts_lines"] as? [String] ?? []
     }
 
     /// The body of public.app_chore_group_save.
@@ -860,6 +862,7 @@ struct ChoresView: View {
                 memberRow(cid, chore: byId[cid], planned: items.first { $0.choreId == cid }, isDone: !open.contains(cid),
                           today: today)
             }
+            if let facts = group?.factsLines, !facts.isEmpty { groupFacts(facts) }
         }
         .swipeActions(edge: .trailing) {
             Button("Tomorrow") { Task { await chores.actGroup(gid, "tomorrow") } }.tint(.indigo)
@@ -875,6 +878,16 @@ struct ChoresView: View {
             Button("Tomorrow") { Task { await chores.actGroup(gid, "tomorrow") } }
             if let group { Button("Edit group…") { editingGroup = group } }
         }
+    }
+
+    /// The group's numbers (routine.group_facts), e.g. the Longevity checkup's VO2max in METs and days at 7k+ steps.
+    private func groupFacts(_ facts: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(facts, id: \.self) { f in
+                Label { Text(f).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "heart.text.square") }
+            }
+        }
+        .font(.caption2).foregroundStyle(.secondary).padding(.leading, 80)
     }
 
     /// One task under its group: a check when done (and "auto" when a rule marked it), else a circle to mark it done.
@@ -1005,6 +1018,9 @@ struct ChoreListView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Label(g.name, systemImage: "square.stack").foregroundStyle(g.active ? Color.primary : Color.secondary)
                             Text(groupLine(g)).font(.caption).foregroundStyle(.secondary)
+                            ForEach(g.factsLines, id: \.self) { f in
+                                Text(f).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }

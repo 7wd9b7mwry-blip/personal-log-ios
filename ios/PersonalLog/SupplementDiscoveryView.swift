@@ -216,21 +216,35 @@ struct SupplementDiscoveryView: View {
         let flags = data["flags"] as? [[String: Any]] ?? []
         if !flags.isEmpty {
             Card(title: "On the interaction list", intro: "What you take that a known interaction with one of your medications applies to (a fixed list, whatever the research run said).") {
-                ForEach(Array(flags.enumerated()), id: \.offset) { _, f in
-                    ForEach(Array((f["hits"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, h in
-                        CardLine {
-                            HStack {
-                                Text((f["name"] as? String ?? "?") + " + " + (h["with"] as? String ?? "?"))
-                                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                                Spacer()
-                                let l = h["level"] as? String ?? ""
-                                Pill(text: (h["action"] as? String) == "timing" ? "timing" : l, kind: l == "minor" ? .info : .warn)
-                            }
-                            Muted(text: h["note"] as? String ?? "")
-                        }
-                    }
-                }
+                ForEach(Array(Self.flagHits(flags).enumerated()), id: \.offset) { _, fh in flagRow(fh.name, fh.hit) }
             }
+        }
+    }
+
+    /// Each (supplement, interaction-list hit) pair, flattened.
+    static func flagHits(_ flags: [[String: Any]]) -> [(name: String, hit: [String: Any])] {
+        var out: [(name: String, hit: [String: Any])] = []
+        for f in flags {
+            let name: String = f["name"] as? String ?? "?"
+            let hits: [[String: Any]] = f["hits"] as? [[String: Any]] ?? []
+            for h in hits { out.append((name: name, hit: h)) }
+        }
+        return out
+    }
+
+    private func flagRow(_ name: String, _ h: [String: Any]) -> some View {
+        let with: String = h["with"] as? String ?? "?"
+        let level: String = h["level"] as? String ?? ""
+        let isTiming: Bool = (h["action"] as? String) == "timing"
+        let note: String = h["note"] as? String ?? ""
+        let title: String = name + " + " + with
+        return CardLine {
+            HStack {
+                Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Spacer()
+                Pill(text: isTiming ? "timing" : level, kind: level == "minor" ? Pill.Kind.info : Pill.Kind.warn)
+            }
+            Muted(text: note)
         }
     }
 
