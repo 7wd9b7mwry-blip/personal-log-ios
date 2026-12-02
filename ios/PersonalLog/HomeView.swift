@@ -40,6 +40,11 @@ struct HomeView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {   // the wake-ups from Home too (the user, 2026-12-02); also under More > Alarms
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { AlarmsView() } label: { Label("Alarms", systemImage: "alarm") }
+            }
+        }
         .refreshable { await load(map: false); await loadMap(plan: true) }
         .task {
             await load(map: false)

@@ -279,6 +279,7 @@ struct RecsSectionView: View {
     let section: String   // habits | food | podcasts | books | pickup | youtube | music
     var title: String? = nil
     @State private var sort = "overall"
+    @State private var scope = "overall"   // food: the outcome picker (all goal outcomes or one outcome group)
     @State private var fits = false
     @State private var rank = "helpful"   // habits: most helpful / most harmful / largest effect (of more of it)
     @State private var type: String? = nil   // habits: one habit type (Apps, Routine, Music...), nil = all
@@ -292,8 +293,9 @@ struct RecsSectionView: View {
             Theme.page.ignoresSafeArea()
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    RecsSummaryCard(section: section, reload: refreshes)
+                    RecsSummaryCard(section: section == "food_attributes" ? "food" : section, reload: refreshes)
                     controls
+                    if let n = data["note"] as? String { Muted(text: n) }
                     if let r = data["report"] as? [String: Any], (r["lab_on"] as? Bool) == false {
                         Muted(text: "Not refreshed: its Labs toggle (\(r["lab"] as? String ?? "?")) is off. This is the last list it made.")
                     }
@@ -308,9 +310,9 @@ struct RecsSectionView: View {
             }
             .refreshable { refreshes += 1; await load() }
         }
-        .navigationTitle(title ?? (section == "food" ? "Food" : "Habits"))
+        .navigationTitle(title ?? (section == "food" ? "Food" : section == "food_attributes" ? "Food attributes" : "Habits"))
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(sort)|\(fits)|\(rank)|\(type ?? "")") { await load() }
+        .task(id: "\(sort)|\(scope)|\(fits)|\(rank)|\(type ?? "")") { await load() }
         .sheet(item: $open) { t in EntityEffectSheet(target: t) }
     }
 
@@ -328,9 +330,12 @@ struct RecsSectionView: View {
                 }
                 .pickerStyle(.menu)
             }
+            outcomePicker($scope)
             Toggle("Fits what's left today", isOn: $fits).font(.system(size: 14))
-            // the food model's attributes (what each food is made of and what that does) go here once built
-            Muted(text: "Attributes: coming with the food model.")
+            NavigationLink { RecsSectionView(section: "food_attributes", title: "Food attributes") } label: {
+                Label("Attributes: what in food moves each outcome", systemImage: "list.bullet.rectangle")
+                    .font(.system(size: 14))
+            }
         } else if section == "music" {
             Picker("Sort", selection: $sort) {
                 Text("Overall").tag("overall")
@@ -345,16 +350,26 @@ struct RecsSectionView: View {
                 Text("Largest effect").tag("largest")
             }
             .pickerStyle(.segmented)
-            let groups = data["groups"] as? [String] ?? []
-            HStack {
-                Text("Outcome").font(.system(size: 14)).foregroundStyle(Theme.muted)
-                Spacer()
-                Picker("Outcome", selection: $sort) {
-                    Text("All goal outcomes").tag("overall")
-                    ForEach(groups, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.menu)
+            outcomePicker($sort)
+            if section == "habits" { typePicker }
+        }
+    }
+
+    /// All goal outcomes, or one outcome group (the section's "groups").
+    private func outcomePicker(_ value: Binding<String>) -> some View {
+        let groups = data["groups"] as? [String] ?? []
+        return HStack {
+            Text("Outcome").font(.system(size: 14)).foregroundStyle(Theme.muted)
+            Spacer()
+            Picker("Outcome", selection: value) {
+                Text("All goal outcomes").tag("overall")
+                ForEach(groups, id: \.self) { Text($0).tag($0) }
             }
+            .pickerStyle(.menu)
+        }
+    }
+
+    @ViewBuilder private var typePicker: some View {
             let types = ((data["types"] as? [String: Any]) ?? [:]).compactMapValues { ($0 as? NSNumber)?.intValue }
             HStack {
                 Text("Type").font(.system(size: 14)).foregroundStyle(Theme.muted)
@@ -365,16 +380,17 @@ struct RecsSectionView: View {
                 }
                 .pickerStyle(.menu)
             }
-        }
     }
 
-    private var isMedia: Bool { !["habits", "food"].contains(section) }
+    private var isMedia: Bool { !["habits", "food", "food_attributes"].contains(section) }
+    private var ranksLikeHabits: Bool { section == "habits" || section == "food_attributes" }
 
     private func row(_ n: Int, _ x: [String: Any]) -> some View {
         let info = EffectInfo(x)
         let kind = x["kind"] as? String ?? section
         let name = x["name"] as? String ?? x["key"] as? String ?? "?"
         return Button {
+            if section == "food_attributes" { return }
             if isMedia {   // opens in its app (YouTube, Podcasts, Books / Audible, YouTube Music, Open Library)
                 if let u = (x["url"] as? String).flatMap(URL.init(string:)) { openURL(u) }
             } else {
@@ -388,9 +404,9 @@ struct RecsSectionView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                            if section != "habits" { EffectBadge(info: info, showAction: x["kind"] as? String == "chore") }
+                            if !ranksLikeHabits { EffectBadge(info: info, showAction: x["kind"] as? String == "chore") }
                         }
-                        if section == "habits", let l = x["label"] as? String {
+                        if ranksLikeHabits, let l = x["label"] as? String {
                             Text(l).font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red)
                                 .opacity(info.confidence == "weak" ? 0.7 : 1)
@@ -400,7 +416,7 @@ struct RecsSectionView: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(section == "habits" ? ((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
+                            .foregroundStyle(ranksLikeHabits ? ((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
                         Text(info.confidence ?? "").font(.caption2).foregroundStyle(Theme.muted)
                     }
                 }
@@ -422,7 +438,7 @@ struct RecsSectionView: View {
         }
         if section == "food" {
             switch sort {
-            case "outcome": return num(x, "per_1000kcal").map { String(format: "%+.3f", $0) } ?? "–"
+            case "outcome": return num(x, "outcome_per_100kcal").map { String(format: "%+.4f", $0) } ?? "–"
             case "value": return num(x, "kcal_per_usd").map { String(format: "%.0f", $0) } ?? "–"
             case "protein": return num(x, "protein_per_usd").map { String(format: "%.1f g", $0) } ?? "–"
             case "cost": return num(x, "per_100kcal").map { String(format: "$%.2f", $0) } ?? "no price"
@@ -443,8 +459,16 @@ struct RecsSectionView: View {
             if section == "music", let l = x["outcome_lever"] as? String { parts.append("outcome: " + l) }
             return parts.joined(separator: " · ")
         }
+        if section == "food_attributes" {
+            return [num(x, "sd").map { String(format: "± %.3f", $0) },
+                    num(x, "used").map { String(format: "used %+.3f", $0) },
+                    num(x, "same_sign").map { String(format: "same sign %.0f%%", $0 * 100) },
+                    num(x, "usual").map { String(format: "usual %.0f ", $0) + (x["unit"] as? String ?? "") }]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
         if section == "food" {
-            return [num(x, "per_100kcal").map { String(format: "$%.2f / 100 kcal", $0) },
+            return [(x["why"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    num(x, "per_100kcal").map { String(format: "$%.2f / 100 kcal", $0) },
                     num(x, "benefit_per_100kcal").map { String(format: "benefit %.2f", $0) },
                     num(x, "cost").map { String(format: "$%.2f a serving", $0) },
                     num(x, "kcal").map { String(format: "%.0f kcal", $0) },
@@ -459,7 +483,10 @@ struct RecsSectionView: View {
 
     private func load() async {
         var body: [String: Any] = ["p_section": section, "p_sort": sort]
-        if section == "food", fits { body["p_filter"] = "fits" }
+        if section == "food" {   // filter tokens: fits what's left, the outcome group
+            body["p_filter"] = ((fits ? ["fits"] : []) + (scope == "overall" ? [] : ["g:" + scope])).joined(separator: ",")
+        }
+        if section == "food_attributes" { body["p_filter"] = rank }
         if section == "habits" { body["p_filter"] = rank; if let type { body["p_type"] = type } }
         do {
             let d = try await API(creds: store.creds).rpc("app_recs_section", json: body)
