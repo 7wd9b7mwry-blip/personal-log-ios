@@ -250,21 +250,49 @@ struct RecsSummaryCard: View {
                         }
                     }
                     if let c = ai["caveat"] as? String, !c.isEmpty { Muted(text: c).padding(.top, 6) }
+                    if ai["upgrading"] as? Bool == true {
+                        HStack { ProgressView(); Muted(text: "The list changed since: the AI is rewriting this.") }.padding(.top, 6)
+                    }
                 }
             } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
                 Card(title: "AI summary") { HStack { ProgressView(); Muted(text: "The AI is reading the rankings…") } }
             }
         }
-        .task(id: reload) { await load(refresh: reload > 0) }
+        .task(id: reload) { await AISummaryPoll.run(store.creds, ["page": "recs", "list": section]) { ai = $0 } }
+    }
+}
+
+/// A section / ranking AI summary (app-insight): the stored one, then, while it's queued or being rewritten (its list
+/// changed after it was written), the stored answer again every 5 s for up to 3 min, so the new one swaps in without a
+/// pull (a pull used to force a fresh rewrite and left the card spinning).
+@MainActor
+enum AISummaryPoll {
+    static func run(_ creds: Credentials, _ page: [String: Any], update: ([String: Any]) -> Void) async {
+        var j = await fetch(creds, page)
+        if let j { update(j) }
+        var tries = 0
+        while let cur = j, busy(cur), tries < 36, !Task.isCancelled {
+            tries += 1
+            try? await Task.sleep(for: .seconds(5))
+            if Task.isCancelled { return }
+            var b = page
+            b["cached_only"] = true
+            guard let next = await fetch(creds, b) else { continue }
+            if next["headline"] != nil { update(next); j = next }
+            else if next["pending"] as? Bool != true {   // failed or dropped: keep a summary already shown, else no spinner
+                if j?["headline"] == nil { update(next) }
+                return
+            }
+        }
     }
 
-    private func load(refresh: Bool) async {
-        var body: [String: Any] = ["page": "recs", "list": section]
-        if refresh { body["refresh"] = true }
-        if let d = try? await API(creds: store.creds).function("app-insight", json: body, timeout: 30),
-           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-            ai = j
-        }
+    private static func busy(_ j: [String: Any]) -> Bool {
+        j["queued"] as? Bool == true || j["pending"] as? Bool == true || j["upgrading"] as? Bool == true
+    }
+
+    private static func fetch(_ creds: Credentials, _ body: [String: Any]) async -> [String: Any]? {
+        guard let d = try? await API(creds: creds).function("app-insight", json: body, timeout: 30) else { return nil }
+        return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
     }
 }
 
@@ -454,7 +482,7 @@ struct RecsSectionView: View {
                         }
                         if ranksLikeHabits, let l = x["label"] as? String {
                             Text(l).font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red)
+                                .foregroundStyle(labelColor(l, x))
                                 .opacity(info.confidence == "weak" ? 0.7 : 1)
                         }
                         Muted(text: detail(x))
@@ -462,7 +490,7 @@ struct RecsSectionView: View {
                     Spacer()
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(signedValue ? ((num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
+                            .foregroundStyle(valueColor(x))
                         Text(info.confidence ?? "").font(.caption2).foregroundStyle(Theme.muted)
                     }
                 }
@@ -472,6 +500,18 @@ struct RecsSectionView: View {
     }
 
     private func num(_ x: [String: Any], _ k: String) -> Double? { (x[k] as? NSNumber)?.doubleValue }
+
+    private func labelColor(_ label: String, _ x: [String: Any]) -> Color {
+        if label == "no clear effect" { return Theme.muted }
+        return (num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red
+    }
+
+    /// Green helps / red hurts; grey for "no clear effect" (rounds to 0) and for prices.
+    private func valueColor(_ x: [String: Any]) -> Color {
+        if !signedValue { return Theme.text }
+        if (x["label"] as? String) == "no clear effect" { return Theme.muted }
+        return (num(x, "value") ?? 0) >= 0 ? Theme.good : Color.red
+    }
 
     private func value(_ x: [String: Any]) -> String {
         if isMedia {
@@ -711,7 +751,7 @@ struct SupplementSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Research") {
+                Section {
                     if let s = item.raw["summary"] as? String, !s.isEmpty { Text(s).font(.system(size: 14)) }
                     if let d = item.raw["dose_note"] as? String, !d.isEmpty { Text(d).font(.system(size: 13)).foregroundStyle(Theme.muted) }
                     if let r = num("research") {
@@ -732,8 +772,12 @@ struct SupplementSheet: View {
                             if let w = g["rationale"] as? String, !w.isEmpty { Text(w).font(.system(size: 12)).foregroundStyle(Theme.muted) }
                         }
                     }
+                } header: {
+                    Text("Research")
+                } footer: {
+                    Text("Effects are in usual day-to-day swings of the outcome at your dose; + = better. Expected effect: all your goal outcomes, each group weighted by its share; the rows below it: one outcome group each.")
                 }
-                Section("My data") {
+                Section {
                     if let o = num("own"), let se = num("own_se") {
                         LabeledContent("Day on vs off", value: String(format: "%+.3f ± %.3f", o, se))
                     } else {
@@ -746,12 +790,20 @@ struct SupplementSheet: View {
                         Text("Taken on exactly the same days as \(n) other supplements: your data can't tell them apart.")
                             .font(.system(size: 13)).foregroundStyle(Theme.muted)
                     }
+                } header: {
+                    Text("My data")
+                } footer: {
+                    Text("The next day's average goal outcome after a day on vs a day off, with the day before and the weekend held equal; ± = how uncertain.")
                 }
-                Section("Combined") {
+                Section {
                     if let c = num("combined"), let sd = num("combined_sd") {
                         LabeledContent("Research + my data", value: String(format: "%+.3f ± %.3f", c, sd))
                     }
                     if let p = num("per_usd") { LabeledContent("Per $ a day", value: String(format: "%+.3f", p)) }
+                } header: {
+                    Text("Combined")
+                } footer: {
+                    Text("The research as the starting point, moved by your own data as far as its precision allows.")
                 }
                 let cites = item.raw["citations"] as? [[String: Any]] ?? []
                 if !cites.isEmpty {

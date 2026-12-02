@@ -175,14 +175,7 @@ struct RankSummaryCard: View {
                 Card(title: "AI summary") { HStack { ProgressView(); Muted(text: "The AI is reading the rankings…") } }
             }
         }
-        .task(id: reload) {
-            var body: [String: Any] = ["page": "rank", "list": kind]
-            if reload > 0 { body["refresh"] = true }
-            if let d = try? await API(creds: store.creds).function("app-insight", json: body, timeout: 30),
-               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                ai = j
-            }
-        }
+        .task(id: reload) { await AISummaryPoll.run(store.creds, ["page": "rank", "list": kind]) { ai = $0 } }
     }
 }
 
