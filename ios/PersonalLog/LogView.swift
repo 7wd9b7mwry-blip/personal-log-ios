@@ -31,6 +31,10 @@ struct LogView: View {
                         NavigationLink(value: FoodPage()) {
                             Label("Food", systemImage: "fork.knife")
                         }
+                        // weekly urine test strip: photo, the PC's reading, corrections (UrineView.swift)
+                        NavigationLink(value: UrinePage()) {
+                            Label("Urine strip", systemImage: "testtube.2")
+                        }
                         ForEach(store.config.groups) { g in
                             NavigationLink(value: g) {
                                 LabeledContent {
@@ -56,6 +60,7 @@ struct LogView: View {
             // was rebuilt whenever the list refreshed and its categories sent you back to it
             .navigationDestination(for: FoodPage.self) { _ in FoodView(embedded: true) }
             .navigationDestination(for: DoseDayPage.self) { _ in DoseDayView() }
+            .navigationDestination(for: UrinePage.self) { _ in UrineView() }
             .navigationDestination(for: ButtonGroup.self) { g in
                 VStack(spacing: 0) {
                     TimeBar()
