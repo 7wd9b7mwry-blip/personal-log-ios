@@ -121,6 +121,10 @@ struct SupplementDiscoveryView: View {
                     .frame(width: 24, alignment: .trailing)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(x["name"] as? String ?? "?").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                    if let line = Self.topLine(x) {
+                        Text(line).font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(((x["top_effect"] as? NSNumber)?.doubleValue ?? 0) >= 0 ? Theme.good : Color.red)
+                    }
                     let fills = x["fills_gap"] as? [String] ?? []
                     let better = x["better_form_of_name"] as? String
                     if !fills.isEmpty || better != nil || hasInteraction(x) {
@@ -136,10 +140,17 @@ struct SupplementDiscoveryView: View {
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(newValue(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())
                         .foregroundStyle(newColor(x))
-                    Text(x["grade"] as? String ?? "").font(.caption2).foregroundStyle(Theme.muted)
+                    Text(sort == "value" ? "per $" : sort == "effect" ? "overall effect" : "score").font(.caption2).foregroundStyle(Theme.muted)
                 }
             }
         }
+    }
+
+    /// "+0.15 Sleep quality, moderate": the effect in the item's top outcome group (the filtered group when one is picked).
+    static func topLine(_ x: [String: Any]) -> String? {
+        guard let g = x["top_group"] as? String, let e = (x["top_effect"] as? NSNumber)?.doubleValue else { return nil }
+        let grade = (x["top_grade"] as? String).map { ", " + $0 } ?? ""
+        return String(format: "%+.2f ", e) + g + grade
     }
 
     private func newColor(_ x: [String: Any]) -> Color {
@@ -162,9 +173,6 @@ struct SupplementDiscoveryView: View {
         var parts: [String] = []
         if let d = x["dose"] as? String, !d.isEmpty { parts.append(d) }
         if let e = (x["expected"] as? NSNumber)?.doubleValue, sort != "effect" { parts.append(String(format: "effect %+.3f", e)) }
-        if let top = (x["research_groups"] as? [[String: Any]])?.first, let g = top["scope"] as? String {
-            parts.append("mostly " + g)
-        }
         if let u = (x["usd_per_day"] as? NSNumber)?.doubleValue { parts.append(String(format: "$%.2f a day", u)) }
         if let t = x["time_to_effect"] as? String, !t.isEmpty { parts.append(t) }
         return parts.joined(separator: " · ")
@@ -182,7 +190,9 @@ struct SupplementDiscoveryView: View {
                                 HStack(spacing: 6) {
                                     Text(x["name"] as? String ?? "?").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
                                     Pill(text: Self.actionLabel(x["action"] as? String), kind: (x["action"] as? String) == "drop" ? .warn : .info)
+                                    if !(x["interactions"] as? [[String: Any]] ?? []).isEmpty { Pill(text: "interaction", kind: .warn) }
                                 }
+                                if let line = Self.topLine(x) { Text(line).font(.system(size: 12)).foregroundStyle(Theme.muted) }
                                 Text(x["suggestion"] as? String ?? "").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                                 Muted(text: x["reason"] as? String ?? "")
                             }
@@ -201,6 +211,25 @@ struct SupplementDiscoveryView: View {
                     }
                 }
                 .buttonStyle(.plain)
+            }
+        }
+        let flags = data["flags"] as? [[String: Any]] ?? []
+        if !flags.isEmpty {
+            Card(title: "On the interaction list", intro: "What you take that a known interaction with one of your medications applies to (a fixed list, whatever the research run said).") {
+                ForEach(Array(flags.enumerated()), id: \.offset) { _, f in
+                    ForEach(Array((f["hits"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, h in
+                        CardLine {
+                            HStack {
+                                Text((f["name"] as? String ?? "?") + " + " + (h["with"] as? String ?? "?"))
+                                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                                Spacer()
+                                let l = h["level"] as? String ?? ""
+                                Pill(text: (h["action"] as? String) == "timing" ? "timing" : l, kind: l == "minor" ? .info : .warn)
+                            }
+                            Muted(text: h["note"] as? String ?? "")
+                        }
+                    }
+                }
             }
         }
     }
@@ -318,6 +347,21 @@ struct DiscoverySheet: View {
             Text(SupplementDiscoveryView.actionLabel(str("action")).capitalized)
         } footer: {
             Text("Impact = the expected change in your goal outcomes from making the change (SD of day-to-day swings, + = better).")
+        }
+        let inter = item.raw["interactions"] as? [[String: Any]] ?? []
+        if !inter.isEmpty {
+            Section("Interactions") {
+                ForEach(Array(inter.enumerated()), id: \.offset) { _, i in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(i["with"] as? String ?? "").font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                            Pill(text: i["level"] as? String ?? "", kind: (i["level"] as? String) == "minor" ? .info : .warn)
+                        }
+                        Text(i["note"] as? String ?? "").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    }
+                }
+            }
         }
         Section("My data") {
             if let o = num("own"), let se = num("own_se") {

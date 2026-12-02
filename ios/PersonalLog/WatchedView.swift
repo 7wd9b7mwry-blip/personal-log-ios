@@ -186,7 +186,10 @@ struct WatchedView: View {
     private var lists: [[String: Any]] { data["lists"] as? [[String: Any]] ?? [] }
 
     private func sectionRow(_ section: String, label: String, icon: String, detail: String) -> some View {
-        NavigationLink { RecsSectionView(section: section, title: label) } label: {
+        NavigationLink {
+            if section == "supplements_discovery" { SupplementDiscoveryView() }   // New / Changes to current
+            else { RecsSectionView(section: section, title: label) }
+        } label: {
             CardLine(chevron: true) {
                 Label(label, systemImage: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
                 Muted(text: detail)
