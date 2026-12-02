@@ -374,6 +374,13 @@ final class Store: ObservableObject {
         return try JSONDecoder().decode(FinderState.self, from: data)
     }
 
+    /// Retrace my steps since I last had something (app_find_retrace): the rooms ranked by where to look, the places
+    /// I stopped at while out. Straight from the database: the PC's camera finder doesn't have to be started.
+    func findRetrace(since: Date) async throws -> RetraceResult {
+        let data = try await API(creds: creds).rpc("app_find_retrace", json: ["p_since": ISO8601DateFormatter().string(from: since)])
+        return try JSONDecoder().decode(RetraceResult.self, from: data)
+    }
+
     /// A metric's daily values over the last year (app_metric), kept for the session.
     func metricSeries(_ id: Int) async throws -> [DayValue] {
         if let s = series[id] { return s }

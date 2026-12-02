@@ -20,7 +20,8 @@ struct FindView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 14) {
-                            Card(title: "Find something", intro: "Retrace where you've been since you last had it, then search with the camera: the PC spots what you describe (and, if you add one, matches a photo) and buzzes when it sees it.") {
+                            RetraceCard()
+                            Card(title: "Find something", intro: "Search with the camera: the PC spots what you describe (and, if you add one, matches a photo) and buzzes when it sees it.") {
                                 VStack(alignment: .leading, spacing: 10) {
                                     statusLine
                                     if state.active {
@@ -90,6 +91,135 @@ struct FindView: View {
                 waited += 2
                 if waited > 240 { state.message = "The PC didn't answer: is it on, with the HA logger running?"; return }
             }
+        }
+    }
+}
+
+struct RetraceResult: Decodable {
+    struct Place: Decodable {
+        let area: String
+        let label: String
+        let minutes: Double
+        let arrivals: Int
+        let first: Bool
+        let why: [String]
+    }
+    struct Stop: Decodable {
+        let name: String
+        let start: String
+        let end: String?
+        let minutes: Double
+    }
+    let places: [Place]?
+    let away: [Stop]?
+    let tips: [String]?
+    let error: String?
+}
+
+/// Retrace my steps (app_find_retrace): where I was since I last had it, ranked by where to look first, without
+/// starting the PC's camera finder (works anywhere, in under a second).
+struct RetraceCard: View {
+    @EnvironmentObject var store: Store
+    @State private var since = Date().addingTimeInterval(-3 * 3600)
+    @State private var result: RetraceResult?
+    @State private var loading = false
+    @State private var failed: String?
+
+    var body: some View {
+        Card(title: "Retrace my steps", intro: "Where you were since you last had it: the rooms (room model), what you used there, and the places you stopped at while out. Look first at the top of the list.") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("Had it").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    ForEach([1, 3, 8, 24], id: \.self) { h in
+                        Button("\(h) h") {
+                            since = Date().addingTimeInterval(-Double(h) * 3600)
+                            Task { await load() }
+                        }
+                        .buttonStyle(.bordered).controlSize(.small)
+                    }
+                    Text("ago").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+                DatePicker("Last had it", selection: $since, in: Date().addingTimeInterval(-14 * 86400)...Date(),
+                           displayedComponents: [.date, .hourAndMinute])
+                    .font(.system(size: 14))
+                Button { Task { await load() } } label: {
+                    Label("Retrace", systemImage: "figure.walk").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).tint(Theme.accent).disabled(loading)
+                if loading { ProgressView().frame(maxWidth: .infinity) }
+                if let failed { Muted(text: failed) }
+                if let r = result { results(r) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func results(_ r: RetraceResult) -> some View {
+        if let e = r.error {
+            Muted(text: e)
+        } else if (r.places ?? []).isEmpty && (r.away ?? []).isEmpty {
+            Muted(text: "Nothing recorded in this window: the room model and the phone's places have no data for it.")
+        } else {
+            placesList(r.places ?? [])
+            stopsList(r.away ?? [])
+            ForEach(r.tips ?? [], id: \.self) { t in Muted(text: t) }
+        }
+    }
+
+    @ViewBuilder
+    private func placesList(_ places: [RetraceResult.Place]) -> some View {
+        if !places.isEmpty {
+            Text("Look here first").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+            ForEach(Array(places.enumerated()), id: \.offset) { i, p in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(i + 1). \(p.label)").font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
+                    Text(Self.placeLine(p)).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stopsList(_ stops: [RetraceResult.Stop]) -> some View {
+        if !stops.isEmpty {
+            Text("While out").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text).padding(.top, 4)
+            ForEach(Array(stops.enumerated()), id: \.offset) { _, s in
+                Text(Self.stopLine(s)).font(.system(size: 14)).foregroundStyle(Theme.sub)
+            }
+        }
+    }
+
+    static func placeLine(_ p: RetraceResult.Place) -> String {
+        var parts = ["\(Int(p.minutes)) min", p.arrivals == 1 ? "1 visit" : "\(p.arrivals) visits"]
+        if p.first { parts.append("where you were then") }
+        if !p.why.isEmpty { parts.append(p.why.joined(separator: ", ")) }
+        return parts.joined(separator: " · ")
+    }
+
+    static func stopLine(_ s: RetraceResult.Stop) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "EEE h:mm a"
+        let start = parse(s.start).map { f.string(from: $0) } ?? ""
+        let end = s.end.flatMap(parse).map { f.string(from: $0) } ?? "now"
+        return "\(s.name): \(start) to \(end) (\(Int(s.minutes)) min)"
+    }
+
+    static func parse(_ t: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: t) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: t)
+    }
+
+    private func load() async {
+        loading = true
+        failed = nil
+        defer { loading = false }
+        do {
+            result = try await store.findRetrace(since: since)
+        } catch {
+            failed = "Couldn't retrace: \(error.localizedDescription)"
         }
     }
 }
