@@ -114,6 +114,11 @@ struct QuickDoseSection: View {
                 }
             }
             if let m = q.message { Text(m).font(.footnote).foregroundStyle(.red) }
+            NavigationLink {
+                PillTagView(names: names)
+            } label: {
+                Label("Pill case tag (automatic)", systemImage: "sensor.tag.radiowaves.forward")
+            }
             DisclosureGroup("Set up Back Tap") {
                 Text("""
                 1. Shortcuts app: tap +, search "Log Medication" (this app), add it, Done. One time only.
@@ -136,7 +141,101 @@ struct QuickDoseSection: View {
         } header: {
             Text("Quick log")
         } footer: {
-            Text("A second tap within a few minutes isn't counted twice. With the morning pack the same day, Adderall counts once.")
+            Text("Automatic: a tag in your pill case, heard by the watch. By hand: Back Tap or the watch's control. A second log within a few minutes isn't counted twice.")
         }
+    }
+}
+
+/// Doses > Quick log > Pill case tag: a Minew E8 tag inside the pill case, heard by the Apple Watch while the habit
+/// watch runs (public.app_pill_tag / app_pill_tag_set; the watch reads it within 5 min, or on opening Habits). Opens
+/// it heard are listed with what was done (logged / already today / too far ...), to tune how loud counts as in hand.
+struct PillTagView: View {
+    @EnvironmentObject var store: Store
+    let names: [String]
+    @State private var enabled = false
+    @State private var mac = ""
+    @State private var dose = "Adderall"
+    @State private var rssiMin = -62
+    @State private var oncePerDay = true
+    @State private var opens: [[String: Any]] = []
+    @State private var error: String?
+    @State private var saved = false
+    @State private var busy = false
+
+    var body: some View {
+        Form {
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            Section {
+                Toggle("Log when the case is opened", isOn: $enabled)
+                TextField("Tag MAC (C3:00:00:…)", text: $mac)
+                    .textInputAutocapitalization(.characters).autocorrectionDisabled().font(.body.monospaced())
+                Picker("Logs", selection: $dose) {
+                    ForEach(names.contains(dose) ? names : names + [dose], id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.menu)
+                Stepper("In hand: \(rssiMin) dBm or louder", value: $rssiMin, in: -95...(-30))
+                Toggle("Once a day", isOn: $oncePerDay)
+                Button(saved ? "Saved" : "Save") { Task { await save() } }.disabled(busy)
+            } footer: {
+                Text("""
+                A Minew E8 tag (the home's spares work) inside the pill case. The watch scans for it every 20 s while                 the habit watch runs; when the case starts moving and the watch hears it loud (in your hand, next to                 the watch, not in the backpack on your back) it logs the dose, once a day. Offline, it's sent later.                 Check the loudness: hold the case and see Habits > Settings > Pill case tag on the watch.
+                """)
+            }
+            Section("Heard opening") {
+                if opens.isEmpty { Text("Nothing yet").foregroundStyle(.secondary) }
+                ForEach(Array(opens.prefix(30).enumerated()), id: \.offset) { _, o in
+                    HStack {
+                        Text(Self.time(o["at"] as? String))
+                        Spacer()
+                        Text("\((o["rssi"] as? NSNumber)?.intValue ?? 0) dBm · \(o["reason"] as? String ?? "")")
+                            .foregroundStyle((o["logged"] as? Bool) == true ? .green : .secondary)
+                    }
+                    .font(.subheadline)
+                }
+            }
+        }
+        .navigationTitle("Pill case tag")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    static func time(_ iso: String?) -> String {
+        guard let iso else { return "" }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let d = f.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else { return iso }
+        return d.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func apply(_ d: Data) {
+        guard let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
+        let s = j["setting"] as? [String: Any] ?? [:]
+        enabled = s["enabled"] as? Bool ?? false
+        mac = s["mac"] as? String ?? ""
+        dose = s["dose"] as? String ?? "Adderall"
+        rssiMin = (s["rssi_min"] as? NSNumber)?.intValue ?? -62
+        oncePerDay = s["once_per_day"] as? Bool ?? true
+        opens = j["opens"] as? [[String: Any]] ?? []
+    }
+
+    private func load() async {
+        do {
+            apply(try await API(creds: store.creds).rpc("app_pill_tag"))
+            error = nil
+        } catch { self.error = APIError.describe(error) }
+    }
+
+    private func save() async {
+        busy = true
+        defer { busy = false }
+        let m = mac.trimmingCharacters(in: .whitespaces)
+        let p: [String: Any] = ["enabled": enabled, "mac": m.isEmpty ? NSNull() : m, "dose": dose,
+                                "rssi_min": rssiMin, "once_per_day": oncePerDay]
+        do {
+            apply(try await API(creds: store.creds).rpc("app_pill_tag_set", json: ["p": p]))
+            error = nil
+            saved = true
+        } catch { self.error = APIError.describe(error) }
     }
 }

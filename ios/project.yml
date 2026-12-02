@@ -93,7 +93,7 @@ targets:
         NSHealthShareUsageDescription: The habit watch reads your heart rate during its session, to log it with the detections.
         NSHealthUpdateUsageDescription: The habit watch runs as a workout session so it keeps sensing with the screen off; the workout is discarded, not saved.
         NSMotionUsageDescription: The habit watch reads the wrist's motion to detect nail biting and skin picking, and your steps to end a bowel movement session when you start walking.
-        NSBluetoothAlwaysUsageDescription: The habit watch listens for the home's Bluetooth beacons a few seconds a minute, to tell which room you're in.
+        NSBluetoothAlwaysUsageDescription: The habit watch listens for the home's Bluetooth beacons a few seconds a minute, to tell which room you're in, and for your pill case's tag, to log a dose when you open it.
   HabitWidgets:
     # The watch's complications / Smart Stack widgets (ios/WatchWidgets): the time screen on a watch face (Today,
     # Weather, Next up, Water, Calories). They share the watch app's Keychain group (no App Group: cloud signing

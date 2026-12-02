@@ -96,6 +96,7 @@ struct HomeView: View {
                     Toggle("Chore buzz", isOn: $chores.buzz)
                     WaterButtonPicker()
                     MedicationButtonPicker()
+                    PillTagRow()
                     NavigationLink("Calibrate") { CalibrateView() }
                 }
                 Section("Upload") {
@@ -128,6 +129,7 @@ struct HomeView: View {
                     Uploader.shared.poll()
                     Uploader.shared.flush()   // what's waiting goes on every open too, not only while watching
                     Task { await SharedFace.flushDoses() }   // the Log medication control's offline doses
+                    Task { await PillTag.shared.refresh(force: true) }   // the pill case tag (set in the phone app)
                     Uploader.shared.askPhone()   // no settings yet: ask the phone
                     BMSession.shared.poll()
                 }
@@ -354,6 +356,30 @@ struct MedicationButtonPicker: View {
                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                   let items = j["items"] as? [[String: Any]] else { return }
             names = items.compactMap { $0["name"] as? String }
+        }
+    }
+}
+
+/// Settings: the pill case tag (set in the phone app: Doses > Quick log > Pill case tag), what the scans hear of it.
+struct PillTagRow: View {
+    @ObservedObject var tag = PillTag.shared
+
+    var body: some View {
+        if tag.activeMac != nil {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Pill case tag")
+                Group {
+                    if let h = tag.lastHeard {
+                        Text("Heard \(h.formatted(date: .omitted, time: .shortened))"
+                             + (tag.lastRssi.map { " · \($0) dBm" } ?? "") + (tag.battery.map { " · \($0)%" } ?? ""))
+                    } else {
+                        Text("Not heard yet (it's heard while the habit watch runs)")
+                    }
+                    if let o = tag.lastOnset { Text("Last opened: " + o) }
+                    if !tag.pending.isEmpty { Text("Waiting to send: \(tag.pending.count)") }
+                }
+                .font(.footnote).foregroundStyle(.secondary)
+            }
         }
     }
 }

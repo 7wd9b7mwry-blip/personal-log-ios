@@ -384,6 +384,7 @@ final class Monitor: NSObject, ObservableObject {
         if Calendar.current.component(.minute, from: minuteStart) % 5 == 0 {
             Uploader.shared.flush()
             if !SharedFace.queuedDoses.isEmpty { Task { await SharedFace.flushDoses() } }   // Log medication offline
+            Task { await PillTag.shared.refresh(); await PillTag.shared.flush() }   // the pill case tag's setting / onsets
         }
     }
 }

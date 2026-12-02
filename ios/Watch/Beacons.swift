@@ -10,6 +10,7 @@ import Foundation
 final class Beacons: NSObject, ObservableObject {
     static let shared = Beacons()
     static let service = CBUUID(string: "8C3F6A52-1D7E-4B9A-9F0E-5A2C7D41B6E3")
+    static let minew = CBUUID(string: "FFE1")   // Minew E8 accelerometer frames: the pill case tag (PillTag.swift)
 
     @Published private(set) var lastHeard: [Int: Int] = [:]   // beacon -> dBm, the last scan
     @Published private(set) var state = "off"
@@ -18,6 +19,7 @@ final class Beacons: NSObject, ObservableObject {
     private var heard: [Int: [Int]] = [:]
     private var scan: [Int: [Int]] = [:]
     private var task: Task<Void, Never>?
+    nonisolated(unsafe) private var pillMac: String?   // read on the Bluetooth callbacks (main queue), set per scan
 
     func start() {
         if central == nil { central = CBCentralManager(delegate: self, queue: nil) }
@@ -27,7 +29,9 @@ final class Beacons: NSObject, ObservableObject {
                 self?.burst()
                 try? await Task.sleep(for: .seconds(4))
                 self?.endBurst()
-                try? await Task.sleep(for: .seconds(56))
+                // with a pill case tag set, scans come every scan_every_s (20 s) so a short open isn't missed
+                let every = PillTag.shared.activeMac == nil ? 60 : PillTag.shared.config.scan_every_s
+                try? await Task.sleep(for: .seconds(max(6, every) - 4))
             }
         }
     }
@@ -50,11 +54,13 @@ final class Beacons: NSObject, ObservableObject {
     private func burst() {
         guard let c = central, c.state == .poweredOn else { return }
         scan = [:]
-        c.scanForPeripherals(withServices: [Self.service], options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        pillMac = PillTag.shared.activeMac
+        c.scanForPeripherals(withServices: pillMac == nil ? [Self.service] : [Self.service, Self.minew], options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
     }
 
     private func endBurst() {
         central?.stopScan()
+        PillTag.shared.endScan()
         lastHeard = scan.mapValues { $0.sorted()[$0.count / 2] }
         state = scan.isEmpty ? "none heard" : "\(scan.count) heard"
     }
@@ -85,6 +91,12 @@ extension Beacons: CBCentralManagerDelegate {
         // the beacon's id: its manufacturer data (FFFF 'P' 'D' id), else its name ("atom-lite-proxy" 1,
         // "atom-lite-proxy-N" N): only the first Atom's broadcast carried the data, the others' had the service only
         // (too long for one advertisement, 2026-11-30), so the watch heard none of them
+        if let mac = pillMac, let sd = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
+           let f = sd[CBUUID(string: "FFE1")].flatMap(PillTag.parse), f.4 == mac {
+            let r = rssi.intValue
+            if r < 0 { Task { @MainActor in PillTag.shared.heard(battery: f.0, x: f.1, y: f.2, z: f.3, rssi: r) } }
+            return
+        }
         var id: Int?
         if let d = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data, d.count >= 5,
            d[d.startIndex] == 0xFF, d[d.startIndex + 1] == 0xFF, d[d.startIndex + 2] == 0x50, d[d.startIndex + 3] == 0x44 {
