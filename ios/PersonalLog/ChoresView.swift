@@ -721,9 +721,9 @@ struct ChoresView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(it.name).fontWeight(it.priority == "must" ? .semibold : .regular)
-                    // which way it leans for my goal outcomes (and its timing); tap: what it helps and hurts
-                    if let e = effects[it.name], e.leans != "none" {
-                        EffectBadge(info: e, showTiming: true)
+                    // its best option for my goal outcomes (do it, earlier, later...); tap: every option, what each helps and hurts
+                    if let e = effects[it.name], e.action != nil {
+                        EffectBadge(info: e, showAction: true)
                             .onTapGesture { effectOpen = EffectTarget(kind: "chore", key: it.name, title: it.name) }
                     }
                 }

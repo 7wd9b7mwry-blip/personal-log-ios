@@ -294,9 +294,7 @@ struct FoodTodayView: View {
             }
             Section {
                 if let sum = shown?.cost_summary {
-                    ForEach(foodCostPeriods.filter { $0.key != "today" }, id: \.key) { p in
-                        if let v = sum[p.key] { FoodCostPeriodRow(name: p.name, period: v) }
-                    }
+                    ForEach(shownFoodCostPeriods(sum, today: false), id: \.key) { p in FoodCostPeriodRow(name: p.name, period: p.period) }
                 }
                 NavigationLink { FoodPricesView() } label: { Label("Prices and good value", systemImage: "dollarsign.circle") }
             } header: { Text("Food cost") } footer: { Text("Estimated, from a price per food; edit one to use your own.") }

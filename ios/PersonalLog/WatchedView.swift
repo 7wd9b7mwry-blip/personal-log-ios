@@ -18,6 +18,7 @@ struct WatchedView: View {
     @State private var looking: Title?
     @Environment(\.openURL) private var openURL
     @State private var error: String?
+    @State private var reports: [[String: Any]] = []   // the other kinds' reports (public.app_recs_reports)
     @State private var loads = 0   // bumped by each load, so the across-kinds card reloads with the page
     @State private var coop = "all"   // the Games ranking's filter: all / couch co-op / online co-op
     @State private var mediaSort = "overall"   // a kind's ranking: overall / predicted (my score) / outcome (effect on me)
@@ -139,25 +140,14 @@ struct WatchedView: View {
                     aiPicks("all", title: "For you", live: lists.flatMap { $0["items"] as? [[String: Any]] ?? [] })
                     skipCard("all")
                     AcrossKindsCard(version: loads) { t in looking = t }
-                    if embedded {
-                        Card(title: "Habits and food", intro: "Ranked by what the analysis finds they do for your goal outcomes; food by that per $.") {
-                            NavigationLink { RecsSectionView(section: "habits") } label: {
-                                CardLine(chevron: true) {
-                                    Label("Habits", systemImage: "figure.walk").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                                    Muted(text: "Chores and choices by their net effect · AI summary")
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            NavigationLink { RecsSectionView(section: "food") } label: {
-                                CardLine(chevron: true) {
-                                    Label("Food", systemImage: "fork.knife").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                                    Muted(text: "Benefit per 100 kcal over its price · AI summary")
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    // every kind is a report (2026-12-01, the user: "These should just be reports. And where are
+                    // books, podcasts, etc?"): Habits and Food (the Recommendations page), the media lists, then
+                    // podcasts, books, pick back up, YouTube and music (a row says when its Labs toggle is off)
                     Card(title: "Reports") {
+                        if embedded {
+                            sectionRow("habits", label: "Habits", icon: "figure.walk", detail: "Chores and choices by their net effect · AI summary")
+                            sectionRow("food", label: "Food", icon: "fork.knife", detail: "Benefit per 100 kcal over its price · AI summary")
+                        }
                         ForEach(lists.indices, id: \.self) { k in
                             NavigationLink(value: k) {
                                 CardLine(chevron: true) {
@@ -167,6 +157,13 @@ struct WatchedView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                        }
+                        ForEach(reports.indices, id: \.self) { k in
+                            let r = reports[k]
+                            let n = (r["count"] as? NSNumber)?.intValue ?? 0
+                            sectionRow(r["section"] as? String ?? "", label: r["label"] as? String ?? "?",
+                                       icon: r["icon"] as? String ?? "sparkles",
+                                       detail: "\(n) ranked · AI summary" + ((r["lab_on"] as? Bool) == false ? " · off in Labs" : ""))
                         }
                     }
                 }
@@ -189,6 +186,16 @@ struct WatchedView: View {
     }
 
     private var lists: [[String: Any]] { data["lists"] as? [[String: Any]] ?? [] }
+
+    private func sectionRow(_ section: String, label: String, icon: String, detail: String) -> some View {
+        NavigationLink { RecsSectionView(section: section, title: label) } label: {
+            CardLine(chevron: true) {
+                Label(label, systemImage: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                Muted(text: detail)
+            }
+        }
+        .buttonStyle(.plain)
+    }
 
     static func icon(_ list: String?) -> String {
         switch list {
@@ -448,6 +455,10 @@ struct WatchedView: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+        if let d = try? await API(creds: store.creds).rpc("app_recs_reports"),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
+            reports = j
         }
         loads += 1
         effects = (await EffectInfo.load(store, kind: "film")).merging(await EffectInfo.load(store, kind: "game")) { a, _ in a }

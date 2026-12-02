@@ -99,3 +99,57 @@ enum SharedFace {
         return f
     }
 }
+
+// MARK: - Quick actions (Controls / App Intents, 2026-12-01): shared by the watch app and the HabitWidgets extension
+
+extension SharedFace {
+    /// The recipe the Log water control logs (the watch app's Settings > Water button; default the usual glass).
+    static var waterRecipe: String {
+        get { SharedFace.get("water_recipe").flatMap { String(data: $0, encoding: .utf8) } ?? "12oz Water" }
+        set { SharedFace.set("water_recipe", Data(newValue.utf8)) }
+    }
+
+    /// One RPC with the shared login (as the watch app's Uploader.rpc), from either process.
+    static func rpc(_ name: String, _ body: [String: Any]) async -> Data? {
+        guard let d = get("login"), let c = try? JSONSerialization.jsonObject(with: d) as? [String: String],
+              var base = c["url"], let key = c["key"], let token = c["token"],
+              let payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        while base.hasSuffix("/") { base.removeLast() }
+        guard let url = URL(string: base + "/rest/v1/rpc/" + name) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue(key, forHTTPHeaderField: "apikey")
+        req.setValue(token, forHTTPHeaderField: "x-ingest-token")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = payload
+        guard let r = try? await URLSession.shared.data(for: req),
+              ((r.1 as? HTTPURLResponse)?.statusCode ?? 0) / 100 == 2 else { return nil }
+        return r.0
+    }
+
+    /// A food log straight to public.app_applewatch_log (what the watch app's queue sends): true once stored.
+    static func logFood(_ name: String, servings: Double, at: Date = Date()) async -> Bool {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let item: [String: Any] = ["id": UUID().uuidString, "name": name, "servings": servings, "at": f.string(from: at)]
+        guard let d = await rpc("app_applewatch_log", ["p": ["records": [], "minutes": [], "foods": [item]]]) else { return false }
+        if let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let bad = j["refused"] as? [[String: Any]], !bad.isEmpty { return false }
+        return true
+    }
+
+    /// An action only the watch app can do (it needs its sensors / its last buzz): a control leaves it here and opens
+    /// the app, which takes it (HomeView) within 2 min.
+    static func queueAction(_ name: String) {
+        set("action", try? JSONSerialization.data(withJSONObject: ["name": name, "at": Date().timeIntervalSince1970]))
+    }
+
+    static func takeAction() -> String? {
+        guard let d = get("action") else { return nil }
+        set("action", nil)
+        guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let n = j["name"] as? String,
+              let at = j["at"] as? Double, Date().timeIntervalSince1970 - at < 120 else { return nil }
+        return n
+    }
+}

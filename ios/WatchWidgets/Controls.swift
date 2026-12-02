@@ -1,0 +1,45 @@
+import AppIntents
+import SwiftUI
+import WidgetKit
+
+// Controls (watchOS 26: Control Center, the Smart Stack, the Action button): one tap each, running the intents in
+// Watch/QuickIntents.swift. Listed in HabitWidgets' bundle only on watchOS 26 or later.
+
+@available(watchOS 26.0, *)
+struct WaterControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.personaldb.log.control.water") {
+            ControlWidgetButton(action: LogWaterIntent()) {
+                Label("Water", systemImage: "drop.fill")
+            }
+        }
+        .displayName("Log water")
+        .description("Logs your usual glass of water.")
+    }
+}
+
+@available(watchOS 26.0, *)
+struct BowelMovementControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.personaldb.log.control.bm") {
+            ControlWidgetButton(action: StartBowelMovementIntent()) {
+                Label("Bowel movement", systemImage: "toilet")
+            }
+        }
+        .displayName("Bowel movement")
+        .description("Starts a bowel movement session in the Habits app.")
+    }
+}
+
+@available(watchOS 26.0, *)
+struct NotAHabitControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.personaldb.log.control.nothabit") {
+            ControlWidgetButton(action: NotAHabitIntent()) {
+                Label("Not a habit", systemImage: "hand.raised.slash")
+            }
+        }
+        .displayName("Not a habit")
+        .description("Marks the last habit buzz as a false alarm.")
+    }
+}

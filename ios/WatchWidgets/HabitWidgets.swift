@@ -12,6 +12,8 @@ import WidgetKit
 struct GlanceEntry: TimelineEntry {
     let date: Date
     let face: WatchFace?
+    /// How much the Smart Stack should surface it now (GlanceRelevance; nil = no opinion)
+    var relevance: TimelineEntryRelevance? = nil
 
     /// The face while fresh (2 h, as on the time screen)
     var fresh: WatchFace? {
@@ -20,7 +22,48 @@ struct GlanceEntry: TimelineEntry {
     }
 }
 
+/// When each widget matters (Smart Stack ordering, 2026-12-01): Next up / Today in the 30 min before the next chore or
+/// event (more as it nears); Calories in the usual meal hours with 300+ kcal left; Water when behind the day's pace
+/// (the target spread over 8 AM - 10 PM) by 300+ ml. Otherwise a low score, so the stack keeps its own order.
+enum GlanceRelevance {
+    case none, next, calories, water
+
+    func score(_ f: WatchFace?, at d: Date) -> TimelineEntryRelevance? {
+        guard let f, let fAt = f.at, d.timeIntervalSince(fAt) < 7200 else { return nil }
+        let cal = Calendar.current
+        switch self {
+        case .none:
+            return nil
+        case .next:
+            guard let n = f.next else { return TimelineEntryRelevance(score: 1) }
+            let due = Date(timeIntervalSince1970: n.at)
+            let mins = due.timeIntervalSince(d) / 60
+            if mins >= -5 && mins <= 30 {
+                return TimelineEntryRelevance(score: Float(100 - max(0, mins) * 2), duration: max(60, due.timeIntervalSince(d) + 300))
+            }
+            return TimelineEntryRelevance(score: 1)
+        case .calories:
+            guard let k = f.kcal, let t = f.kcalTarget, t - k >= 300 else { return TimelineEntryRelevance(score: 1) }
+            let h = cal.component(.hour, from: d)
+            if (11..<14).contains(h) || (17..<21).contains(h) {
+                let end = cal.date(bySettingHour: h < 14 ? 14 : 21, minute: 0, second: 0, of: d) ?? d.addingTimeInterval(3600)
+                return TimelineEntryRelevance(score: 60, duration: end.timeIntervalSince(d))
+            }
+            return TimelineEntryRelevance(score: 1)
+        case .water:
+            guard let w = f.waterMl, let t = f.waterTarget, t > 0 else { return TimelineEntryRelevance(score: 1) }
+            let start = cal.date(bySettingHour: 8, minute: 0, second: 0, of: d) ?? d
+            let frac = min(1, max(0, d.timeIntervalSince(start) / (14 * 3600)))
+            let behind = Double(t) * frac - Double(w)
+            return behind >= 300 ? TimelineEntryRelevance(score: Float(min(80, 30 + behind / 50)), duration: 1800)
+                                 : TimelineEntryRelevance(score: 1)
+        }
+    }
+}
+
 struct GlanceProvider: TimelineProvider {
+    var relevance: GlanceRelevance = .none
+
     func placeholder(in context: Context) -> GlanceEntry { GlanceEntry(date: Date(), face: WatchFace.sample) }
 
     func getSnapshot(in context: Context, completion: @escaping (GlanceEntry) -> Void) {
@@ -43,7 +86,7 @@ struct GlanceProvider: TimelineProvider {
                 let stale = at.addingTimeInterval(7200)
                 if stale > now { dates.append(stale) }
             }
-            let entries = dates.sorted().map { GlanceEntry(date: $0, face: face) }
+            let entries = dates.sorted().map { GlanceEntry(date: $0, face: face, relevance: relevance.score(face, at: $0)) }
             completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(900))))
         }
     }
@@ -133,7 +176,7 @@ struct NextUpView: View {
 
 struct NextUpWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "NextUp", provider: GlanceProvider()) { NextUpView(entry: $0) }
+        StaticConfiguration(kind: "NextUp", provider: GlanceProvider(relevance: .next)) { NextUpView(entry: $0) }
             .configurationDisplayName("Next up")
             .description("The next chore or event, today's calories and water, and the room.")
             .supportedFamilies([.accessoryRectangular, .accessoryInline])
@@ -193,7 +236,7 @@ struct RingView: View {
 
 struct WaterWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "Water", provider: GlanceProvider()) { entry in
+        StaticConfiguration(kind: "Water", provider: GlanceProvider(relevance: .water)) { entry in
             RingView(entry: entry, symbol: "drop.fill", tint: .cyan, value: { $0.waterMl }, target: { $0.waterTarget },
                      label: { liters($0) })
         }
@@ -205,7 +248,7 @@ struct WaterWidget: Widget {
 
 struct CaloriesWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "Calories", provider: GlanceProvider()) { entry in
+        StaticConfiguration(kind: "Calories", provider: GlanceProvider(relevance: .calories)) { entry in
             RingView(entry: entry, symbol: "flame.fill", tint: .orange, value: { $0.kcal }, target: { $0.kcalTarget },
                      label: { kilo($0) })
         }
@@ -267,7 +310,7 @@ struct TodayView: View {
 
 struct TodayWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "Today", provider: GlanceProvider()) { TodayView(entry: $0) }
+        StaticConfiguration(kind: "Today", provider: GlanceProvider(relevance: .next)) { TodayView(entry: $0) }
             .configurationDisplayName("Today")
             .description("As on the watch app's time screen: weather and room, the next chore or event, calories left and water.")
             .supportedFamilies([.accessoryRectangular])
@@ -320,5 +363,10 @@ struct HabitWidgets: WidgetBundle {
         NextUpWidget()
         WaterWidget()
         CaloriesWidget()
+        if #available(watchOS 26.0, *) {   // Controls (WatchWidgets/Controls.swift)
+            WaterControl()
+            BowelMovementControl()
+            NotAHabitControl()
+        }
     }
 }

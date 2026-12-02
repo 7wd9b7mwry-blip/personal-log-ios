@@ -77,6 +77,16 @@ let foodCostPeriods: [(key: String, name: String)] = [
     ("last_90", "Last 90 days"),
 ]
 
+/// The periods worth showing: "Last 30 days" is left out when it covers the same days as last month (on the 1st both
+/// are the month just ended).
+func shownFoodCostPeriods(_ periods: [String: FoodCostPeriod], today: Bool = true) -> [(key: String, name: String, period: FoodCostPeriod)] {
+    foodCostPeriods.compactMap { p in
+        guard let v = periods[p.key], today || p.key != "today" else { return nil }
+        if p.key == "last_30", let m = periods["last_month"], m.from == v.from && m.to == v.to || (m.total == v.total && m.days == v.days) { return nil }
+        return (p.key, p.name, v)
+    }
+}
+
 /// One period's line: total, and the per-day average over the days with food logged.
 struct FoodCostPeriodRow: View {
     let name: String
@@ -87,7 +97,7 @@ struct FoodCostPeriodRow: View {
             VStack(alignment: .trailing) {
                 Text(Fmt.usd(period.total)).monospacedDigit()
                 if name != "Today", let d = period.per_day {
-                    Text("\(Fmt.usd(d)) a day · \(period.days) days").font(.caption).foregroundStyle(.secondary)
+                    Text("\(Fmt.usd(d)) a day · \(period.days) day\(period.days == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                 }
             }
         } label: { Text(name) }
@@ -151,9 +161,7 @@ struct FoodPricesView: View {
         List {
             if search.isEmpty, let sum = prices?.summary {
                 Section {
-                    ForEach(foodCostPeriods, id: \.key) { p in
-                        if let v = sum.periods[p.key] { FoodCostPeriodRow(name: p.name, period: v) }
-                    }
+                    ForEach(shownFoodCostPeriods(sum.periods), id: \.key) { p in FoodCostPeriodRow(name: p.name, period: p.period) }
                     if sum.trend.count >= 3 {
                         Chart(sum.trend) { d in
                             BarMark(x: .value("Day", d.date, unit: .day), y: .value("Cost", d.cost))

@@ -94,6 +94,7 @@ struct HomeView: View {
                     }
                     Toggle("Smart vibes", isOn: $mon.smartVibesOn)
                     Toggle("Chore buzz", isOn: $chores.buzz)
+                    WaterButtonPicker()
                     NavigationLink("Calibrate") { CalibrateView() }
                 }
                 Section("Upload") {
@@ -106,6 +107,18 @@ struct HomeView: View {
                         if let p = up.lastPoll { LabeledContent("Server", value: p.formatted(date: .omitted, time: .shortened)) }
                         if let e = up.pollError { Text("Server: \(e)").font(.footnote).foregroundStyle(.red) }
                     }
+                }
+            }
+            // a Control's action that needs this app (Watch/QuickIntents.swift): taken on opening and, while open,
+            // every 1.5 s (a Control run with the app already in front doesn't change the scene phase)
+            .task(id: phase) {
+                while phase == .active && !Task.isCancelled {
+                    switch SharedFace.takeAction() {
+                    case "bm"?: if BMSession.shared.active == nil { BMSession.shared.startManual() }
+                    case "not_habit"?: mon.falseAlarm()
+                    default: break
+                    }
+                    try? await Task.sleep(for: .seconds(1.5))
                 }
             }
             .onChange(of: phase) { _, p in
@@ -305,5 +318,19 @@ struct CalibrateView: View {
             WKInterfaceDevice.current().play(.success)
             busy = nil
         }
+    }
+}
+
+/// Settings: which recipe the Log water Control logs (SharedFace.waterRecipe): the foods with "water" in their name.
+struct WaterButtonPicker: View {
+    @ObservedObject var up = Uploader.shared
+    @State private var choice = SharedFace.waterRecipe
+
+    var body: some View {
+        let options = Array(Set(up.foods.map(\.name).filter { $0.localizedCaseInsensitiveContains("water") } + [choice])).sorted()
+        Picker("Water button", selection: $choice) {
+            ForEach(options, id: \.self) { Text($0).tag($0) }
+        }
+        .onChange(of: choice) { _, v in SharedFace.waterRecipe = v }
     }
 }

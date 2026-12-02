@@ -104,6 +104,7 @@ targets:
     sources:
       - WatchWidgets
       - path: Watch/WatchFace.swift
+      - path: Watch/QuickIntents.swift   # the Controls' intents
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}.watchkitapp.widgets

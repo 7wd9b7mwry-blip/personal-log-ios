@@ -44,6 +44,18 @@ jobs:
           xcodegen generate
           xcodebuild -version
 
+      - name: HealthKit types in this SDK (diagnostic, never fails)
+        # which sleep / health identifiers the watchOS SDK has that HealthSync doesn't read yet (e.g. Apple's sleep score)
+        continue-on-error: true
+        run: |
+          H="$(xcrun --sdk watchos --show-sdk-path)/System/Library/Frameworks/HealthKit.framework/Headers"
+          echo "== identifiers mentioning sleep / score"
+          grep -rhoE "HK(Quantity|Category|Score|Characteristic)?TypeIdentifier[A-Za-z]*(Sleep|Score)[A-Za-z]*" "$H" | sort -u || true
+          echo "== identifiers available from watchOS 26"
+          grep -rhE "watchos\(26" "$H" | grep -oE "HK[A-Za-z]*TypeIdentifier[A-Za-z]+" | sort -u || true
+          echo "== new sample / type classes from watchOS 26"
+          grep -rhE "watchos\(26" "$H" | grep -oE "@interface HK[A-Za-z]+|HK[A-Za-z]+Type" | sort -u | head -40 || true
+
       - name: Build for the simulator
         if: env.HAS_SIGNING != 'true'
         working-directory: ios

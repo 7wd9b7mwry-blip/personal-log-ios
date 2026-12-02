@@ -10,6 +10,9 @@ struct EffectInfo: Hashable {
     let score: Double?
     let timing: String?        // chores: earlier | later | neutral
     let timingConfidence: String?
+    let action: String?        // chores: the best option (do it / skip it / more often / less often / earlier / later)
+    let actionBenefit: Double?
+    let actionConfidence: String?
 
     init(_ j: [String: Any]) {
         leans = j["leans"] as? String ?? "none"
@@ -17,6 +20,9 @@ struct EffectInfo: Hashable {
         score = (j["score"] as? NSNumber)?.doubleValue
         timing = j["timing"] as? String
         timingConfidence = j["timing_confidence"] as? String
+        action = j["action"] as? String
+        actionBenefit = (j["action_benefit"] as? NSNumber)?.doubleValue
+        actionConfidence = j["action_confidence"] as? String
     }
 
     /// Badges of a kind (chore / food / film / game / lever), by key; empty when the call fails.
@@ -38,27 +44,33 @@ struct EffectTarget: Identifiable, Hashable {
 }
 
 /// An arrow that says which way a thing leans for my goal outcomes: green up (helps), red down (hurts), grey dash
-/// (neutral); faint when weak, so a lean doesn't read like a finding. Nothing without estimates.
+/// (neutral); faint when weak, so a lean doesn't read like a finding. Nothing without estimates. A chore (showAction)
+/// shows its ONE best option instead: the arrow and label of the action with the largest expected benefit (e.g.
+/// green "earlier"), so its do-it lean and its timing lean can't read as a contradiction.
 struct EffectBadge: View {
     let info: EffectInfo?
-    var showTiming = false
+    var showAction = false
 
     var body: some View {
-        if let info, info.leans != "none" {
-            HStack(spacing: 2) {
-                Image(systemName: info.leans == "helps" ? "arrow.up" : info.leans == "hurts" ? "arrow.down" : "minus")
-                if showTiming, let t = info.timing, t == "earlier" || t == "later" {
-                    Image(systemName: "clock")
-                    Text(t)
-                }
-            }
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(color(info.leans))
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(color(info.leans).opacity(0.12), in: Capsule())
-            .opacity(info.confidence == "weak" ? 0.55 : 1)
-            .accessibilityLabel("\(info.leans), \(info.confidence ?? "") evidence")
+        if let info, showAction, let a = info.action, let b = info.actionBenefit {
+            pill(b > 0 ? "helps" : "hurts", label: a, weak: info.actionConfidence == "weak")
+                .accessibilityLabel("Best: \(a), \(info.actionConfidence ?? "") evidence")
+        } else if let info, !showAction, info.leans != "none" {
+            pill(info.leans, label: nil, weak: info.confidence == "weak")
+                .accessibilityLabel("\(info.leans), \(info.confidence ?? "") evidence")
         }
+    }
+
+    private func pill(_ leans: String, label: String?, weak: Bool) -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: leans == "helps" ? "arrow.up" : leans == "hurts" ? "arrow.down" : "minus")
+            if let label { Text(label) }
+        }
+        .font(.system(size: 10, weight: .bold))
+        .foregroundStyle(color(leans))
+        .padding(.horizontal, 5).padding(.vertical, 2)
+        .background(color(leans).opacity(0.12), in: Capsule())
+        .opacity(weak ? 0.55 : 1)
     }
 
     private func color(_ leans: String) -> Color {
@@ -83,7 +95,9 @@ struct EntityEffectSheet: View {
                     LazyVStack(spacing: 14) {
                         if let error { Muted(text: error) }
                         summary
-                        if let t = data["timing"] as? [String: Any] { timingCard(t) }
+                        if let opts = (data["extra"] as? [String: Any])?["options"] as? [[String: Any]], !opts.isEmpty {
+                            optionsCard(opts)
+                        } else if let t = data["timing"] as? [String: Any] { timingCard(t) }
                         outcomes("Helps", data["helps"] as? [[String: Any]] ?? [], good: true)
                         outcomes("Hurts", data["hurts"] as? [[String: Any]] ?? [], good: false)
                         groupsCard
@@ -123,6 +137,29 @@ struct EntityEffectSheet: View {
             }
             if let levers = data["levers"] as? [String], !levers.isEmpty {
                 Muted(text: "From: " + levers.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")).padding(.top, 2)
+            }
+        }
+    }
+
+    /// Every option of a chore on one scale (the change in the average goal outcome of a typical day's difference),
+    /// best first, each with what it helps and hurts.
+    private func optionsCard(_ opts: [[String: Any]]) -> some View {
+        let sorted = opts.sorted { (($0["benefit"] as? NSNumber)?.doubleValue ?? 0) > (($1["benefit"] as? NSNumber)?.doubleValue ?? 0) }
+        return Card(title: "Options", intro: "Each option's expected effect on your goal outcomes, for a typical day's difference; the badge shows the best.") {
+            ForEach(Array(sorted.enumerated()), id: \.offset) { i, o in
+                let b = (o["benefit"] as? NSNumber)?.doubleValue ?? 0
+                CardLine {
+                    HStack {
+                        Text(o["action"] as? String ?? "?").font(.system(size: 14, weight: i == 0 ? .semibold : .regular)).foregroundStyle(Theme.text)
+                        if let c = o["confidence"] as? String { Pill(text: c, kind: c == "strong" ? .good : c == "moderate" ? .info : .warn) }
+                        Spacer()
+                        Text(String(format: "%+.4f", b)).font(.system(size: 13).monospacedDigit()).foregroundStyle(b >= 0 ? Theme.good : Theme.warn)
+                    }
+                    let helps = (o["helps"] as? [[String: Any]] ?? []).compactMap { $0["outcome"] as? String }
+                    let hurts = (o["hurts"] as? [[String: Any]] ?? []).compactMap { $0["outcome"] as? String }
+                    if !helps.isEmpty { Muted(text: "Helps: " + helps.joined(separator: ", ")) }
+                    if !hurts.isEmpty { Muted(text: "Hurts: " + hurts.joined(separator: ", ")) }
+                }
             }
         }
     }
@@ -234,9 +271,13 @@ struct RecsSummaryCard: View {
 /// A Recommendations section: Habits (chores and choosable levers by their net effect on my goal outcomes, or one
 /// outcome group's) or Food (recipes by benefit per 100 kcal over $ per 100 kcal, or by outcome, calories or protein
 /// per $; optionally only what fits today's calories). The overall's formula is shown; tap a row for the sheet.
+/// Also the other kinds (public.app_recs_reports): podcasts, books, pick back up, YouTube, music: ranked by their
+/// predicted score (music: also by its genre's outcome effect); a row opens the item in its app.
 struct RecsSectionView: View {
     @EnvironmentObject var store: Store
-    let section: String   // habits | food
+    @Environment(\.openURL) private var openURL
+    let section: String   // habits | food | podcasts | books | pickup | youtube | music
+    var title: String? = nil
     @State private var sort = "overall"
     @State private var fits = false
     @State private var data: [String: Any] = [:]
@@ -251,6 +292,9 @@ struct RecsSectionView: View {
                 LazyVStack(spacing: 14) {
                     RecsSummaryCard(section: section, reload: refreshes)
                     controls
+                    if let r = data["report"] as? [String: Any], (r["lab_on"] as? Bool) == false {
+                        Muted(text: "Not refreshed: its Labs toggle (\(r["lab"] as? String ?? "?")) is off. This is the last list it made.")
+                    }
                     if let error { Muted(text: error) }
                     Card(title: "Ranking", intro: data["formula"] as? String) {
                         let items = data["items"] as? [[String: Any]] ?? []
@@ -262,7 +306,7 @@ struct RecsSectionView: View {
             }
             .refreshable { refreshes += 1; await load() }
         }
-        .navigationTitle(section == "food" ? "Food" : "Habits")
+        .navigationTitle(title ?? (section == "food" ? "Food" : "Habits"))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(sort)|\(fits)") { await load() }
         .sheet(item: $open) { t in EntityEffectSheet(target: t) }
@@ -278,7 +322,13 @@ struct RecsSectionView: View {
             }
             .pickerStyle(.segmented)
             Toggle("Fits what's left today", isOn: $fits).font(.system(size: 14))
-        } else {
+        } else if section == "music" {
+            Picker("Sort", selection: $sort) {
+                Text("Overall").tag("overall")
+                Text("Outcome").tag("outcome")
+            }
+            .pickerStyle(.segmented)
+        } else if !isMedia {
             let groups = data["groups"] as? [String] ?? []
             Picker("Rank by", selection: $sort) {
                 Text("Overall").tag("overall")
@@ -288,11 +338,19 @@ struct RecsSectionView: View {
         }
     }
 
+    private var isMedia: Bool { !["habits", "food"].contains(section) }
+
     private func row(_ n: Int, _ x: [String: Any]) -> some View {
         let info = EffectInfo(x)
         let kind = x["kind"] as? String ?? section
         let name = x["name"] as? String ?? x["key"] as? String ?? "?"
-        return Button { open = EffectTarget(kind: kind, key: x["key"] as? String ?? name, title: name) } label: {
+        return Button {
+            if isMedia {   // opens in its app (YouTube, Podcasts, Books / Audible, YouTube Music, Open Library)
+                if let u = (x["url"] as? String).flatMap(URL.init(string:)) { openURL(u) }
+            } else {
+                open = EffectTarget(kind: kind, key: x["key"] as? String ?? name, title: name)
+            }
+        } label: {
             CardLine {
                 HStack(alignment: .top) {
                     Text("\(n)").font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.muted)
@@ -300,7 +358,7 @@ struct RecsSectionView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                            EffectBadge(info: info, showTiming: true)
+                            EffectBadge(info: info, showAction: x["kind"] as? String == "chore")
                         }
                         Muted(text: detail(x))
                     }
@@ -318,6 +376,14 @@ struct RecsSectionView: View {
     private func num(_ x: [String: Any], _ k: String) -> Double? { (x[k] as? NSNumber)?.doubleValue }
 
     private func value(_ x: [String: Any]) -> String {
+        if isMedia {
+            switch section {
+            case "pickup": return num(x, "progress").map { String(format: "%.0f%%", $0) } ?? "–"
+            case "music": return (sort == "outcome" ? num(x, "outcome").map { String(format: "%+.4f", $0) }
+                                                      : num(x, "overall").map { String(format: "%+.3f", $0) }) ?? "–"
+            default: return num(x, "overall").map { String(format: "%.0f", $0) } ?? "–"
+            }
+        }
         if section == "food" {
             switch sort {
             case "outcome": return num(x, "per_1000kcal").map { String(format: "%+.3f", $0) } ?? "–"
@@ -331,6 +397,16 @@ struct RecsSectionView: View {
     }
 
     private func detail(_ x: [String: Any]) -> String {
+        if isMedia {
+            var parts: [String] = []
+            if let c = x["channel"] as? String, !c.isEmpty { parts.append(c) }
+            if section == "pickup", let a = x["app"] as? String { parts.append(a) }
+            if let m = num(x, "minutes"), m > 0 { parts.append(String(format: "%.0f min", m)) }
+            if let st = num(x, "stay") { parts.append(String(format: "likely %.0f%% in", st * 100)) }
+            if let w = x["why"] as? String, !w.isEmpty { parts.append(w) }
+            if section == "music", let l = x["outcome_lever"] as? String { parts.append("outcome: " + l) }
+            return parts.joined(separator: " · ")
+        }
         if section == "food" {
             return [num(x, "per_100kcal").map { String(format: "$%.2f / 100 kcal", $0) },
                     num(x, "benefit_per_100kcal").map { String(format: "benefit %.2f", $0) },
