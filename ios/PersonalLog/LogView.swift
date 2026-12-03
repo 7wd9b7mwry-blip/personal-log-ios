@@ -20,6 +20,9 @@ struct LogView: View {
                 TimeBar()
                 StatusLine()
                 List {
+                    // tonight's sleep first: projected hours, the same-day forecast and, when it looks bad, what to do
+                    // by when (Predictions.swift, public.app_tonight)
+                    TonightSleepSection()
                     let running = store.config.groups.flatMap(\.buttons).filter { store.running[$0.name] != nil }
                     if !running.isEmpty {
                         Section("Running") {

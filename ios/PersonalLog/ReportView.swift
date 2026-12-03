@@ -18,6 +18,7 @@ struct ReportView: View {
                     LazyVStack(spacing: 14) {
                         DailyOverview(page: NewsData(news).page("daily"), reportDate: store.reportDate,
                                       newsHeadline: NewsData(news).page("news:all")?.headline)
+                        PredictionsCard(compact: true)   // only when a forecast is at its alert level
                     }
                     .reportPage(pdf: "Report")
                 }
@@ -137,6 +138,7 @@ struct ReportHome: View {
         ScrollView {
             LazyVStack(spacing: 14) {
                 InsightCard(page: .home, auto: true, title: "Worth a look")
+                PredictionsCard()   // risk forecasts (Predictions.swift, public.app_predictions)
                 FocusListCard()
                 Card(title: "Your key metrics", intro: "Tap one for its chart, what drives it and everything related.") {
                     ForEach(r.keyMetrics) { k in CardRow(route: .metric(k.id)) { KeyRow(r: r, k: k) } }
