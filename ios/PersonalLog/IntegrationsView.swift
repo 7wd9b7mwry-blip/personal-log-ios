@@ -29,6 +29,8 @@ struct IntegrationsView: View {
                 if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                 Section {
                     NavigationLink { GamesView() } label: { Label("Games: who played", systemImage: "gamecontroller") }
+                    // Oura vs Watch vs Eight Sleep night by night: what selling the Oura would lose (WearablesCompareView.swift)
+                    NavigationLink { WearablesCompareView() } label: { Label("Wearables side by side", systemImage: "applewatch.and.arrow.forward") }
                     NavigationLink { AddPSNView(reload: load) } label: { Label("Add a PlayStation account", systemImage: "plus.circle") }
                 }
                 let bad = items.filter { !$0.ok }

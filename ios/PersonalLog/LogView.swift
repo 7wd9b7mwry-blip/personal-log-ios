@@ -30,6 +30,9 @@ struct LogView: View {
                     }
                     // tonight's sleep: projected hours, the same-day forecast and, when it looks bad, what to do by
                     // when (Predictions.swift, public.app_tonight)
+                    // heart flags without a symptom tap: night HR jump, HR high at rest, Apple notifications, ECG
+                    // findings; nothing shows when there's nothing (HeartFlags.swift, public.app_heart_flags)
+                    HeartFlagsSection()
                     TonightSleepSection()
                     SupplementsSection()   // today's Morning / Night doses: Log / Skip (DoseDayView.swift)
                     // soreness to expect after a return from a break, lighter next sessions (TrainingSection.swift)
