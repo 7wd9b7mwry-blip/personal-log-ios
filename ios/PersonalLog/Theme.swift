@@ -89,6 +89,32 @@ enum Tier {
         default: return "Likely"
         }
     }
+
+    /// The tier most rows of a list share (80 %+ of those with one), shown once over the list instead of on every row
+    /// (walkthrough e: 60 of 60 Habits rows each read "Best guess — could be noise").
+    static func common(_ tiers: [String?]) -> String? {
+        let t = tiers.compactMap { $0 }
+        guard t.count >= 3 else { return nil }
+        let top = Dictionary(grouping: t, by: { $0 }).max { $0.value.count < $1.value.count }
+        guard let top, Double(top.value.count) >= 0.8 * Double(t.count) else { return nil }
+        return top.key
+    }
+
+    /// The one line over a list whose rows mostly share a tier; rows with another tier keep their own label.
+    static func header(_ tier: String, count: Int, of total: Int) -> String {
+        let all = count == total
+        switch tier {
+        case "best guess":
+            return (all ? "All \(total) are best guesses" : "\(count) of \(total) are best guesses")
+                + ": none of these passes the evidence bar yet, so this ranks the strongest leads; each could be noise."
+                + (all ? "" : " Others are labeled.")
+        case "possible":
+            return (all ? "All \(total) are possible leads" : "\(count) of \(total) are possible leads")
+                + ": close to the evidence bar, not past it." + (all ? "" : " Others are labeled.")
+        default:
+            return (all ? "All \(total) pass the evidence bar (likely)." : "\(count) of \(total) pass the evidence bar (likely); others are labeled.")
+        }
+    }
 }
 
 struct TierPill: View {

@@ -152,14 +152,17 @@ struct ReportHome: View {
                     }
                 }
                 if !r.timing.isEmpty {
-                    Card(title: "Timing before bed") {
-                        ForEach(r.timing.prefix(10)) { t in
+                    // a tier most rows share is said once (Tier.common), the others keep theirs
+                    let shown = Array(r.timing.prefix(10)), ct = Tier.common(shown.map(\.tier))
+                    Card(title: "Timing before bed",
+                         intro: ct.map { c in Tier.header(c, count: shown.filter { $0.tier == c }.count, of: shown.count) }) {
+                        ForEach(shown) { t in
                             CardRow(route: .metric(t.target)) {
                                 Text("\(t.habit) \(Self.span(t))").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
                                 Muted(text: "\(r.name(t.target)) \(t.helps ? "better" : "worse"): "
                                       + "\(Units.signed(t.typical_effect ?? 0, r.metric(t.target)?.unit, weightUnit: r.weightUnit))"
                                       + " · typically \(t.typical_amount ?? "")"
-                                      + (t.tier.map { $0 == "likely" ? "" : " · \(Tier.words($0))" } ?? ""))
+                                      + (t.tier.map { $0 == "likely" || $0 == ct ? "" : " · \(Tier.words($0))" } ?? ""))
                             }
                         }
                     }

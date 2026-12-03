@@ -130,7 +130,8 @@ struct EntityEffectSheet: View {
                      : info.leans == "neutral" ? "No lean" : "No estimates yet")
                     .font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
                 Spacer()
-                if let c = info.confidence { Pill(text: c, kind: c == "strong" ? .good : c == "moderate" ? .info : .warn) }
+                if let tier = (data["extra"] as? [String: Any])?["tier"] as? String { TierPill(tier: tier) }
+                else if let c = info.confidence { Pill(text: c, kind: c == "strong" ? .good : c == "moderate" ? .info : .warn) }
             }
             if let s = info.score {
                 Muted(text: String(format: "%+.4f on your goal outcomes (in usual day-to-day swings), for a typical day's difference in it.", s)).padding(.top, 4)
@@ -190,8 +191,9 @@ struct EntityEffectSheet: View {
                     Text(String(format: "%+.2f swings", e)).font(.system(size: 13).monospacedDigit()).foregroundStyle(good ? Theme.good : Theme.warn)
                 }
             }
+            // P(real) when there is one; the q value isn't a chance of a fluke (q = 1 read "100% chance a fluke")
             Muted(text: [o["lever"] as? String,
-                         (o["q"] as? NSNumber).map { String(format: "%.0f%% chance a fluke (after testing many pairs)", $0.doubleValue * 100) },
+                         o["p_real"] == nil ? (o["q"] as? NSNumber).map { String(format: "q %.2f (after testing many pairs)", $0.doubleValue) } : nil,
                          (o["p_real"] as? NSNumber).map { String(format: "%.0f%% likely real", $0.doubleValue * 100) },
                          (o["n"] as? NSNumber).map { "\($0.intValue) days" }].compactMap { $0 }.joined(separator: " · "))
         }
@@ -356,6 +358,12 @@ struct RecsSectionView: View {
                     Card(title: "Ranking", intro: data["formula"] as? String) {
                         let items = data["items"] as? [[String: Any]] ?? []
                         if items.isEmpty { Muted(text: "Nothing to rank yet.") }
+                        if ranksLikeHabits, let ct = commonTier {
+                            let n = items.filter { $0["tier"] as? String == ct }.count
+                            Text(Tier.header(ct, count: n, of: items.count)).font(.system(size: 12))
+                                .foregroundStyle(ct == "likely" ? Theme.accent : Theme.muted)
+                                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
+                        }
                         if section == "habits" {
                             // one measure over many entities (each app's "Last Time to Bedtime") folds into one row
                             // headed by its best-placed member (feature request #61; families from the server)
@@ -461,6 +469,9 @@ struct RecsSectionView: View {
             }
     }
 
+    /// The tier most rows share (Tier.common), said once over the list.
+    private var commonTier: String? { Tier.common((data["items"] as? [[String: Any]] ?? []).map { $0["tier"] as? String }) }
+
     private var isMedia: Bool { !["habits", "food", "food_attributes", "supplements"].contains(section) }
     private var ranksLikeHabits: Bool { section == "habits" || section == "food_attributes" || section == "music" || section == "supplements" }
     /// The row's number is a signed effect (green helps / red hurts); not for a price.
@@ -508,7 +519,7 @@ struct RecsSectionView: View {
                                 .foregroundStyle(labelColor(l, x))
                                 .opacity(info.confidence == "weak" ? 0.7 : 1)
                         }
-                        if ranksLikeHabits, let tier = x["tier"] as? String {
+                        if ranksLikeHabits, let tier = x["tier"] as? String, tier != commonTier {   // the shared one is said once above
                             Text(Tier.words(tier)).font(.system(size: 11)).foregroundStyle(tier == "likely" ? Theme.accent : Theme.muted)
                         }
                         Muted(text: detail(x))
@@ -517,7 +528,10 @@ struct RecsSectionView: View {
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())
                             .foregroundStyle(valueColor(x))
-                        Text(info.confidence ?? "").font(.caption2).foregroundStyle(Theme.muted)
+                        // a row with a tier says its confidence that way; the score's own confidence would be a second scale
+                        if !(ranksLikeHabits && x["tier"] != nil) {
+                            Text(info.confidence ?? "").font(.caption2).foregroundStyle(Theme.muted)
+                        }
                     }
                 }
             }

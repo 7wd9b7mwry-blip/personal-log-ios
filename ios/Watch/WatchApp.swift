@@ -192,7 +192,7 @@ struct WatchSettingsView: View {
                 Toggle("Smart vibes", isOn: $mon.smartVibesOn)
                 Toggle("Chore buzz", isOn: $chores.buzz)
                 if let w = up.budget["window"] as? String, up.budgetMaxPriority < 5 {
-                    Text("Quiet now (\(w == "wind_down" ? "wind-down" : w)): only what matters more gets through; set in the phone app, Settings > Notifications.")
+                    Text("Quiet now (\(["wind_down": "wind-down", "work": "at work"][w] ?? w)): only what matters more gets through; set in the phone app, Settings > Notifications.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

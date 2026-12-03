@@ -3,7 +3,8 @@ import SwiftUI
 /// Log: training after a break (feature request 137, public.app_training -> analysis.training_today). A muscle group
 /// back after 7+ days off (and longer than its usual gap) at its usual volume: "Expect soreness in chest / quads
 /// through Fri" for 3 days, and before that group's next session ~70 % of the last top set, per exercise. Groups
-/// rested past their usual gap get the same lighter-return line. Hidden when there's nothing to say.
+/// rested past their usual gap get the same lighter-return line, folded into one tappable line. Hidden when there's
+/// nothing to say.
 struct TrainingSection: View {
     @EnvironmentObject var store: Store
     @State private var data: [String: Any] = [:]
@@ -21,11 +22,18 @@ struct TrainingSection: View {
                     Text(s["text"] as? String ?? "").font(.subheadline)
                 }
             }
-            ForEach(Array((showAll ? next : Array(next.prefix(4))).enumerated()), id: \.offset) { _, n in
-                row(n)
+            // one line until tapped (walkthrough e: 4 group rows + a button pushed the Log buttons down a screen)
+            if showAll {
+                ForEach(Array(next.enumerated()), id: \.offset) { _, n in row(n) }
             }
-            if next.count > 4 {
-                Button(showAll ? "Fewer" : "All \(next.count) groups") { showAll.toggle() }.font(.footnote)
+            if !next.isEmpty {
+                Button {
+                    showAll.toggle()
+                } label: {
+                    Label(showAll ? "Fewer" : "Lighter next session: " + next.map { ($0["group"] as? String ?? "").capitalized }
+                            .joined(separator: ", "), systemImage: showAll ? "chevron.up" : "chevron.down")
+                        .font(.footnote)
+                }
             }
         } header: {
             if !sore.isEmpty || !next.isEmpty { Text("Training") }
