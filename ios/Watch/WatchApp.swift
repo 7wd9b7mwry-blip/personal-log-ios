@@ -39,6 +39,7 @@ struct HomeView: View {
     @ObservedObject var up = Uploader.shared
     @ObservedObject var chores = ChoreAlerts.shared
     @ObservedObject var vibes = VibePlayer.shared
+    @ObservedObject var pacer = PacerPrompt.shared
     @ObservedObject var beacons = Beacons.shared
     @Environment(\.scenePhase) private var phase
 
@@ -77,6 +78,14 @@ struct HomeView: View {
                                 Button { mon.crDone() } label: { Label("Done", systemImage: "checkmark.circle") }
                             }
                         }
+                    }
+                }
+                if let o = pacer.showing {   // Labs 'breath_pacer_trial': tonight's breathing prompt
+                    Section {
+                        Text("Breathe with the taps, \(Int(o.minutes)) min").font(.headline)
+                        Text("In as the taps build, out as they fade").font(.footnote)
+                        Button { pacer.start() } label: { Label("Start", systemImage: "wind") }
+                        Button { pacer.skip() } label: { Label("Not tonight", systemImage: "xmark.circle") }
                     }
                 }
                 if let p = vibes.playing {

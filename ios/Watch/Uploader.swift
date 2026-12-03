@@ -191,6 +191,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
                 labs = l
                 UserDefaults.standard.set(l, forKey: "labs")
             }
+            PacerPrompt.shared.check()   // Labs 'breath_pacer_trial': tonight's breathing prompt (Pacer.swift)
             if let f = j["face"] as? [String: Any], f["error"] == nil,
                let fd = try? JSONSerialization.data(withJSONObject: f),
                var wf = try? JSONDecoder().decode(WatchFace.self, from: fd) {
