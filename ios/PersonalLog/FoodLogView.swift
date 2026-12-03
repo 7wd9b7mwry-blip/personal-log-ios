@@ -19,6 +19,7 @@ struct FoodSuggestion: Codable, Hashable, Identifiable {
     let kcal: Double
     let protein: Double
     let why: String
+    var health_score: FoodHealth? = nil   // food.health_score per serving
     var id: String { recipe }
 }
 
@@ -44,6 +45,7 @@ struct FoodDay: Codable {
         let protein: Double?
         let water_ml: Double?
         var cost: Double? = nil
+        var health_score: FoodHealth? = nil   // the recipe's predicted health per serving (food.health_score)
         let items: [Item]
         var id: String { log_id }
     }
@@ -66,7 +68,7 @@ struct FoodDay: Codable {
     let logs: [Log]
     var cost: Double? = nil                // the day's estimated cost
     var cost_priced_share: Double? = nil   // the share of its calories with a price
-    var cost_summary: [String: FoodCostPeriod]? = nil   // today's view: today, this / last month, 30 / 90 days
+    var cost_summary: [String: FoodCostPeriod]? = nil   // no longer sent (costs live in Food > Prices and Rankings > Food)
 
     func goal(_ k: String) -> Double? { target[k] ?? nil }
 }
@@ -166,14 +168,13 @@ struct FoodTodayView: View {
     @EnvironmentObject var store: Store
     @State private var editing = false
     @State private var amount: FoodAmountEdit?
-    @State private var pricing: FoodPriceEdit?
+    @State private var healthOpen: FoodHealthTarget?
     @State private var day = LogDay.today()
     @State private var other: FoodDay?   // a past day's log
 
     private var isToday: Bool { day == LogDay.today() }
     private var shown: FoodDay? { isToday ? store.foodDay : other }
 
-    /// "$30.26", or "$22.10 · 85% priced" when some of the day's calories have no price.
     private func tdeeText(_ t: FoodDay.TDEE) -> String {
         var s: String = "Our estimate: you burn about \(Int(t.baseline)) kcal on a typical day (\(Int(t.expenditure)) with today's activity so far)"
         if let w = t.weight_trend_lb { s += ", weight trend \(Fmt.amount(w)) lb" }
@@ -184,11 +185,6 @@ struct FoodTodayView: View {
             s += ")."
         }
         return s
-    }
-
-    private func costText(_ cost: Double, share: Double?) -> String {
-        guard let share, share < 0.995 else { return Fmt.usd(cost) }
-        return Fmt.usd(cost) + " · \(Int((share * 100).rounded()))% priced"
     }
 
     private func reload() async {
@@ -220,9 +216,6 @@ struct FoodTodayView: View {
                     if let w = d.totals["water_ml"], w > 0 {
                         LabeledContent("Water (from recipes)") { Text("\(Fmt.amount((w / 29.5735).rounded())) fl oz") }
                     }
-                    if let c = d.cost, !d.logs.isEmpty {
-                        LabeledContent("Cost (estimated)") { Text(costText(c, share: d.cost_priced_share)) }
-                    }
                 } footer: {
                     if let t = d.tdee {
                         Text(tdeeText(t))
@@ -243,9 +236,19 @@ struct FoodTodayView: View {
                     }
                 }
             }
-            Section("Logged") {
+            Section {
                 ForEach(shown?.logs ?? []) { l in
                     DisclosureGroup {
+                        if let h = l.health_score {
+                            Button { healthOpen = FoodHealthTarget(title: l.recipe ?? "", health: h, servings: l.servings ?? 1) } label: {
+                                HStack {
+                                    Text("Health a serving").foregroundStyle(Color.primary)
+                                    Spacer()
+                                    HealthBadge(health: h, label: false)
+                                    Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                         ForEach(l.items) { it in
                             HStack {
                                 if it.kind == "water" {
@@ -258,12 +261,7 @@ struct FoodTodayView: View {
                                         Text("\(Fmt.amount(it.count ?? 0)) × \(it.serving ?? "")").font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
-                                    VStack(alignment: .trailing) {
-                                        Text(it.energy.map { "\(Int($0)) kcal" } ?? "?").foregroundStyle(.secondary)
-                                        if it.kind == "food" {
-                                            Text(it.cost.map { Fmt.usd($0) } ?? "no price").font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
+                                    Text(it.energy.map { "\(Int($0)) kcal" } ?? "?").foregroundStyle(.secondary)
                                 }
                             }
                             .swipeActions {
@@ -274,9 +272,6 @@ struct FoodTodayView: View {
                                     Button("Edit") {
                                         amount = FoodAmountEdit(title: it.title ?? "", unit: it.serving ?? "", value: c, entry: it.id)
                                     }.tint(.blue)
-                                }
-                                if it.kind == "food", let t = it.title {
-                                    Button("Price") { pricing = FoodPriceEdit(title: t) }.tint(.green)
                                 }
                             }
                         }
@@ -290,7 +285,7 @@ struct FoodTodayView: View {
                             Spacer()
                             VStack(alignment: .trailing) {
                                 Text("\(Int(l.energy ?? 0)) kcal").foregroundStyle(.secondary)
-                                if let c = l.cost, c > 0 { Text(Fmt.usd(c)).font(.caption).foregroundStyle(.secondary) }
+                                if let h = l.health_score { HealthBadge(health: h) }
                             }
                         }
                     }
@@ -303,13 +298,9 @@ struct FoodTodayView: View {
                         }.tint(.blue)
                     }
                 }
+            } header: { Text("Logged") } footer: {
+                if shown?.logs.contains(where: { $0.health_score != nil }) == true { Text(FoodHealth.explainer) }
             }
-            Section {
-                if let sum = shown?.cost_summary {
-                    ForEach(shownFoodCostPeriods(sum, today: false), id: \.key) { p in FoodCostPeriodRow(name: p.name, period: p.period) }
-                }
-                NavigationLink { FoodPricesView() } label: { Label("Prices and good value", systemImage: "dollarsign.circle") }
-            } header: { Text("Food cost") } footer: { Text("Estimated, from a price per food; edit one to use your own.") }
         }
         .overlay {
             if !isToday && (shown?.logs.isEmpty ?? true) {
@@ -325,7 +316,7 @@ struct FoodTodayView: View {
         .sheet(item: $amount, onDismiss: { Task { await reload() } }) { a in
             FoodAmountView(edit: a, mirror: shown?.mirror_macrofactor ?? false)
         }
-        .sheet(item: $pricing, onDismiss: { Task { await reload() } }) { p in FoodPriceView(edit: p) }
+        .sheet(item: $healthOpen) { t in FoodHealthSheet(title: t.title, health: t.health, servings: t.servings) }
         .refreshable { await reload() }
         .task(id: day) { await reload() }
     }

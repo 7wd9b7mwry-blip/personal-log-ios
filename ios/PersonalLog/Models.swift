@@ -91,6 +91,7 @@ struct Recipe: Codable, Hashable {
     var score: Double?        // how much it is used lately (recency-weighted logs, macrofactor.recipe_score)
     var prompt: String?       // the recipe's own "how many" question (e.g. How many waffles?)
     var cost: RecipeCost?     // one serving's estimated cost (food.recipe_cost)
+    var health_score: FoodHealth?   // predicted health per serving (food.health_score); nil = not scored yet
     let items: [RecipeItem]
 }
 

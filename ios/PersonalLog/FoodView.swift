@@ -10,6 +10,7 @@ struct FoodView: View {
     @State private var openMore: Set<String> = []
     @State private var effects: [String: EffectInfo] = [:]   // recipe -> its effect badge (app_entity_badges 'food')
     @State private var effectOpen: EffectTarget?
+    @State private var healthOpen: FoodHealthTarget?
 
     var embedded = false   // a category of the Log tab (pushed there), not a tab of its own
 
@@ -23,6 +24,7 @@ struct FoodView: View {
         .sheet(item: $chosen) { c in RecipeSheet(name: c.name, startServings: c.servings) }
         .sheet(isPresented: $askAI) { AskAIView(kind: "food") { await store.refresh() } }
         .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
+        .sheet(item: $healthOpen) { t in FoodHealthSheet(title: t.title, health: t.health) }
     }
 
     /// The food screen; inside Log (embedded) it rides Log's navigation, on its own it has its own.
@@ -32,7 +34,9 @@ struct FoodView: View {
             StatusLine()
             List {
                 if search.isEmpty {
-                    Section { NavigationLink { FoodTodayView() } label: { FoodTodayRow() } }
+                    Section { NavigationLink { FoodTodayView() } label: { FoodTodayRow() } } footer: {
+                        Text(FoodHealth.explainer)
+                    }
                     if store.foodSuggest.isEmpty, let left = store.foodDay?.left["energy"], left <= 0 {
                         // nothing fits what's left (feature request #60): say so rather than hide the section
                         Section("Suggested next") {
@@ -48,6 +52,7 @@ struct FoodView: View {
                                         Text(s.servings == 1 ? s.recipe : "\(s.recipe) x\(Fmt.amount(s.servings))")
                                             .foregroundStyle(Color.primary)
                                         Text(s.why).font(.caption).foregroundStyle(.secondary)
+                                        if let h = s.health_score ?? store.recipes.recipes[s.recipe]?.health_score { HealthBadge(health: h) }
                                     }
                                 }
                             }
@@ -63,6 +68,8 @@ struct FoodView: View {
                             }
                         }
                     }
+                    // costs live in Prices and Rankings > Food, not in the log (user, 2026-12-02)
+                    NavigationLink { FoodPricesView() } label: { Label("Prices and good value", systemImage: "dollarsign.circle") }
                 } else {
                     ForEach(store.recipes.sections(matching: search), id: \.0) { category, names in
                         Section(category) { ForEach(names, id: \.self) { row($0) } }
@@ -163,9 +170,7 @@ struct FoodView: View {
                 // which way it leans for my goal outcomes, only when it leans (hold: what it helps and hurts)
                 if let e = effects[name], e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
                 Spacer()
-                if let c = store.recipes.recipes[name]?.cost?.cost, c > 0 {
-                    Text(Fmt.usd(c)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                }
+                if let h = store.recipes.recipes[name]?.health_score { HealthBadge(health: h, label: false) }
                 if store.recipes.recipes[name]?.items.contains(where: { $0.kind == "water" }) == true {
                     Image(systemName: "drop.fill").foregroundStyle(.blue)
                 }
@@ -175,6 +180,11 @@ struct FoodView: View {
         .contextMenu {
             Button("What it does for me", systemImage: "heart.text.square") {
                 effectOpen = EffectTarget(kind: "food", key: name, title: name)
+            }
+            if let h = store.recipes.recipes[name]?.health_score {
+                Button("Health score: what helps and hurts", systemImage: "list.bullet") {
+                    healthOpen = FoodHealthTarget(title: name, health: h)
+                }
             }
         }
     }
@@ -210,19 +220,7 @@ struct RecipeSheet: View {
                     }
                 }
                 Section { preview }
-                if let c = recipe?.cost, let one = c.cost, one > 0 {
-                    Section {
-                        LabeledContent("This log") { Text(Fmt.usd(one * servings)) }
-                        LabeledContent("A serving") {
-                            Text(Fmt.usd(one) + (c.per_100kcal.map { " · \(Fmt.usd($0)) / 100 kcal" } ?? ""))
-                        }
-                        if let u = c.usual_servings, u != 1 {
-                            LabeledContent("As usually logged (\(Fmt.amount(u)))") { Text(Fmt.usd(one * u)) }
-                        }
-                    } header: { Text("Cost (estimated)") } footer: {
-                        if let n = c.unpriced, n > 0 { Text("\(n) of its foods have no price yet (Food > Today > Prices).") }
-                    }
-                }
+                if let h = recipe?.health_score { FoodHealthSection(health: h, servings: servings) }
                 Section("Logs") {
                     ForEach(Array((recipe?.items ?? []).enumerated()), id: \.offset) { _, it in
                         line(it)

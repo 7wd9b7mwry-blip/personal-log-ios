@@ -605,7 +605,8 @@ struct RecsSectionView: View {
             return parts.joined(separator: " · ")
         }
         if section == "food" {
-            return [(x["why"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+            return [FoodHealth(x["health_score"]).map { "health a serving " + $0.short + ($0.low ? " (research only)" : "") },
+                    (x["why"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                     num(x, "research_per_100kcal").map { String(format: "research %+.4f", $0) },
                     (x["research_top"] as? [[String: Any]])?.first.flatMap { $0["attr"] as? String }.map { "mostly " + $0 },
                     num(x, "per_100kcal").map { String(format: "$%.2f / 100 kcal", $0) },
