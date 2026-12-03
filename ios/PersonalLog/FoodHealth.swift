@@ -17,7 +17,8 @@ struct FoodHealth: Codable, Hashable {
     var kcal: Double? = nil
     let word: String          // better | typical | worse: against the spread of the recipes I've logged
     var phrase: String? = nil // "better than most of your foods" / "typical of your foods" / "worse than most of your foods"
-    var median: Double? = nil // the median logged recipe's score
+    var median: Double? = nil // the median logged recipe's score, on the scale it was judged on
+    var judged: String? = nil // "per 100 kcal" (food quality, so a big meal isn't better for its size) | "per serving" (no calories)
     var basis: String? = nil  // research only | research + my data
     var confidence: String? = nil   // low (research only) | weak | moderate | strong
     var parts: [Part]? = nil
@@ -39,7 +40,7 @@ struct FoodHealth: Codable, Hashable {
     var helping: [Part] { (parts ?? []).filter { $0.effect > 0 } }
     var hurting: [Part] { (parts ?? []).filter { $0.effect < 0 } }
 
-    static let explainer = "Health = predicted change in your goal outcomes from one serving (SD, + = better), from what the food is made of: published research per component, plus your own data once the food model predicts days it hasn't seen. Better / worse = in the top / bottom quarter of the foods you log and clearly away from the middle; else typical. Faded = research only (low confidence). Open a food for what helps and hurts."
+    static let explainer = "Health = predicted change in your goal outcomes from one serving (SD, + = better), from what the food is made of: published research per component, plus your own data once the food model predicts days it hasn't seen. Better / worse = per 100 kcal (quality, not size), in the top / bottom quarter of the foods you log and clearly away from the middle; else typical. Faded = research only (low confidence). Open a food for what helps and hurts."
 }
 
 /// "health +0.002 · good" (faded when only research supports it).
@@ -66,7 +67,7 @@ struct FoodHealthSection: View {
             LabeledContent("A serving") { HealthBadge(health: health, label: false) }
             if let p = health.phrase {
                 LabeledContent("Compared with your foods") {
-                    Text(p + (health.median.map { String(format: " (middle %+.3f)", $0) } ?? "")).foregroundStyle(health.color)
+                    Text(p + (health.median.map { String(format: " (%@ middle %+.4f)", health.judged ?? "", $0) } ?? "")).foregroundStyle(health.color)
                 }
             }
             if servings != 1 {
