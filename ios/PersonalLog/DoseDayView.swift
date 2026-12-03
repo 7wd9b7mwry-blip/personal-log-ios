@@ -12,6 +12,29 @@ struct DoseDay: Codable {
     let day: String
     let today: Bool
     let items: [DoseItem]
+    let confirm: [DoseConfirm]?   // open questions about too-long sensor opens (any day, last 30)
+}
+
+/// A bottle / box off its sensor longer than the long-open limit (6 h) isn't logged as a dose (it usually fell); the
+/// sensor asks instead (events.dose_confirm): "Supplement box was off its sensor 12:12 PM-11:33 PM. Did you take
+/// Night Supplements at 11:33 PM?" Yes logs it at that time, Different time at the one picked, No (or no answer)
+/// leaves it not counted. public.app_dose_confirm.
+struct DoseConfirm: Codable, Hashable, Identifiable {
+    struct Item: Codable, Hashable, Identifiable {
+        let name: String
+        let at: Date
+        let edge: String     // on: the dose the open began; off: the one at the box's return
+        let open: Bool       // still to answer (not logged, skipped or answered)
+        var id: String { name + "|" + edge }
+        var time: String { at.formatted(.dateTime.month(.abbreviated).day().hour().minute()) }
+    }
+
+    let id: Int
+    let label: String?
+    let question: String
+    let items: [Item]
+
+    var openItems: [Item] { items.filter(\.open) }
 }
 
 struct DoseItem: Codable, Hashable, Identifiable {
@@ -95,6 +118,7 @@ struct DoseItem: Codable, Hashable, Identifiable {
         case "sensor": return "sensor"
         case "manual": return "by hand"
         case "app": return "Log button"
+        case "muse": return "Muse"
         case let x: return x
         }
     }
@@ -177,6 +201,22 @@ final class DoseModel: ObservableObject {
         }
     }
 
+    /// Answers one question: [{name, edge, answer: yes | no | at, at}].
+    @discardableResult
+    func confirm(_ api: API, _ id: Int, answers: [[String: Any]]) async -> String? {
+        do {
+            _ = try await api.rpc("app_dose_confirm", json: ["p_id": id, "p_answers": answers])
+            note = nil
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            await load(api, day: day)
+            return nil
+        } catch {
+            let e = APIError.describe(error)
+            self.error = e
+            return e
+        }
+    }
+
     @discardableResult
     func skip(_ api: API, _ item: DoseItem, reason: String?, undo: Bool = false) async -> String? {
         var args: [String: Any] = ["p_name": item.name, "p_undo": undo]
@@ -244,6 +284,7 @@ struct SupplementsSection: View {
     var body: some View {
         // "Today's doses", not "Supplements": the Log tab also has a Supplements button group (walkthrough 2026-12-03)
         Section("Today's doses") {
+            ForEach(model.data?.confirm ?? []) { c in DoseConfirmRow(c: c, model: model) }
             ForEach((model.data?.items ?? []).filter { $0.slot != nil }) { item in
                 DoseLine(item: item, title: item.short, times: true,
                          log: {
@@ -294,6 +335,11 @@ struct DoseDayView: View {
             }
             if let note = model.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
             if let error = model.error { Text(error).font(.footnote).foregroundStyle(.red) }
+            if let cs = model.data?.confirm, !cs.isEmpty {
+                Section("Did you take it?") {
+                    ForEach(cs) { c in DoseConfirmRow(c: c, model: model) }
+                }
+            }
             if isToday { QuickDoseSection(names: (model.data?.items ?? []).map(\.name)) }
             ForEach(model.data?.items ?? []) { item in
                 Section {
@@ -487,5 +533,107 @@ struct DosePartSheet: View {
                 set: { on in
                     if on { left.remove(key) } else { left.insert(key) }
                 })
+    }
+}
+
+/// One sensor question: the text, and Yes / No / Different time… (one dose asked), or Answer… (two).
+struct DoseConfirmRow: View {
+    @EnvironmentObject var store: Store
+    let c: DoseConfirm
+    @ObservedObject var model: DoseModel
+    @State private var answering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(c.question, systemImage: "questionmark.circle").font(.subheadline)
+            HStack {
+                if c.openItems.count == 1, let i = c.openItems.first {
+                    Button("Yes") { send([answer(i, "yes")]) }.buttonStyle(.borderedProminent)
+                    Button("No") { send([answer(i, "no")]) }.buttonStyle(.bordered)
+                    Button("Other time…") { answering = true }.buttonStyle(.bordered)
+                } else {
+                    Button("Answer…") { answering = true }.buttonStyle(.borderedProminent)
+                }
+            }
+            .controlSize(.small)
+        }
+        .sheet(isPresented: $answering) {
+            DoseConfirmSheet(c: c) { a in await model.confirm(API(creds: store.creds), c.id, answers: a) }
+        }
+    }
+
+    private func answer(_ i: DoseConfirm.Item, _ a: String) -> [String: Any] {
+        ["name": i.name, "edge": i.edge, "answer": a]
+    }
+
+    private func send(_ a: [[String: Any]]) {
+        Task { await model.confirm(API(creds: store.creds), c.id, answers: a) }
+    }
+}
+
+/// Each asked dose: Yes (at the sensor's time) / No / Different time. Unanswered ones stay asked.
+struct DoseConfirmSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let c: DoseConfirm
+    let save: ([[String: Any]]) async -> String?
+    @State private var choice: [String: String] = [:]
+    @State private var times: [String: Date] = [:]
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+                Section {
+                    Text(c.question).font(.footnote)
+                } footer: {
+                    Text("Too long off its sensor usually means it fell, so nothing is counted unless you say so.")
+                }
+                ForEach(c.openItems) { i in
+                    Section(i.name) {
+                        Picker("Taken?", selection: pick(i)) {
+                            Text("Choose").tag("")
+                            Text("Yes, " + i.time).tag("yes")
+                            Text("No").tag("no")
+                            Text("Different time").tag("at")
+                        }
+                        .pickerStyle(.menu)
+                        if choice[i.id] == "at" {
+                            DatePicker("Taken at", selection: when(i), in: ...Date())
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Did you take it?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        busy = true
+                        let a: [[String: Any]] = c.openItems.compactMap { i in
+                            guard let v = choice[i.id], !v.isEmpty else { return nil }
+                            var x: [String: Any] = ["name": i.name, "edge": i.edge, "answer": v]
+                            if v == "at" { x["at"] = Fmt.iso(times[i.id] ?? i.at) }
+                            return x
+                        }
+                        Task {
+                            if let e = await save(a) { error = e; busy = false } else { dismiss() }
+                        }
+                    }
+                    .disabled(busy || choice.values.allSatisfy { $0.isEmpty })
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func pick(_ i: DoseConfirm.Item) -> Binding<String> {
+        Binding(get: { choice[i.id] ?? "" }, set: { choice[i.id] = $0 })
+    }
+
+    private func when(_ i: DoseConfirm.Item) -> Binding<Date> {
+        Binding(get: { times[i.id] ?? min(i.at, Date()) }, set: { times[i.id] = $0 })
     }
 }
