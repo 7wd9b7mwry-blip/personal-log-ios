@@ -25,6 +25,43 @@ struct TonightSleepSection: View {
     private var dur: [String: Any] { data["duration"] as? [String: Any] ?? [:] }
     private var fc: [String: Any]? { data["forecast"] as? [String: Any] }
     private var actions: [[String: Any]] { data["actions"] as? [[String: Any]] ?? [] }
+    private var wp: [String: Any]? { data["wake_plan"] as? [String: Any] }
+
+    /// Office / WFH / day off for the morning the wake-up is for ("auto" = the usual for that weekday)
+    private var dayType: Binding<String> {
+        Binding(
+            get: { wp?["day_type_source"] as? String == "you" ? (wp?["day_type"] as? String ?? "auto") : "auto" },
+            set: { v in
+                guard let day = wp?["day"] as? String else { return }
+                Task {
+                    do {
+                        _ = try await API(creds: store.creds).rpc("app_day_plan_set", json: ["p_day": day, "p_type": v])
+                        await load()
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+            })
+    }
+
+    /// whether the alarm follows the suggestion (Labs > Alarm from tomorrow's calendar)
+    private var alarmNote: String? {
+        guard let wp else { return nil }
+        let moved = (wp["moved_min"] as? NSNumber)?.intValue ?? 0
+        let oneOff = wp["one_off"] as? [String: Any]
+        if let t = wp["applied_time"] as? String, oneOff?["on"] as? Bool == true {
+            return "Alarm set to \(Self.clock(t)) (Labs: alarm from tomorrow's calendar)."
+        }
+        if oneOff?["on"] as? Bool == true, let t = oneOff?["time"] as? String {
+            return "Your one-off alarm \(Self.clock(t)) stays."
+        }
+        if moved >= 10, let s = wp["schedule"] as? String {
+            return wp["lab"] as? String == "set"
+                ? "The alarm moves from \(s) in the evening."
+                : "Your alarm is still \(s). Labs > Alarm from tomorrow's calendar can set it."
+        }
+        return nil
+    }
 
     var body: some View {
         Section {
@@ -36,6 +73,18 @@ struct TonightSleepSection: View {
                         Text(line.0).font(.headline)
                         Text(line.1).font(.subheadline).foregroundStyle(.secondary)
                     }
+                }
+                // tomorrow's wake-up from the calendar and office plan (#147; analysis.calendar_wake)
+                if let wp, let head = wp["headline"] as? String {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label(head, systemImage: "alarm").font(.subheadline.weight(.semibold))
+                        if let r = wp["reason"] as? String { Text(r).font(.caption).foregroundStyle(.secondary) }
+                        if let b = wp["bed_text"] as? String { Text(b).font(.caption).foregroundStyle(.secondary) }
+                        if let n = alarmNote { Text(n).font(.caption2).foregroundStyle(.secondary) }
+                    }
+                    PickerRow(label: "\(wp["weekday"] as? String ?? "Tomorrow")", selection: dayType, options: [
+                        ("auto", wp["day_type_source"] as? String == "you" ? "Usual" : "Usual (\(wp["day_type"] as? String ?? "?"))"),
+                        ("Office", "Office"), ("WFH", "WFH"), ("Off", "Day off")])
                 }
                 if let f = forecastLine {
                     VStack(alignment: .leading, spacing: 3) {
