@@ -20,6 +20,7 @@ struct FindView: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 14) {
+                            FindTagsCard()   // where each tagged item was last heard (#148)
                             RetraceCard()
                             Card(title: "Find something", intro: "Search with the camera: the PC spots what you describe (and, if you add one, matches a photo) and buzzes when it sees it.") {
                                 VStack(alignment: .leading, spacing: 10) {
