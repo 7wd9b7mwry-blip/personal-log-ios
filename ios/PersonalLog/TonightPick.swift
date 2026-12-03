@@ -12,6 +12,11 @@ struct TonightSection: View {
     @State private var error: String?
 
     private var pick: [String: Any]? { data["pick"] as? [String: Any] }
+    /// Solo / Co-op (the user, 2026-12-02): co-op limits games to couch co-op / split screen; sticks until changed
+    private var coop: Binding<String> {
+        Binding(get: { data["company"] as? String == "together" ? "together" : "alone" },
+                set: { v in Task { await load(v) } })
+    }
 
     var body: some View {
         Section {
@@ -32,6 +37,7 @@ struct TonightSection: View {
             } else if let error {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
+            PickerRow(label: "Playing", selection: coop, options: [("alone", "Solo"), ("together", "Co-op")])
         } header: {
             Text("Suggested for tonight")
         }
@@ -55,9 +61,11 @@ struct TonightSection: View {
         return parts.joined(separator: " · ")
     }
 
-    private func load() async {
+    private func load(_ mode: String? = nil) async {
         do {
-            let d = try await API(creds: store.creds).rpc("app_tonight_pick", json: [String: Any]())
+            var args: [String: Any] = [:]
+            if let mode { args["p_company"] = mode }
+            let d = try await API(creds: store.creds).rpc("app_tonight_pick", json: args)
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
