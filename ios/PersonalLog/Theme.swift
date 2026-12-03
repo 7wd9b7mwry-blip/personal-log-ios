@@ -79,6 +79,23 @@ struct Pill: View {
     }
 }
 
+/// A list item's confidence tier (analysis/recommend.py, entity_effects.py, week_changes.py): likely passes the
+/// evidence bar; possible and best guess are the strongest leads shown when few pass (lists rank and label, never hide).
+enum Tier {
+    static func words(_ tier: String?) -> String {
+        switch tier {
+        case "possible": return "Possible"
+        case "best guess": return "Best guess — could be noise"
+        default: return "Likely"
+        }
+    }
+}
+
+struct TierPill: View {
+    let tier: String
+    var body: some View { Pill(text: Tier.words(tier), kind: tier == "likely" ? .info : .warn) }
+}
+
 struct Badge: View {
     let robust: Bool
     var strongLabel = "robust"

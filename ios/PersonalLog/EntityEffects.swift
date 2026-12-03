@@ -508,6 +508,9 @@ struct RecsSectionView: View {
                                 .foregroundStyle(labelColor(l, x))
                                 .opacity(info.confidence == "weak" ? 0.7 : 1)
                         }
+                        if ranksLikeHabits, let tier = x["tier"] as? String {
+                            Text(Tier.words(tier)).font(.system(size: 11)).foregroundStyle(tier == "likely" ? Theme.accent : Theme.muted)
+                        }
                         Muted(text: detail(x))
                     }
                     Spacer()

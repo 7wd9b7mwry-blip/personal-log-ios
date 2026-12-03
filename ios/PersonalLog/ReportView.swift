@@ -158,7 +158,8 @@ struct ReportHome: View {
                                 Text("\(t.habit) \(Self.span(t))").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
                                 Muted(text: "\(r.name(t.target)) \(t.helps ? "better" : "worse"): "
                                       + "\(Units.signed(t.typical_effect ?? 0, r.metric(t.target)?.unit, weightUnit: r.weightUnit))"
-                                      + " · typically \(t.typical_amount ?? "")")
+                                      + " · typically \(t.typical_amount ?? "")"
+                                      + (t.tier.map { $0 == "likely" ? "" : " · \(Tier.words($0))" } ?? ""))
                             }
                         }
                     }
@@ -741,7 +742,8 @@ struct TryRow: View {
         let u = t.unit ?? r.metric(t.lever)?.unit
         HStack(spacing: 6) {
             Text("\(t.more ? "More" : "Less") \(r.name(t.lever))").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-            Badge(robust: t.robust, strongLabel: "stronger evidence")
+            if t.robust || t.tier == nil { Badge(robust: t.robust, strongLabel: "stronger evidence") }
+            else { TierPill(tier: t.tier ?? "likely") }
         }
         Muted(text: "Aim \(Units.span(t.aim.first ?? nil, t.aim.last ?? nil, u, weightUnit: r.weightUnit))"
               + " \(Self.per(t.horizon)) · your usual \(Units.format(t.usual, u, weightUnit: r.weightUnit))")

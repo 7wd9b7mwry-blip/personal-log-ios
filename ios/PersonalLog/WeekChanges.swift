@@ -74,7 +74,7 @@ struct WeekChangeRow: View {
             }
             if showLinks {
                 ForEach(Array((item["links"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, l in
-                    Text("Goes with: " + (l["text"] as? String ?? "")).font(.system(size: 13)).foregroundStyle(Theme.sub)
+                    Text(((l["possible"] as? Bool) == true ? "" : "Goes with: ") + (l["text"] as? String ?? "")).font(.system(size: 13)).foregroundStyle(Theme.sub)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let note = item["links_note"] as? String { Muted(text: note).font(.system(size: 12)) }

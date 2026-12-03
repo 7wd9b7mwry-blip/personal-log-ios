@@ -326,6 +326,7 @@ struct RTry: Codable, Hashable, Identifiable {
     var usual: Double?
     var unit: String?   // share_of_days for a yes / no lever, else the lever's own
     let robust: Bool
+    var tier: String?   // likely | possible | best guess (nil: from before tiers, read as likely)
     var targets: [RTarget] = []
     var costs: [RTarget] = []
     var id: String { "\(lever)-\(more)-\(horizon)" }
@@ -341,6 +342,7 @@ struct RTiming: Codable, Hashable, Identifiable {
     let helps: Bool
     var q: Double?
     var n_span: Int?
+    var tier: String?
     var id: String { "\(habit)-\(target)-\(span_from ?? 0)" }
 }
 
