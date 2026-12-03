@@ -31,6 +31,7 @@ struct ReportView: View {
                 case .analysis: AnalysisView()
                 case .recommendations: WatchedView(embedded: true)
                 case .rankings: RankingsView()
+                case .weekChanges: WeekChangesView()
                 case .news: NewsView(data: NewsData(news), reload: load)
                 case let .newsTopic(p): NewsTopicView(data: NewsData(news), page: p, reload: load)
                 default:
@@ -137,6 +138,7 @@ struct ReportHome: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 14) {
+                WeekChangesCard()   // the week vs the 4 weeks before (WeekChanges.swift, public.app_week_changes)
                 InsightCard(page: .home, auto: true, title: "Worth a look")
                 PredictionsCard()   // risk forecasts (Predictions.swift, public.app_predictions)
                 FocusListCard()

@@ -453,6 +453,7 @@ enum Route: Hashable {
     case causal(Int?)   // a focused report's map, nil: the key metrics'
     case analysis, recommendations, rankings, news   // the Report tab's reports
     case newsTopic(String)                 // a Daily News topic ("news:<key>")
+    case weekChanges                       // Report > Analysis: the weekly "What changed" details
 
     init?(url: URL) {
         guard url.scheme == "pdb" else { return nil }
