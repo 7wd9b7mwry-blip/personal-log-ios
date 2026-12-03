@@ -795,7 +795,8 @@ struct SuggestionView: View {
             Muted(text: "\(Units.signed(x.expected ?? 0, unit, weightUnit: r.weightUnit)) expected"
                   + Self.likely(x.expected_ci, unit, r.weightUnit) + " · "
                   + ReportData.chance(x.p ?? 1)
-                  + (x.trend.map { " · \($0)" } ?? ""))
+                  + (x.trend.map { " · \($0)" } ?? "")
+                  + (x.shared_cause == true ? " · may be a shared cause" : ""))
         }
     }
 }

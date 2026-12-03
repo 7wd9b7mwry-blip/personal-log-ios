@@ -86,6 +86,10 @@ struct TonightSleepSection: View {
                         ("auto", wp["day_type_source"] as? String == "you" ? "Usual" : "Usual (\(wp["day_type"] as? String ?? "?"))"),
                         ("Office", "Office"), ("WFH", "WFH"), ("Off", "Day off")])
                 }
+                // your heart-rate low point from the 3-day rhythm fit (#167; analysis.hr_low_point)
+                if let hl = (data["hr_low"] as? [String: Any])?["text"] as? String {
+                    Label(hl, systemImage: "heart").font(.caption).foregroundStyle(.secondary)
+                }
                 if let f = forecastLine {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(f.0).font(.subheadline)

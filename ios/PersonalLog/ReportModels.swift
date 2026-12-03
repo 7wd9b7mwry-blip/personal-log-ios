@@ -316,6 +316,8 @@ struct RTarget: Codable, Hashable {
     var support: [String]?
     var trend: String?
     var percent: Bool?
+    /// its negative control (#164: the habit the day after the outcome) is as large: "may be a shared cause"
+    var shared_cause: Bool?
 }
 
 struct RTry: Codable, Hashable, Identifiable {

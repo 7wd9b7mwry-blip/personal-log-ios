@@ -45,6 +45,9 @@ final class Monitor: NSObject, ObservableObject {
     // Labs 'watch_buzz_trial': each bout gets Light, Firm or Strong at random (nil: the picker's strength), so the
     // daily run can compare them like the vibe trials (analysis/vibe_trials.py)
     private var boutStrength: BuzzStrength?
+    /// Labs 'habit_buzz_trial' option 'mrt' (#165): this episode's draw (id, p, buzz / silent / unavailable), logged
+    /// on its start, end and alerts so analysis/habit_mrt.py can pair them offline
+    private var mrt: (id: String, p: Double, arm: String)?
     private var lastEpisodeEndMs = Int.min / 2
     /// Habit buzzes in the last hour, for the shared budget's habit_per_hour (Uploader.budget)
     private var buzzTimes: [Date] = []
@@ -240,10 +243,16 @@ final class Monitor: NSObject, ObservableObject {
                 }
                 var f: [String: Any] = ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence]
                 if let w = lastWindow { f["features"] = w }
+                mrt = drawMrt()
+                if let m = mrt {
+                    f["mrt"] = m.id; f["mrt_p"] = m.p; f["mrt_arm"] = m.arm; f["mrt_avail"] = m.arm == "unavailable" ? 0 : 1
+                }
                 record("episode_start", f)
             case .end:
                 lastEpisodeEndMs = t
-                record("episode_end", ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence])
+                var f: [String: Any] = ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence]
+                if let m = mrt { f["mrt"] = m.id }
+                record("episode_end", f)
             default: break
             }
         }
@@ -268,12 +277,35 @@ final class Monitor: NSObject, ObservableObject {
         return arm
     }
 
+    /// Labs 'habit_buzz_trial' option 'mrt' (#165): the poll's buzz probability per episode (0: off). Never with the
+    /// week blocks: one Lab value picks one design, and a week arm still held offline wins.
+    private var mrtP: Double {
+        guard buzzArm == nil, let p = Double(Uploader.shared.labs["habit_mrt_p"] ?? ""), p > 0, p < 1 else { return 0 }
+        return p
+    }
+
+    /// At an episode start: buzz with probability p or stay silent, drawn only when a buzz could play (habit buzz on,
+    /// not quiet, inside the budget, under the bout cap); otherwise 'unavailable' (logged, not a decision point).
+    private func drawMrt() -> (id: String, p: Double, arm: String)? {
+        let p = mrtP
+        guard p > 0 else { return nil }
+        buzzTimes.removeAll { Date().timeIntervalSince($0) > 3600 }
+        let up = Uploader.shared
+        let canBuzz = vibrate && quietReason == nil && up.budgetMaxPriority >= 3
+            && buzzTimes.count < (up.budgetInt("habit_per_hour") ?? 120)
+            && !(up.labs["habit_bouts"] == "on" && boutBuzzes >= boutMaxBuzzes)
+        let arm = canBuzz ? (Double.random(in: 0..<1) < p ? "buzz" : "silent") : "unavailable"
+        return (String(Int(Date().timeIntervalSince1970 * 1000)), p, arm)
+    }
+
     private func alert(_ level: Int, region: HabitRegion, t: Int) {
         let arm = buzzArm
-        if let why = quietReason ?? (arm == "silent" ? "trial_silent" : nil) {   // still logged, so the episode counts; no buzz
+        let mrtSilent = mrt?.arm == "silent" ? "mrt_silent" : nil
+        if let why = quietReason ?? (arm == "silent" ? "trial_silent" : mrtSilent) {   // still logged, so the episode counts; no buzz
             lastAlertRegion = region
             var f: [String: Any] = ["level": level, "region": region.name, "why": why]
             if let arm { f["arm"] = arm }
+            if let m = mrt { f["mrt"] = m.id }
             record("alert_quiet", f)
             return
         }
@@ -314,6 +346,7 @@ final class Monitor: NSObject, ObservableObject {
         if bouts { f["bout_buzz"] = n }
         if boutStrength != nil { f["trial"] = 1 }
         if let arm { f["arm"] = arm }
+        if let m = mrt { f["mrt"] = m.id }
         record("alert", f)
         if arm == "buzz_cr" && n == 1 {   // the bout's first buzz: the competing response, once
             let text = Uploader.shared.labs["habit_buzz_cr"] ?? "Clench your fists for 1 min"

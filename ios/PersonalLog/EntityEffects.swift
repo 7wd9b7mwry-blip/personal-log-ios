@@ -195,7 +195,9 @@ struct EntityEffectSheet: View {
             Muted(text: [o["lever"] as? String,
                          o["p_real"] == nil ? (o["q"] as? NSNumber).map { String(format: "q %.2f (after testing many pairs)", $0.doubleValue) } : nil,
                          (o["p_real"] as? NSNumber).map { String(format: "%.0f%% likely real", $0.doubleValue * 100) },
-                         (o["n"] as? NSNumber).map { "\($0.intValue) days" }].compactMap { $0 }.joined(separator: " · "))
+                         (o["n"] as? NSNumber).map { "\($0.intValue) days" },
+                         // #164: its negative control (the habit the day after the outcome) is as large
+                         (o["shared_cause"] as? Bool) == true ? "may be a shared cause" : nil].compactMap { $0 }.joined(separator: " · "))
         }
     }
 
