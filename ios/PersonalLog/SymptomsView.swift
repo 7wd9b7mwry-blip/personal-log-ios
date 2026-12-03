@@ -10,10 +10,12 @@ struct SymptomHistory: View {
     @State private var items: [[String: Any]] = []
     @State private var error: String?
     @State private var loaded = false
+    @State private var editing: LoggedEvent?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Recent symptoms").font(.headline)
+            Text("Tap one to change its time or note, or delete it.").font(.caption).foregroundStyle(.secondary)
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             if loaded && items.isEmpty && error == nil {
                 Text("None logged in the last 90 days.").font(.footnote).foregroundStyle(.secondary)
@@ -39,9 +41,20 @@ struct SymptomHistory: View {
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+                .onTapGesture { editing = event(s) }   // the app is the hub: change or delete a symptom here too
             }
         }
         .task(id: store.last.values.max()) { await load() }   // again after a new log
+        .sheet(item: $editing, onDismiss: { Task { await load() } }) { e in EventEditView(event: e) }
+    }
+
+    /// The symptom as a logged event (public.app_symptoms gives its events.event id), for History's edit sheet.
+    private func event(_ s: [String: Any]) -> LoggedEvent? {
+        guard let id = (s["id"] as? NSNumber)?.intValue, let name = s["name"] as? String,
+              let at = (s["at"] as? String).flatMap(DevicesView.date) else { return nil }
+        return LoggedEvent(id: id, name: name, kind: "log", at: at, value: nil, unit: nil, editable: true, from: "app",
+                           guava: false, notes: s["notes"] as? String, source: nil)
     }
 
     /// The notes before the context the server appended (that part shows above, fresh).

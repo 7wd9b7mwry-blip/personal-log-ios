@@ -67,7 +67,7 @@ struct DoseItem: Codable, Hashable, Identifiable {
     let excepted: [String]?      // component names not taken that day
     let components: [Component]?
     let after: String?       // its chore's start time (HH:MM), when it has one
-    let status: String       // taken | skipped | due | later | missed | none
+    let status: String       // taken | skipped | asked | due | later | missed | none
 
     var id: String { name }
 
@@ -95,6 +95,8 @@ struct DoseItem: Codable, Hashable, Identifiable {
             return "Skipped" + (skip?.reason.map { " · " + $0 } ?? "")
         case "due":
             return "Due"
+        case "asked":   // the supplement box was lifted: its "Did you take it?" question is open above
+            return "Taken? Answer above"
         case "later":
             return after.map { "From " + Self.clock($0) } ?? "Later"
         case "missed":
@@ -108,6 +110,7 @@ struct DoseItem: Codable, Hashable, Identifiable {
         switch status {
         case "taken": return .green
         case "due": return .orange
+        case "asked": return .blue
         case "missed": return .red
         default: return .secondary
         }
