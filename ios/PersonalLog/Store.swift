@@ -333,9 +333,12 @@ final class Store: ObservableObject {
 
     /// A question about one idea of a page's AI look: answered by the PC's Claude Code worker with the page's data, the
     /// AI look and the thread so far as context; stored, so the same question again is instant.
-    func ask(_ page: InsightPage, section: String, question: String, thread: [(String, String)], cachedOnly: Bool) async throws -> AskAnswer {
+    func ask(_ page: InsightPage, section: String, question: String, thread: [(String, String)], cachedOnly: Bool,
+             item: String? = nil) async throws -> AskAnswer {
         var body: [String: Any] = page.body
-        body["ask"] = ["section": section, "question": question, "thread": thread.map { ["q": $0.0, "a": $0.1] }]
+        var a: [String: Any] = ["section": section, "question": question, "thread": thread.map { ["q": $0.0, "a": $0.1] }]
+        if let item { a["item"] = item }   // one supplement (its sheet): its full record goes in the context
+        body["ask"] = a
         if cachedOnly { body["cached_only"] = true }
         let file = cacheFile(askKey(page, section, question, thread))
         do {

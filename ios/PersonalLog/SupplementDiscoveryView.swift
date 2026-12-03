@@ -195,6 +195,10 @@ struct SupplementDiscoveryView: View {
                                 if let line = Self.topLine(x) { Text(line).font(.system(size: 12)).foregroundStyle(Theme.muted) }
                                 Text(x["suggestion"] as? String ?? "").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                                 Muted(text: x["reason"] as? String ?? "")
+                                if let why = x["stated_reasons"] as? String, !why.isEmpty {
+                                    Text("You take it for: " + why + ((x["reason_note"] as? String).map { " — research: " + $0 } ?? ""))
+                                        .font(.system(size: 12)).foregroundStyle(Theme.accent).fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 0) {
@@ -284,6 +288,7 @@ struct DiscoveryItem: Identifiable {
 struct DiscoverySheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: DiscoveryItem
+    @State private var reasonsVersion = 0
 
     private func num(_ k: String) -> Double? { (item.raw[k] as? NSNumber)?.doubleValue }
     private func str(_ k: String) -> String? { (item.raw[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
@@ -291,7 +296,11 @@ struct DiscoverySheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let k = str("key") { SupplementReasonsSection(key: k, taken: item.change, version: reasonsVersion) }
                 if item.change { changeSections } else { pickSections }
+                if let k = str("key") {
+                    SupplementAskSection(page: "supplements_discovery", key: k, name: str("name") ?? k, taken: item.change) { reasonsVersion += 1 }
+                }
                 let cites = item.raw["citations"] as? [[String: Any]] ?? []
                 if !cites.isEmpty {
                     Section("Papers") {
@@ -352,6 +361,10 @@ struct DiscoverySheet: View {
         Section {
             if let s = str("suggestion") { Text(s).font(.system(size: 15, weight: .semibold)) }
             if let r = str("reason") { Text(r).font(.system(size: 14)) }
+            if let w = str("stated_reasons") {
+                Text("You take it for: " + w + (str("reason_note").map { " — research: " + $0 } ?? ""))
+                    .font(.system(size: 13)).foregroundStyle(Theme.accent)
+            }
             if let i = num("impact") { LabeledContent("Expected impact", value: String(format: "%+.3f", i) + " · " + (str("grade") ?? "none")) }
             if let m = num("usd_per_month") {
                 LabeledContent("Cost", value: m < 0 ? String(format: "saves $%.2f a month", -m) : String(format: "+$%.2f a month", m))

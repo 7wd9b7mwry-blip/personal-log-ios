@@ -128,6 +128,7 @@ enum InsightPage: Hashable {
     case home, metric(Int), pair(Int, Int), suggestion(lever: Int, more: Bool, horizon: String), focus(Int)
     case news(String)      // a Daily News page ("news:<topic>", "news:all") or the Report tab's "daily": questions only
     case watched(String)   // a Recommendations list ("all", "shows", "movies", "games"): questions only
+    case recs(String)      // a Recommendations section's summary ("supplements", "supplements_discovery", "habits"...): questions
 
     var body: [String: Any] {
         switch self {
@@ -138,6 +139,7 @@ enum InsightPage: Hashable {
         case let .focus(id): return ["page": "focus", "id": id]
         case let .news(key): return ["page": "news", "topic": key]
         case let .watched(list): return ["page": "watched", "list": list]
+        case let .recs(section): return ["page": "recs", "list": section]
         }
     }
 }
@@ -201,6 +203,8 @@ struct AskAnswer: Decodable, Hashable {
     var points: [String]?
     var items: [Look]?
     var followups: [String]?
+    var citations: [Cite]?     // supplement questions: the papers the answer rests on
+    var remember: Remember?    // supplement questions: a reason stated in the question, offered for saving
     var none: Bool?
     var queued: Bool?
     var pending: Bool?
@@ -209,6 +213,30 @@ struct AskAnswer: Decodable, Hashable {
     var syncError: String?
 
     var ready: Bool { answer != nil }
+
+    struct Cite: Decodable, Hashable {
+        var title: String?
+        var year: Int?
+        var doi: String?
+        var pmid: String?
+
+        var url: URL? {
+            if let doi, !doi.isEmpty { return URL(string: "https://doi.org/" + doi) }
+            if let pmid, !pmid.isEmpty { return URL(string: "https://pubmed.ncbi.nlm.nih.gov/\(pmid)/") }
+            if let t = title?.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                return URL(string: "https://pubmed.ncbi.nlm.nih.gov/?term=\(t)")
+            }
+            return nil
+        }
+    }
+
+    /// "Remember: NAC, for skin picking?": saved with one tap (public.app_supplement_reason_save).
+    struct Remember: Decodable, Hashable {
+        var key: String
+        var reason: String
+        var target: String?
+        var metrics: [String]?
+    }
 }
 
 /// A question asked on a page for the current report (app-insight "asks"), shown again when the page is reopened.

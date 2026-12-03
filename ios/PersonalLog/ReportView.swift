@@ -353,7 +353,12 @@ struct SectionAsk: View {
     @EnvironmentObject var store: Store
     let page: InsightPage
     let section: ISection
+    var item: String? = nil                     // a supplement's key: its sheet's questions
+    var startExpanded = false
+    var onRemember: (() async -> Void)? = nil   // after a reason from an answer is saved (the sheet reloads its reasons)
     @State private var expanded = false
+    @State private var remembered: Set<String> = []
+    @State private var rememberError: String?
     @State private var draft = ""
     @State private var thread: [QA] = []
     @FocusState private var focused: Bool
@@ -380,7 +385,7 @@ struct SectionAsk: View {
             }
             .buttonStyle(.plain)
             .padding(.top, 6)
-            .task { await loadSaved() }
+            .task { if startExpanded { expanded = true }; await loadSaved() }
             if expanded {
                 ForEach(thread) { qa in qaView(qa) }
                 if !busy {
@@ -426,6 +431,12 @@ struct SectionAsk: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(a.items ?? [], id: \.self) { l in AILookRow(look: l) }
+                ForEach(a.citations ?? [], id: \.self) { c in
+                    let t = (c.title ?? "") + (c.year.map { " (\($0))" } ?? "")
+                    if let u = c.url { Link(t, destination: u).font(.system(size: 12)) }
+                    else { Text(t).font(.system(size: 12)).foregroundStyle(Theme.muted) }
+                }
+                if let r = a.remember { rememberButton(r) }
             } else if let e = qa.error {
                 Muted(text: e)
             } else {
@@ -435,6 +446,41 @@ struct SectionAsk: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.white.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// "Remember: NAC, for skin picking?" One tap saves the reason (source ai_suggested_confirmed); every later review
+    /// and answer about the supplement uses it.
+    @ViewBuilder private func rememberButton(_ r: AskAnswer.Remember) -> some View {
+        let id = r.key + "|" + r.reason
+        if remembered.contains(id) {
+            Label("Saved: you take it for \(r.target ?? r.reason)", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.good)
+        } else {
+            Button {
+                Task {
+                    var body: [String: Any] = ["p_key": r.key, "p_reason": r.reason, "p_source": "ai_suggested_confirmed"]
+                    if let t = r.target { body["p_target"] = t }
+                    if let m = r.metrics, !m.isEmpty { body["p_metrics"] = m }
+                    do {
+                        _ = try await API(creds: store.creds).rpc("app_supplement_reason_save", json: body)
+                        remembered.insert(id)
+                        rememberError = nil
+                        await onRemember?()
+                    } catch {
+                        rememberError = error.localizedDescription
+                    }
+                }
+            } label: {
+                let name = item != nil && r.key == item ? section.title
+                    : r.key.replacingOccurrences(of: "supplement_", with: "").replacingOccurrences(of: "_", with: " ")
+                Label("Remember: \(name), for \(r.target ?? r.reason)?", systemImage: "bookmark")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(Theme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.borderless)
+            if let e = rememberError { Muted(text: e) }
+        }
     }
 
     /// The questions already asked on this idea for the current report (leaving the page or closing the app keeps
@@ -471,12 +517,12 @@ struct SectionAsk: View {
         Task {
             do {
                 var a = try await store.ask(page, section: section.title, question: question, thread: earlier,
-                                            cachedOnly: first == nil)
+                                            cachedOnly: first == nil, item: item)
                 if first == nil, !a.ready { a.pending = true }
                 for _ in 0..<80 where !a.ready {   // up to about 4 minutes
                     if a.queued != true && a.pending != true && a.none != true { break }
                     try await Task.sleep(nanoseconds: 3_000_000_000)
-                    a = try await store.ask(page, section: section.title, question: question, thread: earlier, cachedOnly: true)
+                    a = try await store.ask(page, section: section.title, question: question, thread: earlier, cachedOnly: true, item: item)
                     if !a.ready && a.pending != true && a.error != nil { break }
                 }
                 if a.ready {

@@ -253,12 +253,35 @@ struct RecsSummaryCard: View {
                     if ai["upgrading"] as? Bool == true {
                         HStack { ProgressView(); Muted(text: "The list changed since: the AI is rewriting this.") }.padding(.top, 6)
                     }
+                    ask
                 }
             } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
-                Card(title: "AI summary") { HStack { ProgressView(); Muted(text: "The AI is reading the rankings…") } }
+                Card(title: "AI summary") {
+                    HStack { ProgressView(); Muted(text: "The AI is reading the rankings…") }
+                    ask
+                }
+            } else {
+                Card(title: "Ask AI") { ask }
             }
         }
         .task(id: reload) { await AISummaryPoll.run(store.creds, ["page": "recs", "list": section]) { ai = $0 } }
+    }
+
+    /// Questions about the whole section (app-insight 'recs' ask): its rankings and this summary as context; on the
+    /// Supplements sections also my stated reasons, web search and the papers.
+    private var ask: some View {
+        let qs = (ai["questions"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? Self.starters(section)
+        return SectionAsk(page: .recs(section), section: ISection(type: "summary", title: "AI summary", followups: qs))
+    }
+
+    static func starters(_ section: String) -> [String] {
+        switch section {
+        case "supplements": return ["Which of my supplements are worth their cost?", "Where does my own data disagree with research?",
+                                    "Which ones can't my data tell apart?"]
+        case "supplements_discovery": return ["Which new supplement fills my biggest gap?", "Which suggested change matters most?",
+                                              "Do the changes fit why I take each one?"]
+        default: return ["What's most worth acting on here?", "Why is the top one ranked first?"]
+        }
     }
 }
 
@@ -534,7 +557,8 @@ struct RecsSectionView: View {
         if section == "supplements" {
             switch sort {
             case "cost": return num(x, "usd_per_day").map { String(format: "$%.2f", $0) } ?? "no price"
-            case "value": return num(x, "per_usd").map { String(format: "%+.3f/$", $0) } ?? "no price"
+            case "value": return num(x, "per_usd").map { String(format: "%+.3f/$", $0) }
+                ?? (num(x, "usd_per_day") == nil ? "no price" : "–")
             case "data": return num(x, "own").map { String(format: "%+.3f", $0) } ?? "no data"
             default: return num(x, "value").map { String(format: "%+.3f", $0) } ?? "–"
             }
@@ -750,12 +774,14 @@ struct SupplementSheet: View {
     var saved: () async -> Void
     @State private var price = ""
     @State private var error: String?
+    @State private var reasonsVersion = 0
 
     private func num(_ k: String) -> Double? { (item.raw[k] as? NSNumber)?.doubleValue }
 
     var body: some View {
         NavigationStack {
             Form {
+                SupplementReasonsSection(key: item.id, version: reasonsVersion)
                 Section {
                     if let s = item.raw["summary"] as? String, !s.isEmpty { Text(s).font(.system(size: 14)) }
                     if let d = item.raw["dose_note"] as? String, !d.isEmpty { Text(d).font(.system(size: 13)).foregroundStyle(Theme.muted) }
@@ -829,6 +855,7 @@ struct SupplementSheet: View {
                         }
                     }
                 }
+                SupplementAskSection(page: "supplements", key: item.id, name: item.raw["name"] as? String ?? item.id) { reasonsVersion += 1 }
                 Section {
                     TextField("$ a day", text: $price).keyboardType(.decimalPad)
                     Button("Save price") { save(Double(price.replacingOccurrences(of: "$", with: ""))) }
