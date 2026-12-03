@@ -69,6 +69,16 @@ struct HomeView: View {
                         }
                     }
                 }
+                if let c = mon.crPrompt {   // habit buzz trial: the competing response (shown 2 min)
+                    TimelineView(.periodic(from: .now, by: 5)) { ctx in
+                        if ctx.date.timeIntervalSince(c.at) < 120 {
+                            Section {
+                                Text(c.text).font(.headline)
+                                Button { mon.crDone() } label: { Label("Done", systemImage: "checkmark.circle") }
+                            }
+                        }
+                    }
+                }
                 if let p = vibes.playing {
                     Button { vibes.stop() } label: { Label("Stop \(p.label)", systemImage: "stop.circle") }
                 }

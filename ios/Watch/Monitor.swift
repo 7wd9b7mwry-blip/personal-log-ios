@@ -17,6 +17,8 @@ final class Monitor: NSObject, ObservableObject {
     @Published private(set) var lastAlert: (at: Date, region: HabitRegion)?
     @Published private(set) var episodesToday = 0
     @Published private(set) var liveRegion = HabitRegion.none
+    /// Labs 'habit_buzz_trial' (#86): in buzz + competing response weeks, the instruction shown at a bout's first buzz.
+    @Published private(set) var crPrompt: (at: Date, text: String)?
     @Published var vibrate: Bool { didSet { defaults.set(vibrate, forKey: "vibrate"); response.enabled = vibrate } }
     @Published var smartVibesOn: Bool { didSet { defaults.set(smartVibesOn, forKey: "smartVibes") } }
     /// How a habit buzz feels: light taps went unnoticed (2026-11-30: 40 alerts an hour, none felt), the old haptics
@@ -255,10 +257,22 @@ final class Monitor: NSObject, ObservableObject {
         return nil
     }
 
+    /// Labs 'habit_buzz_trial' (#86): this week's arm from the poll (buzz / buzz_cr / silent), kept offline until the
+    /// week it was drawn for ends; nil when the trial is off.
+    var buzzArm: String? {
+        let l = Uploader.shared.labs
+        guard let arm = l["habit_buzz_arm"], arm != "off",
+              let until = Double(l["habit_buzz_until"] ?? ""), Date().timeIntervalSince1970 < until else { return nil }
+        return arm
+    }
+
     private func alert(_ level: Int, region: HabitRegion, t: Int) {
-        if let why = quietReason {   // still logged, so the episode counts; no buzz
+        let arm = buzzArm
+        if let why = quietReason ?? (arm == "silent" ? "trial_silent" : nil) {   // still logged, so the episode counts; no buzz
             lastAlertRegion = region
-            record("alert_quiet", ["level": level, "region": region.name, "why": why])
+            var f: [String: Any] = ["level": level, "region": region.name, "why": why]
+            if let arm { f["arm"] = arm }
+            record("alert_quiet", f)
             return
         }
         // Labs 'watch_habit_bouts' (2026-12-01): a bout of episodes (gaps under a minute) buzzes at most 3 times,
@@ -286,7 +300,22 @@ final class Monitor: NSObject, ObservableObject {
         var f: [String: Any] = ["level": level, "region": region.name, "strength": strength.rawValue]
         if bouts { f["bout_buzz"] = n }
         if boutStrength != nil { f["trial"] = 1 }
+        if let arm { f["arm"] = arm }
         record("alert", f)
+        if arm == "buzz_cr" && n == 1 {   // the bout's first buzz: the competing response, once
+            let text = Uploader.shared.labs["habit_buzz_cr"] ?? "Clench your fists for 1 min"
+            crPrompt = (Date(), text)
+            record("cr_prompt", ["region": region.name, "text": text])
+        }
+        Uploader.shared.flush()
+    }
+
+    /// "Done" on the competing-response instruction (habit buzz trial).
+    func crDone() {
+        guard let p = crPrompt else { return }
+        record("cr_done", ["after_s": Int(Date().timeIntervalSince(p.at))])
+        crPrompt = nil
+        WKInterfaceDevice.current().play(.click)
         Uploader.shared.flush()
     }
 
