@@ -59,6 +59,10 @@ struct TonightSleepSection: View {
                 } else if data["bad"] as? Bool == false {
                     Text("Not forecast worse than usual.").font(.footnote).foregroundStyle(.secondary)
                 }
+                // "No strong levers tonight": nothing still changeable today passes the evidence bar (request #116)
+                if let note = data["levers_note"] as? String {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                }
             }
         } header: {
             Text(data["bad"] as? Bool == true ? "Tonight's sleep: worth acting on" : "Tonight's sleep")
