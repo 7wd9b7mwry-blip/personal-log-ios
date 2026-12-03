@@ -31,6 +31,7 @@ struct HomeView: View {
             List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             quickSection
+            TonightSection()   // tonight's movie / show / game for who's home and the time left (#91)
             bedSection
             lightsSection
             blindsSection
