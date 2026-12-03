@@ -91,6 +91,10 @@ struct RecentView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                // the whole day in one scroll: sleep, rooms, places, food, habit episodes with these events
+                NavigationLink { DayReplayView(day: day) } label: { Image(systemName: "film") }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { askAI = true } label: { Image(systemName: "sparkles") }
             }
             ToolbarItem(placement: .topBarTrailing) {

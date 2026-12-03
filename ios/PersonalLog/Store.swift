@@ -597,6 +597,19 @@ final class Store: ObservableObject {
         }
     }
 
+    /// One day replayed (public.app_day_replay): sleep, rooms, places, events, food, habit episodes, media in time order.
+    func fetchDayReplay(_ day: String) async -> DayReplay? {
+        guard creds.isComplete,
+              let data = try? await API(creds: creds).rpc("app_day_replay", json: ["p_day": day])
+        else { return nil }
+        do {
+            return try Self.isoDecoder.decode(DayReplay.self, from: data)
+        } catch {
+            message = "Day replay: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     /// Logs anything at a past time (public.app_event_add): kind log (once), val (an amount) or session (start and end).
     func addEvent(name: String, kind: String, at: Date, end: Date? = nil, value: Double? = nil, unit: String? = nil,
                   notes: String? = nil) async -> String? {
