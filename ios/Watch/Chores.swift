@@ -29,8 +29,13 @@ final class ChoreAlerts: ObservableObject {
                       at: (j["at"] as? Double).map { Date(timeIntervalSince1970: $0) } ?? Date())
         current = n
         message = nil
-        if buzz { VibePlayer.shared.chore(level: n.level) }
-        Monitor.shared.log("chore_nudge", ["nudge": n.id, "chore": n.choreId, "level": n.level])
+        // during the breathing pacer's wave a level-1 nudge only shows (the doorbell would break the exercise); the
+        // card stays and the next nudge buzzes
+        let pacing = VibePlayer.shared.playingSource == "pacer" && n.level < 2
+        if buzz && !pacing { VibePlayer.shared.chore(level: n.level) }
+        var f: [String: Any] = ["nudge": n.id, "chore": n.choreId, "level": n.level]
+        if pacing { f["silent"] = "pacer" }
+        Monitor.shared.log("chore_nudge", f)
     }
 
     func act(_ action: String, minutes: Int? = nil) {

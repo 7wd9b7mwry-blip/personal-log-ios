@@ -46,6 +46,8 @@ final class Monitor: NSObject, ObservableObject {
     // daily run can compare them like the vibe trials (analysis/vibe_trials.py)
     private var boutStrength: BuzzStrength?
     private var lastEpisodeEndMs = Int.min / 2
+    /// Habit buzzes in the last hour, for the shared budget's habit_per_hour (Uploader.budget)
+    private var buzzTimes: [Date] = []
     private var runningSince = Date()
     private var seq = 0
     // the current minute's sums
@@ -277,6 +279,16 @@ final class Monitor: NSObject, ObservableObject {
         }
         // Labs 'watch_habit_bouts' (2026-12-01): a bout of episodes (gaps under a minute) buzzes at most 3 times,
         // rising across the bout; the first evening's 231 buzzes would have been 105. The rest are logged, not buzzed.
+        // the shared notification budget (2026-12-03): habit buzzes are priority 3; held when a quiet window lets
+        // less through (the default night lets them through) or over the hourly cap. Logged, not buzzed.
+        buzzTimes.removeAll { Date().timeIntervalSince($0) > 3600 }
+        let up = Uploader.shared
+        if up.budgetMaxPriority < 3 || buzzTimes.count >= (up.budgetInt("habit_per_hour") ?? 120) {
+            lastAlertRegion = region
+            record("alert_quiet", ["level": level, "region": region.name, "why": "budget",
+                                   "window": up.budget["window"] as? String ?? ""])
+            return
+        }
         let bouts = Uploader.shared.labs["habit_bouts"] == "on"
         if bouts && boutBuzzes >= boutMaxBuzzes {
             lastAlertRegion = region
@@ -297,6 +309,7 @@ final class Monitor: NSObject, ObservableObject {
         VibePlayer.shared.quietUntil = Date().addingTimeInterval(Double(ms) / 1000 + 0.2)   // over a wave; it carries on
         lastAlert = (Date(), region)
         lastAlertRegion = region
+        buzzTimes.append(Date())
         var f: [String: Any] = ["level": level, "region": region.name, "strength": strength.rawValue]
         if bouts { f["bout_buzz"] = n }
         if boutStrength != nil { f["trial"] = 1 }

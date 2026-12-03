@@ -31,14 +31,21 @@ final class PacerPrompt: ObservableObject {
             if showing != nil { showing = nil }
             return
         }
+        // not on top of another prompt: a habit buzz in the last minute (its Not a habit / competing response), a chore
+        // card, or a wave playing. The next poll (a minute later) tries again.
+        let mon = Monitor.shared
+        let busy = (mon.lastAlert.map { Date().timeIntervalSince($0.at) < 60 } ?? false)
+            || (mon.crPrompt.map { Date().timeIntervalSince($0.at) < 120 } ?? false)
+            || ChoreAlerts.shared.showing != nil || VibePlayer.shared.playing != nil
         if showing?.night != night {
+            if busy { return }
             showing = Offer(night: night, minutes: Double(l["pacer_min"] ?? "") ?? 5,
                             program: WaveProgram(rawValue: l["pacer_program"] ?? "") ?? .coherent)
             shownAt = Date()
             reminded = false
             Monitor.shared.log("pacer_prompt", ["night": night])
             WKInterfaceDevice.current().play(.notification)
-        } else if !reminded, let s = shownAt,
+        } else if !reminded, !busy, let s = shownAt,
                   Date().timeIntervalSince(s) > (Double(l["pacer_reminder_min"] ?? "") ?? 20) * 60 {
             reminded = true
             Monitor.shared.log("pacer_reminder", ["night": night])

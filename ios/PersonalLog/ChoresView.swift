@@ -678,6 +678,7 @@ struct ChoresView: View {
                          : "The wake alarm is off.")
                 }
                 holdSection
+                NotifyHeldRow()   // the shared notification budget: "Quiet: N held" (NotifyBudgetView.swift)
                 if mediaToRate > 0 {
                     Section {
                         NavigationLink { MediaToRateView() } label: {
@@ -738,6 +739,7 @@ struct ChoresView: View {
             .refreshable {
                 await chores.refresh(); mediaToRate = await MediaToRateView.titles(store).count
                 effects = await EffectInfo.load(store, kind: "chore")
+                await NotifyBudget.shared.load(store.creds)
             }
             .navigationTitle("Tasks")
             .navigationBarTitleDisplayMode(.inline)
@@ -763,6 +765,7 @@ struct ChoresView: View {
                 if chores.loadedAt == nil || Date().timeIntervalSince(chores.loadedAt!) > 60 { await chores.refresh() }
                 mediaToRate = await MediaToRateView.titles(store).count
                 effects = await EffectInfo.load(store, kind: "chore")
+                await NotifyBudget.shared.load(store.creds)
             }
         }
     }

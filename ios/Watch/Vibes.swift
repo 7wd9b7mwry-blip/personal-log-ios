@@ -75,6 +75,8 @@ final class VibePlayer: ObservableObject {
 
     @Published private(set) var playing: WaveProgram?
     @Published private(set) var endsAt: Date?
+    /// Who started the wave playing now ("pacer", "smart", "app"), nil when none.
+    var playingSource: String? { playing == nil ? nil : source }
     /// A habit alert or a chore buzz plays over a wave: the wave's taps wait until then (and carry on after).
     var quietUntil = Date.distantPast
     /// Heart rate for the slowed heartbeat (Doppel-style: ~10 % slower than mine, 40-90).

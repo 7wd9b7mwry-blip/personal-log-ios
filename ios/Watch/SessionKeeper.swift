@@ -119,8 +119,12 @@ final class SessionKeeper: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// No reminders 23:30-08:00: moved to 8 AM.
+    /// No reminders at night: the shared budget's night (bedtime to the wake-up, from the poll) when known, moved to
+    /// the wake-up; else 23:30-08:00, moved to 8 AM.
     static func outsideNight(_ t: Date) -> Date {
+        if let n = Uploader.shared.budgetNight {
+            return t >= n.from && t < n.to ? n.to : t
+        }
         let cal = Calendar.current
         let h = cal.component(.hour, from: t), m = cal.component(.minute, from: t)
         if h >= 8 && (h < 23 || (h == 23 && m < 30)) { return t }

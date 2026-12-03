@@ -43,10 +43,22 @@ struct HomeView: View {
     @ObservedObject var beacons = Beacons.shared
     @Environment(\.scenePhase) private var phase
 
+    /// A habit buzz's own prompts are up (Not a habit for 60 s, the competing response for 2 min).
+    private var recentBuzzPrompt: Bool {
+        (mon.lastAlert.map { Date().timeIntervalSince($0.at) < 60 } ?? false)
+            || (mon.crPrompt.map { Date().timeIntervalSince($0.at) < 120 } ?? false)
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             List {
                 ClockRow().id("clock").listRowBackground(Color.clear)
+                if !mon.running {   // off: Start right under the time, not four sections down
+                    Button { Task { await mon.start() } } label: {
+                        Label("Start habit watch", systemImage: "play.circle.fill")
+                    }
+                    .tint(.green)
+                }
                 if let n = chores.showing {
                     Section {
                         Text(n.message).font(.headline)
@@ -75,12 +87,14 @@ struct HomeView: View {
                         if ctx.date.timeIntervalSince(c.at) < 120 {
                             Section {
                                 Text(c.text).font(.headline)
-                                Button { mon.crDone() } label: { Label("Done", systemImage: "checkmark.circle") }
+                                Button { mon.crDone() } label: { Label("Did it", systemImage: "checkmark.circle") }
                             }
                         }
                     }
                 }
-                if let o = pacer.showing {   // Labs 'breath_pacer_trial': tonight's breathing prompt
+                // Labs 'breath_pacer_trial': tonight's breathing prompt, not stacked under a chore or a buzz's prompts
+                // (it waits for them; PacerPrompt.check doesn't buzz over them either)
+                if let o = pacer.showing, chores.showing == nil, !recentBuzzPrompt {
                     Section {
                         Text("Breathe with the taps, \(Int(o.minutes)) min").font(.headline)
                         Text("In as the taps build, out as they fade").font(.footnote)
@@ -98,11 +112,8 @@ struct HomeView: View {
                     NavigationLink { VibesView() } label: { Label("Vibes", systemImage: "water.waves") }
                 }
                 Section {
-                    Button {
-                        if mon.running { mon.stop() } else { Task { await mon.start() } }
-                    } label: {
-                        Label(mon.running ? "Stop habit watch" : "Start habit watch",
-                              systemImage: mon.running ? "stop.circle" : "play.circle")
+                    if mon.running {
+                        Button { mon.stop() } label: { Label("Stop habit watch", systemImage: "stop.circle") }
                     }
                     LabeledContent("Status", value: mon.status)
                     if let hr = mon.heartRate { LabeledContent("Heart rate", value: "\(hr)") }
@@ -115,26 +126,13 @@ struct HomeView: View {
                     }
                 }
                 Section {
-                    Toggle("Habit buzz", isOn: $mon.vibrate)
-                    Picker("Buzz strength", selection: $mon.buzzStrength) {
-                        ForEach(BuzzStrength.allCases) { Text($0.label).tag($0) }
-                    }
-                    Toggle("Smart vibes", isOn: $mon.smartVibesOn)
-                    Toggle("Chore buzz", isOn: $chores.buzz)
-                    WaterButtonPicker()
-                    MedicationButtonPicker()
-                    PillTagRow()
-                    NavigationLink("Calibrate") { CalibrateView() }
-                }
-                Section("Upload") {
+                    // the buzz / button settings and the upload state, one tap away (the home list was ten rows of
+                    // settings under the status); a missing database login or an upload error shows here too
+                    NavigationLink { WatchSettingsView() } label: { Label("Settings", systemImage: "gearshape") }
                     if !up.configured {
                         Text("Open the Log app on the iPhone once to send the database settings.").font(.footnote)
-                    } else {
-                        LabeledContent("Waiting", value: "\(up.pending)")
-                        if let s = up.lastSent { LabeledContent("Sent", value: s.formatted(date: .omitted, time: .shortened)) }
-                        if let e = up.lastError { Text(e).font(.footnote).foregroundStyle(.red) }
-                        if let p = up.lastPoll { LabeledContent("Server", value: p.formatted(date: .omitted, time: .shortened)) }
-                        if let e = up.pollError { Text("Server: \(e)").font(.footnote).foregroundStyle(.red) }
+                    } else if let e = up.lastError ?? up.pollError.map({ "Server: " + $0 }) {
+                        Text(e).font(.footnote).foregroundStyle(.red).lineLimit(3)
                     }
                 }
             }
@@ -171,6 +169,48 @@ struct HomeView: View {
                 }
             }
         }
+    }
+}
+
+/// The buzz and button settings, and the upload state (moved off the home list, 2026-12-03).
+struct WatchSettingsView: View {
+    @ObservedObject var mon = Monitor.shared
+    @ObservedObject var up = Uploader.shared
+    @ObservedObject var chores = ChoreAlerts.shared
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("Habit buzz", isOn: $mon.vibrate)
+                Picker("Buzz strength", selection: $mon.buzzStrength) {
+                    ForEach(BuzzStrength.allCases) { Text($0.label).tag($0) }
+                }
+                Toggle("Smart vibes", isOn: $mon.smartVibesOn)
+                Toggle("Chore buzz", isOn: $chores.buzz)
+                if let w = up.budget["window"] as? String, up.budgetMaxPriority < 5 {
+                    Text("Quiet now (\(w == "wind_down" ? "wind-down" : w)): only what matters more gets through; set in the phone app, Settings > Notifications.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                WaterButtonPicker()
+                MedicationButtonPicker()
+                PillTagRow()
+                NavigationLink("Calibrate") { CalibrateView() }
+            }
+            Section("Upload") {
+                if !up.configured {
+                    Text("Open the Log app on the iPhone once to send the database settings.").font(.footnote)
+                } else {
+                    LabeledContent("Waiting", value: "\(up.pending)")
+                    if let s = up.lastSent { LabeledContent("Sent", value: s.formatted(date: .omitted, time: .shortened)) }
+                    if let e = up.lastError { Text(e).font(.footnote).foregroundStyle(.red) }
+                    if let p = up.lastPoll { LabeledContent("Server", value: p.formatted(date: .omitted, time: .shortened)) }
+                    if let e = up.pollError { Text("Server: \(e)").font(.footnote).foregroundStyle(.red) }
+                }
+            }
+        }
+        .navigationTitle("Settings")
     }
 }
 

@@ -28,6 +28,11 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var serverQuiet: (reason: String, at: Date)?
     /// The Labs the watch acts on (the poll's 'labs', e.g. habit_bouts: on / off); kept, so they hold offline.
     private(set) var labs: [String: String] = UserDefaults.standard.dictionary(forKey: "labs") as? [String: String] ?? [:]
+    /// The shared notification budget (routine.notify_budget_state via the poll, 2026-12-03): window (night /
+    /// wind_down / work), max_priority (1 safety .. 3 habit buzzes .. 5 suggestions), habit_per_hour, bedtime / wake
+    /// (epoch s). Kept, so it holds offline.
+    private(set) var budget: [String: Any] = UserDefaults.standard.dictionary(forKey: "budget") ?? [:]
+    private(set) var budgetAt: Date? = UserDefaults.standard.object(forKey: "budgetAt") as? Date
     /// The time screen's extras (applewatch.face via the poll): kept for the next open, shown while fresh.
     @Published private(set) var face: WatchFace? = UserDefaults.standard.data(forKey: "face")
         .flatMap { try? JSONDecoder().decode(WatchFace.self, from: $0) }
@@ -191,6 +196,13 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
                 labs = l
                 UserDefaults.standard.set(l, forKey: "labs")
             }
+            if let b = j["budget"] as? [String: Any] {
+                let clean = b.filter { !($0.value is NSNull) }   // nulls can't be kept in UserDefaults
+                budget = clean
+                budgetAt = Date()
+                UserDefaults.standard.set(clean, forKey: "budget")
+                UserDefaults.standard.set(budgetAt, forKey: "budgetAt")
+            }
             PacerPrompt.shared.check()   // Labs 'breath_pacer_trial': tonight's breathing prompt (Pacer.swift)
             if let f = j["face"] as? [String: Any], f["error"] == nil,
                let fd = try? JSONSerialization.data(withJSONObject: f),
@@ -208,6 +220,21 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
                 }
             }
         }
+    }
+
+    func budgetInt(_ key: String) -> Int? { (budget[key] as? NSNumber)?.intValue }
+
+    /// The highest priority the budget lets through now (5: everything), from a poll under 10 min old.
+    var budgetMaxPriority: Int {
+        guard let at = budgetAt, Date().timeIntervalSince(at) < 600, budget["enabled"] as? Bool ?? true else { return 5 }
+        return budgetInt("max_priority") ?? 5
+    }
+
+    /// Tonight's night by the budget (bedtime to the wake-up), from a poll in the last day.
+    var budgetNight: (from: Date, to: Date)? {
+        guard let at = budgetAt, Date().timeIntervalSince(at) < 86_400,
+              let b = budgetInt("bedtime"), let w = budgetInt("wake"), w > b else { return nil }
+        return (Date(timeIntervalSince1970: Double(b)), Date(timeIntervalSince1970: Double(w)))
     }
 
     func choreAction(_ choreId: Int, _ action: String, minutes: Int? = nil) async throws {

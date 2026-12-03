@@ -44,6 +44,11 @@ struct SettingsView: View {
                 Button("Refresh buttons and recipes") { Task { await store.refresh() } }
             }
             Section {
+                NavigationLink { NotifyBudgetView() } label: { Label("Notifications", systemImage: "bell.badge") }
+            } footer: {
+                Text("One budget for the phone, the watch and Home Assistant: quiet times, limits by priority, and what was held.")
+            }
+            Section {
                 if let file = Bundle.main.url(forResource: "Log Foods From App", withExtension: "shortcut") {
                     ShareLink(item: file) { Label("Add the shortcut", systemImage: "square.and.arrow.down") }
                 }
