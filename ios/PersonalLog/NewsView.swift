@@ -231,10 +231,21 @@ struct NewsItemRow: View {
     }
 
     @EnvironmentObject var store: Store
+    @Environment(\.openURL) private var openURL
     let x: NewsData.Item
     let showTopic: Bool
     let page: String
     @State private var said: String?
+
+    /// A source tap is logged (app_news_open) before the link opens: the news page's uptake measure (rec_taken news).
+    private func open(_ url: URL) {
+        let key = x.sources.first?.url.absoluteString ?? x.title
+        Task {
+            _ = try? await API(creds: store.creds).rpc("app_news_open", json: [
+                "p_page": page, "p_title": x.title, "p_label": x.label, "p_key": key, "p_url": url.absoluteString])
+        }
+        openURL(url)
+    }
 
     /// Not interested / More like this (app_news_feedback): the next days' picks follow it.
     private func tell(_ verdict: String) {
@@ -282,8 +293,8 @@ struct NewsItemRow: View {
             if !x.sources.isEmpty {
                 HStack(spacing: 10) {
                     ForEach(Array(x.sources.enumerated()), id: \.offset) { _, s in
-                        Link(s.name.isEmpty ? (s.url.host() ?? "source") : s.name, destination: s.url)
-                            .font(.system(size: 12)).tint(Theme.accent)
+                        Button(s.name.isEmpty ? (s.url.host() ?? "source") : s.name) { open(s.url) }
+                            .buttonStyle(.borderless).font(.system(size: 12)).tint(Theme.accent)
                     }
                 }
             }

@@ -605,11 +605,13 @@ struct LookupSheet: View {
                                 Text(parts[k].map { "\($0)" } ?? "–").monospacedDigit().foregroundStyle(.secondary)
                             }
                         }
+                        if let c = predictedContext { Text(c).font(.caption).foregroundStyle(.secondary) }
                     } footer: { Text("My predicted score: " + predictedHow) }
                 }
                 if overall == nil, let p = predicted {   // the predicted score alone, when there's no overall
                     Section {
                         Text("Predicted for you: \(p)").font(.headline)
+                        if let c = predictedContext { Text(c).font(.caption).foregroundStyle(.secondary) }
                     } footer: { Text("Made " + predictedHow) }
                 }
                 Section("In your lists") {
@@ -648,6 +650,20 @@ struct LookupSheet: View {
     private var parts: [String: Int] {
         let p = (info["parts"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.intValue }
         return p.isEmpty ? title.parts : p
+    }
+
+    /// Where the prediction lands among the unrated titles of its kind, and the range my ratings fall in around a
+    /// prediction like it (8 in 10 of my rated titles, held-out): predictions are squeezed toward my average, so a
+    /// favourite reads "82" but "top 1 %" (media.predicted_context).
+    private var predictedContext: String? {
+        guard let c = info["predicted_context"] as? [String: Any], let top = (c["top_pct"] as? NSNumber)?.intValue,
+              let of = (c["of"] as? NSNumber)?.intValue, of > 0 else { return nil }
+        let noun = ["movie": "movies", "series": "shows", "game": "games"][c["kind"] as? String ?? ""] ?? "titles"
+        var s = top <= 50 ? "Top \(top)% of \(of) \(noun) I haven't rated" : "Bottom \(101 - top)% of \(of) \(noun) I haven't rated"
+        if let lo = (c["lo"] as? NSNumber)?.intValue, let hi = (c["hi"] as? NSNumber)?.intValue {
+            s += " · I'd likely rate it \(lo)-\(hi) (8 in 10 of my ratings land in a range like this)"
+        }
+        return s
     }
 
     private var predicted: Int? {
