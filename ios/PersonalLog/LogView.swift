@@ -20,9 +20,7 @@ struct LogView: View {
                 TimeBar()
                 StatusLine()
                 List {
-                    // tonight's sleep first: projected hours, the same-day forecast and, when it looks bad, what to do
-                    // by when (Predictions.swift, public.app_tonight)
-                    TonightSleepSection()
+                    // sessions running now stay first, so they stop in one tap (walkthrough 2026-12-03)
                     let running = store.config.groups.flatMap(\.buttons).filter { store.running[$0.name] != nil }
                     if !running.isEmpty {
                         Section("Running") {
@@ -30,6 +28,9 @@ struct LogView: View {
                                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                         }
                     }
+                    // tonight's sleep: projected hours, the same-day forecast and, when it looks bad, what to do by
+                    // when (Predictions.swift, public.app_tonight)
+                    TonightSleepSection()
                     SupplementsSection()   // today's Morning / Night doses: Log / Skip (DoseDayView.swift)
                     Section {
                         // Food is one of the categories (its own screen, MacroFactor recipes), not a tab

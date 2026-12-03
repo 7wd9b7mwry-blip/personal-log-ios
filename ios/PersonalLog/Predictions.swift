@@ -142,7 +142,8 @@ struct PredictionsCard: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             ForEach(Array(earlier.enumerated()), id: \.offset) { _, e in
-                                Text(e["message"] as? String ?? "").font(.system(size: 13)).foregroundStyle(Theme.text)
+                                Text(Self.earlierText(e))
+                                    .font(.system(size: 13)).foregroundStyle(Theme.text)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Muted(text: "Analysis > Predictions: drivers, confidence, past calls")
@@ -218,7 +219,7 @@ struct PredictionsCard: View {
                 Spacer()
                 Pill(text: p["confidence"] as? String == "low" ? "low confidence" : "tested", kind: p["confidence"] as? String == "low" ? .warn : .good)
             }
-            Muted(text: "Today: " + (pct(p["probability"]).map { "\($0) (\(p["probability_basis"] as? String ?? ""))" } ?? (p["level"] as? String ?? "")))
+            Muted(text: Self.todayText(p))
             if let why = p["confidence_why"] as? String { Muted(text: why) }
             let hist = (p["history"] as? [[String: Any]] ?? []).suffix(10).reversed()
             if !hist.isEmpty {
@@ -233,6 +234,22 @@ struct PredictionsCard: View {
         }
         .padding(.vertical, 8)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+
+    /// An earlier alert still in effect, marked when its model is low confidence (as on Analysis > Predictions).
+    static func earlierText(_ e: [String: Any]) -> String {
+        let msg: String = e["message"] as? String ?? ""
+        return (e["confidence"] as? String) == "low" ? msg + " (low confidence)" : msg
+    }
+
+    /// "Today: 2% (the model, calibrated)" / "Today: no signs" (the body check has no probability unless it flags).
+    static func todayText(_ p: [String: Any]) -> String {
+        if let v = pct(p["probability"]) {
+            let basis: String = p["probability_basis"] as? String ?? ""
+            return "Today: \(v) (\(basis))"
+        }
+        let level: String = p["level"] as? String ?? ""
+        return "Today: " + (level == "none" ? "no signs" : level)
     }
 
     static func shortDay(_ s: String) -> String {

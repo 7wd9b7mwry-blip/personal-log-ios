@@ -242,7 +242,8 @@ struct SupplementsSection: View {
     @State private var loggingAt: DoseItem?
 
     var body: some View {
-        Section("Supplements") {
+        // "Today's doses", not "Supplements": the Log tab also has a Supplements button group (walkthrough 2026-12-03)
+        Section("Today's doses") {
             ForEach((model.data?.items ?? []).filter { $0.slot != nil }) { item in
                 DoseLine(item: item, title: item.short, times: true,
                          log: {

@@ -35,6 +35,10 @@ struct LabsView: View {
             if let s = results["summary"] as? String, !s.isEmpty {
                 Label { Text(s).font(.footnote) } icon: { Image(systemName: "checkmark.seal") }
                     .foregroundStyle(.primary)
+            } else if let t = results["trial"] as? [String: Any], let v = t["verdict"] as? String, !v.isEmpty {
+                // a randomized trial's state (daylight / caffeine nudges): it was stored but not shown
+                Label { Text("Trial: " + v).font(.footnote) } icon: { Image(systemName: "dice") }
+                    .foregroundStyle(.primary)
             }
             ForEach(Array(options.enumerated()), id: \.offset) { _, o in
                 let v = o["value"] as? String ?? ""

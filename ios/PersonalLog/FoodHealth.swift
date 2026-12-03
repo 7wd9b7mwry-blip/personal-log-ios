@@ -40,10 +40,10 @@ struct FoodHealth: Codable, Hashable {
     var helping: [Part] { (parts ?? []).filter { $0.effect > 0 } }
     var hurting: [Part] { (parts ?? []).filter { $0.effect < 0 } }
 
-    static let explainer = "Health = predicted change in your goal outcomes from one serving (SD, + = better), from what the food is made of: published research per component, plus your own data once the food model predicts days it hasn't seen. Better / worse = per 100 kcal (quality, not size), in the top / bottom quarter of the foods you log and clearly away from the middle; else typical. Faded = research only (low confidence). Open a food for what helps and hurts."
+    static let explainer = "Health = predicted change in your goal outcomes from one serving (in usual day-to-day swings, + = better), from what the food is made of: published research per component, plus your own data once the food model predicts days it hasn't seen. Better / worse = per 100 kcal (quality, not size), in the top / bottom quarter of the foods you log and clearly away from the middle; else typical. Faded = research only (low confidence). Open a food for what helps and hurts."
 }
 
-/// "health +0.002 · good" (faded when only research supports it).
+/// "health +0.002 · better" (faded when only research supports it).
 struct HealthBadge: View {
     let health: FoodHealth
     var label = true
@@ -85,7 +85,7 @@ struct FoodHealthSection: View {
             ForEach(health.hurting, id: \.self) { part in partRow(part) }
         } header: { Text("Health (predicted)") } footer: {
             Text(FoodHealth.explainer.replacingOccurrences(of: " Open a food for what helps and hurts.", with: "")
-                 + (health.sd.map { String(format: " ± %.3f (SD of the estimate).", $0) } ?? ""))
+                 + (health.sd.map { String(format: " Uncertainty ± %.3f.", $0) } ?? ""))
         }
     }
 
