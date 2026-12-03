@@ -1,10 +1,9 @@
 import SwiftUI
 
 /// Home: tonight's pick (feature request #91, public.app_tonight_pick): one movie, show or game from the combined
-/// rankings that fits the time left before tonight's wind-down and who's home (couch co-op games when with Lijiao).
-/// Company comes from the sensors (someone else using a device, a quiet radar in another room) unless set here for
-/// today; the setting also labels the sensors. A tap opens the title sheet (rate / details). The server logs each
-/// showing (analysis.rec_exposure), so uptake is measured like the other lists.
+/// rankings (not seen / played yet) that fits the time left before tonight's wind-down: a suggestion, not something
+/// playing. No guess of who's home (the user, 2026-12-02). A tap opens the title sheet (rate / details). The server
+/// logs each showing (analysis.rec_exposure), so uptake is measured like the other lists.
 struct TonightSection: View {
     @EnvironmentObject var store: Store
     @State private var data: [String: Any] = [:]
@@ -13,8 +12,6 @@ struct TonightSection: View {
     @State private var error: String?
 
     private var pick: [String: Any]? { data["pick"] as? [String: Any] }
-    private var company: String? { data["company"] as? String }
-    private var companySource: String? { data["company_source"] as? String }
 
     var body: some View {
         Section {
@@ -35,46 +32,32 @@ struct TonightSection: View {
             } else if let error {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
-            Menu {
-                Button("From the sensors") { Task { await load("auto") } }
-                Button("Alone") { Task { await load("alone") } }
-                Button("With Lijiao") { Task { await load("together") } }
-            } label: {
-                LabeledContent("Who's watching", value: companyLabel)
-            }
         } header: {
-            Text("Tonight")
+            Text("Suggested for tonight")
         }
-        .task { await load(nil) }
+        .task { await load() }
         .sheet(item: $looking) { t in
             LookupSheet(title: t, rate: {
                 looking = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { rating = t }
             })
         }
-        .sheet(item: $rating, onDismiss: { Task { await load(nil) } }) { t in RateSheet(title: t) }
-    }
-
-    private var companyLabel: String {
-        let who = company == "together" ? "With Lijiao" : company == "alone" ? "Alone" : "Not sure"
-        return companySource == "you" ? who : "\(who) (sensors)"
+        .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
     }
 
     /// "Show · 3 × 21 min · wind-down 11:30 PM · score 91"
     private func line(_ p: [String: Any], _ t: WatchedView.Title) -> String {
         let kind = t.kind == "series" ? "Show" : t.isGame ? "Game" : "Movie"
-        var parts = [kind]
+        var parts = ["\(kind) you haven't started"]
         if let fits = p["fits"] as? String { parts.append(fits) }
         if let w = data["wind_down"] as? String { parts.append("wind-down \(w)") }
         if let c = t.combined { parts.append("score \(c)") }
         return parts.joined(separator: " · ")
     }
 
-    private func load(_ company: String?) async {
+    private func load() async {
         do {
-            var args: [String: Any] = [:]
-            if let company { args["p_company"] = company }
-            let d = try await API(creds: store.creds).rpc("app_tonight_pick", json: args)
+            let d = try await API(creds: store.creds).rpc("app_tonight_pick", json: [String: Any]())
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
