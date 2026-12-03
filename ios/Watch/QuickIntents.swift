@@ -48,6 +48,19 @@ struct StartHabitWatchIntent: AppIntent {
     }
 }
 
+/// Symptom (feature request 139): opens the watch app on its symptom buttons (Palpitations / Chest / Twitch / Other),
+/// which log with the heart rate and motion of the last 5 min and prompt an ECG (Watch/Symptoms.swift).
+struct LogSymptomIntent: AppIntent {
+    static let title: LocalizedStringResource = "Log a symptom"
+    static let description = IntentDescription("Opens the symptom buttons: palpitations, chest, twitch or other, logged with your heart rate.")
+    static let openAppWhenRun = true
+
+    func perform() async throws -> some IntentResult {
+        SharedFace.queueAction("symptom")
+        return .result()
+    }
+}
+
 struct NotAHabitIntent: AppIntent {
     static let title: LocalizedStringResource = "Not a habit"
     static let description = IntentDescription("Marks the last habit buzz (within a minute) as a false alarm.")

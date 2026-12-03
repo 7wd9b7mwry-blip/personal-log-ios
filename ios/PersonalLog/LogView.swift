@@ -32,6 +32,8 @@ struct LogView: View {
                     // when (Predictions.swift, public.app_tonight)
                     TonightSleepSection()
                     SupplementsSection()   // today's Morning / Night doses: Log / Skip (DoseDayView.swift)
+                    // soreness to expect after a return from a break, lighter next sessions (TrainingSection.swift)
+                    TrainingSection()
                     Section {
                         // Food is one of the categories (its own screen, MacroFactor recipes), not a tab
                         NavigationLink(value: FoodPage()) {
@@ -78,6 +80,8 @@ struct LogView: View {
                     StatusLine()
                     ScrollView {
                         ButtonGrid(buttons: g.buttons, amountFor: $amountFor).padding()
+                        // symptoms with what was going on (watch HR, dose, last lift, ECG): SymptomsView.swift
+                        if g.title == "Symptoms" { SymptomHistory().padding(.horizontal) }
                     }
                     .refreshable { await store.refresh(); await store.flush() }
                 }

@@ -369,6 +369,7 @@ struct HabitWidgets: WidgetBundle {
             NotAHabitControl()
             StartHabitWatchControl()
             MedicationControl()
+            SymptomControl()
         }
     }
 }

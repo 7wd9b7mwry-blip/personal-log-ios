@@ -155,6 +155,7 @@ struct ECGListView: View {
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            ECGTrendSection()   // Body Scan heart rate vs time of day and the morning dose (request 138)
             ForEach(items) { e in
                 NavigationLink {
                     ECGDetailView(source: e.source, id: e.id)
@@ -511,10 +512,18 @@ struct SymptomLogSheet: View {
     @State private var note = ""
     @State private var error: String?
     @State private var saving = false
+    @State private var logged: String?   // the context line after a symptom log: the ECG prompt shows with it
 
     var body: some View {
         NavigationStack {
             Form {
+                if let logged {
+                    Section {
+                        Text("Take an ECG now while it's happening: the watch's ECG app (finger on the Digital Crown, 30 s) or a Body Scan. Within 10 min it links to this symptom.")
+                            .font(.headline)
+                        if !logged.isEmpty { Text(logged).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                } else {
                 if !choices.isEmpty {
                     Section("Where / how") {
                         let columns = [GridItem(.adaptive(minimum: 110), spacing: 8)]
@@ -538,30 +547,143 @@ struct SymptomLogSheet: View {
                     DatePicker("Time", selection: $at, in: ...Date())
                 }
                 if let error { Text(error).foregroundStyle(.red) }
+                }
             }
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Log") {
-                        saving = true
-                        Task {
-                            let text = (picked + [note.trimmingCharacters(in: .whitespacesAndNewlines)]).filter { !$0.isEmpty }
-                                .joined(separator: ", ")
-                            if let e = await store.addEvent(name: name, kind: "log", at: at, notes: text) {
-                                error = e
-                                saving = false
-                            } else {
-                                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                                dismiss()
-                            }
+                    if logged != nil {
+                        Button("Done") { dismiss() }
+                    } else {
+                        Button("Log") {
+                            saving = true
+                            Task { await save() }
                         }
+                        .disabled(saving)
                     }
-                    .disabled(saving)
                 }
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// A Symptoms button logs through public.app_symptom_log (the context snapshot: watch HR + motion of the last
+    /// 5 min, time since the dose, the last lift; feature request 139); anything else as a plain event.
+    private func save() async {
+        let text = (picked + [note.trimmingCharacters(in: .whitespacesAndNewlines)]).filter { !$0.isEmpty }
+            .joined(separator: ", ")
+        do {
+            let d = try await API(creds: store.creds).rpc("app_symptom_log", json: ["p": [
+                "name": name, "at": Fmt.iso(at), "detail": text, "source": "phone"]])
+            let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any]
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            logged = j?["text"] as? String ?? ""
+            saving = false
+            await store.refresh()
+        } catch {
+            if "\(error)".contains("not a Symptoms button") {
+                if let e = await store.addEvent(name: name, kind: "log", at: at, notes: text) {
+                    self.error = e
+                    saving = false
+                } else {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    dismiss()
+                }
+            } else {
+                self.error = error.localizedDescription
+                saving = false
+            }
+        }
+    }
+}
+
+// MARK: heart rate vs dose (feature request 138)
+
+/// Body Scan heart rate over time, by time of day and by time since Morning Supplements (Adderall), with the paired
+/// check that separates the two (public.app_ecg_trend -> analysis.ecg_dose_trend): same mid-morning clock time on a
+/// no-dose day vs 2-4 h after a dose. Scans before dose logging began (Nov 9) count as "not logged".
+struct ECGTrendSection: View {
+    @EnvironmentObject var store: Store
+    @State private var data: [String: Any] = [:]
+
+    private struct Pt: Identifiable { let id: Int; let at: Date; let hr: Double; let dose: String }
+
+    private var points: [Pt] {
+        (data["points"] as? [[String: Any]] ?? []).enumerated().compactMap { (i: Int, p: [String: Any]) -> Pt? in
+            guard let at = (p["at"] as? String).flatMap(DevicesView.date), let hr = (p["hr"] as? NSNumber)?.doubleValue
+            else { return nil }
+            return Pt(id: i, at: at, hr: hr, dose: Self.group(p["dose"] as? String ?? ""))
+        }
+    }
+
+    /// Fewer colours than buckets: the chart reads before / soon after / 1 h+ after / no dose / not logged.
+    static func group(_ b: String) -> String {
+        switch b {
+        case "before the dose", "0-1 h after": return "Before / within 1 h"
+        case "1-2 h after", "2-4 h after", "4 h+ after": return "1 h+ after"
+        case "no dose that day": return "No dose"
+        default: return "Not logged"
+        }
+    }
+
+    var body: some View {
+        Section {
+            if !points.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let n = (data["n"] as? NSNumber)?.intValue, let share = (data["over_100_share"] as? NSNumber)?.doubleValue {
+                        Text("\(Int((share * 100).rounded())) % of \(n) Body Scans over 100 bpm (median \(fmt(data["median"])))")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Chart {
+                        RuleMark(y: .value("100 bpm", 100)).foregroundStyle(Color.gray.opacity(0.6))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        ForEach(points) { p in
+                            PointMark(x: .value("Day", p.at), y: .value("bpm", p.hr))
+                                .foregroundStyle(by: .value("Dose", p.dose))
+                                .symbolSize(30)
+                        }
+                    }
+                    .chartForegroundStyleScale(domain: ["Before / within 1 h", "1 h+ after", "No dose", "Not logged"],
+                                               range: [Color.blue, Color.orange, Color.green, Color.gray])
+                    .chartLegend(position: .bottom)
+                    .frame(height: 170)
+                }
+                .padding(.vertical, 4)
+                table("Time of day", data["by_time"])
+                table("Since \(data["dose"] as? String ?? "the dose")" + ((data["usual_dose_time"] as? String).map { " (usually \($0))" } ?? ""),
+                      data["by_dose"])
+                if let p = (data["paired"] as? [String: Any])?["text"] as? String {
+                    Text(p).font(.footnote)
+                }
+            }
+        } header: {
+            if !points.isEmpty { Text("Heart rate vs dose") }
+        }
+        .task { await load() }
+    }
+
+    private func table(_ title: String, _ rows: Any?) -> some View {
+        let r = rows as? [[String: Any]] ?? []
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(Array(r.enumerated()), id: \.offset) { _, x in
+                HStack {
+                    Text(x["label"] as? String ?? "").font(.caption)
+                    Spacer()
+                    Text("median \(fmt(x["median"])) · \((x["over_100"] as? NSNumber)?.intValue ?? 0)/\((x["n"] as? NSNumber)?.intValue ?? 0) over 100")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func fmt(_ v: Any?) -> String { (v as? NSNumber).map { "\(Int($0.doubleValue.rounded()))" } ?? "–" }
+
+    private func load() async {
+        guard let d = try? await API(creds: store.creds).rpc("app_ecg_trend"),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+        data = j
     }
 }

@@ -69,3 +69,16 @@ struct MedicationControl: ControlWidget {
         .description("Logs your medication dose now, without opening the app.")
     }
 }
+
+@available(watchOS 26.0, *)
+struct SymptomControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.personaldb.log.control.symptom") {
+            ControlWidgetButton(action: LogSymptomIntent()) {
+                Label("Symptom", systemImage: "heart.text.square")
+            }
+        }
+        .displayName("Log a symptom")
+        .description("Palpitations, chest, twitch or other: logged with your heart rate, then an ECG prompt.")
+    }
+}

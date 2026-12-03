@@ -42,6 +42,7 @@ struct HomeView: View {
     @ObservedObject var pacer = PacerPrompt.shared
     @ObservedObject var beacons = Beacons.shared
     @Environment(\.scenePhase) private var phase
+    @State private var symptomOpen = false   // the Symptom control opens the app here
 
     /// A habit buzz's own prompts are up (Not a habit for 60 s, the competing response for 2 min).
     private var recentBuzzPrompt: Bool {
@@ -107,6 +108,7 @@ struct HomeView: View {
                 }
                 Section {
                     BMRow()
+                    NavigationLink { SymptomView() } label: { Label("Symptom", systemImage: "heart.text.square") }
                     NavigationLink { ChoresListView() } label: { Label("Chores", systemImage: "checklist") }
                     NavigationLink { FoodView() } label: { Label("Food", systemImage: "fork.knife") }
                     NavigationLink { VibesView() } label: { Label("Vibes", systemImage: "water.waves") }
@@ -144,11 +146,13 @@ struct HomeView: View {
                     case "bm"?: if BMSession.shared.active == nil { BMSession.shared.startManual() }
                     case "not_habit"?: mon.falseAlarm()
                     case "start"?: if !mon.running { await mon.start(via: "control") }
+                    case "symptom"?: symptomOpen = true
                     default: break
                     }
                     try? await Task.sleep(for: .seconds(1.5))
                 }
             }
+            .navigationDestination(isPresented: $symptomOpen) { SymptomView() }
             .onChange(of: phase) { _, p in
                 if p == .active {
                     proxy.scrollTo("clock", anchor: .top)
