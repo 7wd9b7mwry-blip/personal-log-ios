@@ -55,6 +55,8 @@ struct WatchedView: View {
         let progress: Double?
         let lastWatched: String?
         let modes: [String]   // games: how it's played, from Steam's tags (media.game_modes)
+        let longShot: Bool    // Labs 'rec_lists' bounded: predicted under the calibrated cut-off, or no prediction (#171)
+        let listNote: String? // on the first item: what share of the titles above Long shots may miss
 
         init(_ j: [String: Any]) {
             id = j["imdb"] as? String ?? UUID().uuidString
@@ -85,6 +87,8 @@ struct WatchedView: View {
             progress = (j["progress"] as? NSNumber)?.doubleValue
             lastWatched = j["last_watched"] as? String
             modes = j["modes"] as? [String] ?? []
+            longShot = j["group"] as? String == "long_shot"
+            listNote = j["list_note"] as? String
         }
 
         /// The game's co-op, for its badge: couch first (local / split screen), else online.
@@ -260,7 +264,14 @@ struct WatchedView: View {
                     Card(title: "Ranking", intro: l["list"] as? String == "videos"
                          ? "0-100: how much of that channel's videos you finish, and how close it is to the videos you finished. Tap one to open it in YouTube."
                          : "Pick score 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
-                        ForEach(items) { t in rankRow(t) }
+                        ForEach(mediaSort == "overall" ? items.filter { !$0.longShot } : items) { t in rankRow(t) }
+                        if mediaSort == "overall", let note = items.first?.listNote { Muted(text: note).padding(.top, 4) }
+                    }
+                    // Labs 'rec_lists' bounded misses (#171): titles under the cut-off, or with no predicted score
+                    if mediaSort == "overall", items.contains(where: { $0.longShot }) {
+                        Card(title: "Long shots", intro: "Predicted under the line where misses stay rare, or no predicted score yet. Same order as above.") {
+                            ForEach(items.filter { $0.longShot }) { t in rankRow(t) }
+                        }
                     }
                 }
                 .reportPage(pdf: l["label"] as? String ?? "Recommendations")
