@@ -49,6 +49,9 @@ struct WatchedView: View {
         let combined: Int?
         let parts: [String: Int]
         let hours: Double?
+        let hoursNote: String?   // games: what the hours hold ("co-op", "PlayStation + Steam"; request #160)
+        let reviews: Int?        // games: Steam's review count (SteamSpy's, else the store's)
+        let modelNote: String?   // games: "no Steam reviews yet" / predicted score pulled toward my average (#162)
         let progress: Double?
         let lastWatched: String?
         let modes: [String]   // games: how it's played, from Steam's tags (media.game_modes)
@@ -76,6 +79,9 @@ struct WatchedView: View {
             combined = (j["combined"] as? NSNumber)?.intValue
             parts = (j["parts"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.intValue }
             hours = (j["hours"] as? NSNumber)?.doubleValue
+            hoursNote = j["hours_note"] as? String
+            reviews = (j["reviews"] as? NSNumber)?.intValue
+            modelNote = j["model_note"] as? String
             progress = (j["progress"] as? NSNumber)?.doubleValue
             lastWatched = j["last_watched"] as? String
             modes = j["modes"] as? [String] ?? []
@@ -101,7 +107,9 @@ struct WatchedView: View {
             if let r = imdbRating { s.append(String(format: "IMDb %.1f", r)) }
             if let c = rtCritics { s.append("RT \(c)%" + (rtAudience.map { " / \($0)%" } ?? "")) }
             if let p = reviewPct { s.append(String(format: "Steam %.0f%%", p)) }
+            else if isGame, let n = reviews, n > 0 { s.append("Steam \(n.formatted(.number.notation(.compactName))) reviews") }
             if let e = effect { s.append(String(format: "on me %+.1f", e)) }
+            if let m = modelNote { s.append(m) }
             return s.joined(separator: " · ")
         }
 
@@ -584,8 +592,13 @@ struct LookupSheet: View {
                     if let f = info["film"] as? [String: Any], let rt = f["rt_critics"] as? Int {
                         Text("Rotten Tomatoes \(rt)%" + ((f["rt_audience"] as? Int).map { ", audience \($0)%" } ?? ""))
                     }
-                    if let g = info["game"] as? [String: Any], let h = (g["playtime_h"] as? NSNumber)?.doubleValue {
-                        Text(String(format: "You've played %.1f h", h))
+                    if let g = info["game"] as? [String: Any],
+                       let h = (g["total_h"] as? NSNumber ?? g["playtime_h"] as? NSNumber)?.doubleValue {
+                        // the hours the game was on, all players and platforms, as Watched > To rate and Games (#160)
+                        Text(String(format: "Played %.1f h", h) + ((g["hours_note"] as? String).map { " (\($0))" } ?? ""))
+                    }
+                    if let g = info["game"] as? [String: Any], let m = g["model_note"] as? String {
+                        Text(m.prefix(1).uppercased() + m.dropFirst()).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if (info["scoring"] as? Bool) == true && overall == nil {
@@ -797,7 +810,7 @@ struct MediaToRateView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(t.name).font(.subheadline.weight(.semibold))
-                                Text(t.subtitle + (t.hours.map { String(format: " · %.1f h", $0) } ?? "")
+                                Text(t.subtitle + (t.hours.map { String(format: t.isGame ? " · %.1f h played" : " · %.1f h", $0) + (t.hoursNote.map { " (\($0))" } ?? "") } ?? "")
                                      + (t.state == "done" ? "" : " · still going"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }

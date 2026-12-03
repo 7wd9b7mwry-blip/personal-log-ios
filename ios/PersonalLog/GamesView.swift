@@ -11,6 +11,7 @@ struct GamesView: View {
     struct Game: Identifiable {
         let family, itemId, name: String
         let hours: Double
+        let allH: Double?   // the game on every platform, when it's on more than one (as Watched > To rate; #160)
         let last: Date?
         let accounts: [String]
         var player: String?
@@ -49,6 +50,7 @@ struct GamesView: View {
 
     private func detail(_ g: Game) -> String {
         var p = [g.family == "psn" ? "PlayStation" : "Steam", "\(g.hours.formatted(.number.precision(.fractionLength(0...1)))) h"]
+        if let a = g.allH { p.append("\(a.formatted(.number.precision(.fractionLength(0...1)))) h on both platforms") }
         if let l = g.last { p.append("last " + l.formatted(date: .abbreviated, time: .omitted)) }
         let extra = g.accounts.filter { $0.hasPrefix("psn_") }.map { String($0.dropFirst(4)) }
         if !extra.isEmpty { p.append("accounts: " + ((g.accounts.contains("psn") ? ["first"] : []) + extra).joined(separator: ", ")) }
@@ -66,7 +68,7 @@ struct GamesView: View {
                 guard let f = x["family"] as? String, let i = x["item_id"] as? String else { return nil }
                 let last = (x["last"] as? String).flatMap { iso.date(from: $0) ?? iso2.date(from: $0) }
                 return Game(family: f, itemId: i, name: x["name"] as? String ?? i,
-                            hours: (x["hours"] as? NSNumber)?.doubleValue ?? 0, last: last,
+                            hours: (x["hours"] as? NSNumber)?.doubleValue ?? 0, allH: (x["all_h"] as? NSNumber)?.doubleValue, last: last,
                             accounts: x["accounts"] as? [String] ?? [], player: x["player"] as? String)
             }
             error = nil
