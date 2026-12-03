@@ -162,7 +162,8 @@ struct ReportHome: View {
                                 Muted(text: "\(r.name(t.target)) \(t.helps ? "better" : "worse"): "
                                       + "\(Units.signed(t.typical_effect ?? 0, r.metric(t.target)?.unit, weightUnit: r.weightUnit))"
                                       + " · typically \(t.typical_amount ?? "")"
-                                      + (t.tier.map { $0 == "likely" || $0 == ct ? "" : " · \(Tier.words($0))" } ?? ""))
+                                      + (t.tier.map { $0 == "likely" || $0 == ct ? "" : " · \(Tier.words($0))" } ?? "")
+                                      + Self.note(t))
                             }
                         }
                     }
@@ -181,6 +182,12 @@ struct ReportHome: View {
         }
         .refreshable { await store.refreshReport() }
         .task { store.prefetch(r.keyMetrics.map { Route.metric($0.id) } + r.timing.prefix(10).map { Route.metric($0.target) }) }
+    }
+
+    /// " · <note>" when the row has one (implausibly large, clock time, the amount; #143), else ""
+    static func note(_ t: RTiming) -> String {
+        guard let n = t.note, !n.isEmpty else { return "" }
+        return " · " + n
     }
 
     static func span(_ t: RTiming) -> String {

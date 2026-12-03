@@ -343,6 +343,8 @@ struct RTiming: Codable, Hashable, Identifiable {
     var q: Double?
     var n_span: Int?
     var tier: String?
+    /// "implausibly large: likely a day-type difference", "fits better as clock time ...", "may be the amount ..." (#143)
+    var note: String?
     var id: String { "\(habit)-\(target)-\(span_from ?? 0)" }
 }
 
