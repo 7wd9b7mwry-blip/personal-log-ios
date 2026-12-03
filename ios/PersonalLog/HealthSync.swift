@@ -20,7 +20,8 @@ import UIKit
 ///     (source "Apple Health") and a total per device per day
 ///   discrete (resting / walking HR, HRV SDNN, HR recovery, respiratory rate, SpO2, wrist temperature, VO2 max, AFib
 ///     burden, breathing disturbances, steadiness): each sample; walking / running metrics: hourly means per device;
-///     heart_rate_5min: the Watch's own heart rate per 5 min
+///     heart_rate_5min: the Watch's own heart rate per 5 min (and the Happy Ring's, 2026-12-03); blood pressure, EDA and
+///     body temperature (the Happy Ring or a cuff, if their apps save them)
 ///   category: sleep stages (sleep_core / _deep / _rem / _awake / _in_bed / _asleep_unspecified, minutes), mindful
 ///     sessions, stand hours, heart / audio / steadiness / sleep apnea notifications, state of mind (valence),
 ///     handwashing and toothbrushing (seconds each)
@@ -91,6 +92,13 @@ final class HealthSync {
         QType(id: .runningStrideLength, name: "running_stride_length", unit: .meter(), units: "m", kind: .hourly),
         QType(id: .runningVerticalOscillation, name: "running_vertical_oscillation", unit: .meterUnit(with: .centi), units: "cm", kind: .hourly),
         QType(id: .runningGroundContactTime, name: "running_ground_contact_time", unit: .secondUnit(with: .milli), units: "ms", kind: .hourly),
+        // the Happy Ring (2026-12-03, ordered): blood pressure, skin conductance (EDA), skin / body temperature, if its
+        // app saves them to Health; a cuff's readings arrive the same way (the check against the ring). Each sample with
+        // its source; the daily metrics are apple_health.derive_happy (supabase/migrations/20261203055500_*).
+        QType(id: .bloodPressureSystolic, name: "blood_pressure_systolic", unit: .millimeterOfMercury(), units: "mmHg", kind: .discrete),
+        QType(id: .bloodPressureDiastolic, name: "blood_pressure_diastolic", unit: .millimeterOfMercury(), units: "mmHg", kind: .discrete),
+        QType(id: .electrodermalActivity, name: "electrodermal_activity", unit: .siemenUnit(with: .micro), units: "uS", kind: .discrete),
+        QType(id: .bodyTemperature, name: "body_temperature", unit: .degreeCelsius(), units: "degC", kind: .discrete),
     ]
 
     /// category types other than sleep: qty = minutes (mindful), seconds (handwashing, toothbrushing), 1 for a stood
@@ -136,7 +144,7 @@ final class HealthSync {
         observing = true
         let watched: [HKSampleType] = [HKCategoryType(.sleepAnalysis), HKQuantityType(.heartRateVariabilitySDNN),
                                        HKQuantityType(.restingHeartRate), HKQuantityType(.appleSleepingWristTemperature),
-                                       HKObjectType.workoutType()]
+                                       HKQuantityType(.bloodPressureSystolic), HKObjectType.workoutType()]
         for t in watched {
             let q = HKObserverQuery(sampleType: t, predicate: nil) { _, done, error in
                 Task { @MainActor in
@@ -248,7 +256,7 @@ final class HealthSync {
         for t in Self.watchTypes {
             switch t.kind {
             case .cumulative: add(t.name, t.units, try? await cumulative(t, from, to))
-            case .hourly: add(t.name, t.units, try? await bySource(t.id, t.unit, t.scale, from, to, minutes: 60, watchOnly: false))
+            case .hourly: add(t.name, t.units, try? await bySource(t.id, t.unit, t.scale, from, to, minutes: 60, only: nil))
             case .discrete: add(t.name, t.units, try? await samples(t.id, t.unit, from, to, scale: t.scale))
             }
         }
@@ -256,7 +264,8 @@ final class HealthSync {
         add("active_energy_by_source", "kcal",
             (try? await cumulative(QType(id: .activeEnergyBurned, name: "active_energy_by_source", unit: .kilocalorie(),
                                          units: "kcal", kind: .cumulative), from, to, hourly: false)))
-        add("heart_rate_5min", "count/min", try? await bySource(.heartRate, Self.bpm, 1, from, to, minutes: 5, watchOnly: true))
+        // the Watch's and the Happy Ring's own heart rate (not the iPhone's or Oura's: Oura's comes from its API)
+        add("heart_rate_5min", "count/min", try? await bySource(.heartRate, Self.bpm, 1, from, to, minutes: 5, only: ["watch", "happy"]))
         add("environmental_audio_exposure", "dBASPL",
             try? await samples(.environmentalAudioExposure, .decibelAWeightedSoundPressureLevel(), from, to))
         if let sleep = try? await sleepStages(from, to) {
@@ -379,9 +388,10 @@ final class HealthSync {
         }
     }
 
-    /// a discrete type's mean per device per interval (walking metrics hourly; the Watch's heart rate per 5 min)
+    /// a discrete type's mean per device per interval (walking metrics hourly; the Watch's and the Happy Ring's heart
+    /// rate per 5 min); only: the devices whose name contains one of these (nil: all)
     private func bySource(_ id: HKQuantityTypeIdentifier, _ unit: HKUnit, _ scale: Double, _ from: Date, _ to: Date,
-                          minutes: Int, watchOnly: Bool) async throws -> [[String: Any]] {
+                          minutes: Int, only: [String]?) async throws -> [[String: Any]] {
         let type = HKQuantityType(id)
         let pred = HKQuery.predicateForSamples(withStart: from, end: to, options: .strictStartDate)
         return try await withCheckedThrowingContinuation { cont in
@@ -398,7 +408,7 @@ final class HealthSync {
                 result?.enumerateStatistics(from: from, to: to) { s, _ in
                     var seen = Set<String>()
                     for src in s.sources ?? [] {
-                        if watchOnly && !src.name.localizedCaseInsensitiveContains("watch") { continue }
+                        if let only, !only.contains(where: { src.name.localizedCaseInsensitiveContains($0) }) { continue }
                         guard !seen.contains(src.name), let v = s.averageQuantity(for: src)?.doubleValue(for: unit) else { continue }
                         seen.insert(src.name)
                         out.append(["date": Self.fmt.string(from: s.startDate), "qty": v * scale, "source": src.name])
