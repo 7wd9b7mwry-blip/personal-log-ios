@@ -401,6 +401,7 @@ struct RecsSectionView: View {
                         EffectGroupsCard(groups: gs)
                     }
                     if section == "audiobooks" { LibraryProgressCard() }
+                    if section == "habits" { HabitContextsCard(reload: refreshes) }
                 }
                 .padding(16)
             }
@@ -799,6 +800,96 @@ struct LibraryProgressCard: View {
         if let d = try? await API(creds: store.creds).rpc("app_library_books", json: ["p_all": all]),
            let j = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
             books = j
+        }
+    }
+}
+
+/// Where, when and doing what the wrist detector's habit bouts (nail biting / skin picking) happen
+/// (public.app_habit_contexts, #83, refreshed daily): each context's bouts per worn awake hour against the rest of its
+/// factor, ranked, with its tier and 90 % interval; the footer is the summary line and the held-out check.
+struct HabitContextsCard: View {
+    @EnvironmentObject var store: Store
+    var reload = 0
+    @State private var items: [[String: Any]] = []
+    @State private var summary: [String: Any] = [:]
+    @State private var all = false
+
+    var body: some View {
+        Card(title: "Contexts", intro: intro) {
+            if items.isEmpty { Muted(text: "No contexts ranked yet.") }
+            ForEach(Array((all ? items : Array(items.prefix(8))).enumerated()), id: \.offset) { i, x in
+                CardLine {
+                    HStack(alignment: .top) {
+                        Text("\((x["rank"] as? NSNumber)?.intValue ?? i + 1)")
+                            .font(.system(size: 14, weight: .semibold).monospacedDigit()).foregroundStyle(Theme.muted)
+                            .frame(width: 24, alignment: .trailing)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(x["text"] as? String ?? x["label"] as? String ?? "?")
+                                .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
+                            if let t = x["tier"] as? String {
+                                Text(tierWord(t)).font(.system(size: 11)).foregroundStyle(t == "likely" ? Theme.accent : Theme.muted)
+                            }
+                            Muted(text: detail(x))
+                        }
+                    }
+                }
+            }
+            if items.count > 8 {
+                Button(all ? "Show fewer" : "Show all \(items.count)") { all.toggle() }.font(.system(size: 14)).padding(.top, 8)
+            }
+            if let f = footer { Muted(text: f).fixedSize(horizontal: false, vertical: true).padding(.top, 8) }
+        }
+        .task(id: reload) { await load() }
+    }
+
+    private func num(_ x: [String: Any], _ k: String) -> Double? { (x[k] as? NSNumber)?.doubleValue }
+
+    private func tierWord(_ t: String) -> String {
+        switch t {
+        case "likely": return "Likely"
+        case "possible": return "Possible"
+        default: return "Best guess"
+        }
+    }
+
+    /// "1075 bouts in 131 worn awake hours over 15 days (8.2 an hour): each context against the rest of its kind."
+    private var intro: String? {
+        guard let b = num(summary, "bouts_in_exposure") ?? num(summary, "bouts"), let h = num(summary, "worn_awake_hours") else { return nil }
+        var s = String(format: "%.0f habit bouts in %.0f worn awake hours", b, h)
+        if let d = num(summary, "days") { s += String(format: " over %.0f days", d) }
+        if let r = num(summary, "per_hour") { s += String(format: " (%.1f an hour)", r) }
+        return s + ": each context's rate against the rest of its kind."
+    }
+
+    /// "90 % 1.19-1.88x · 11.2 an hour · 6.9 h · adjusted 1.48x"
+    private func detail(_ x: [String: Any]) -> String {
+        var parts: [String] = []
+        if let lo = num(x, "lo"), let hi = num(x, "hi") { parts.append(String(format: "90%% %.2f-%.2fx", lo, hi)) }
+        if let r = num(x, "per_hour") { parts.append(String(format: "%.1f an hour", r)) }
+        if let h = num(x, "hours") { parts.append(String(format: "%.1f h", h)) }
+        if let a = num(x, "adj_rr") { parts.append(String(format: "adjusted %.2fx", a)) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The summary line, then the held-out check (fit before the cut, scored on the days after).
+    private var footer: String? {
+        var parts: [String] = []
+        if let l = summary["line"] as? String, !l.isEmpty { parts.append(l) }
+        if let ho = summary["heldout"] as? [String: Any], let c = ho["contexts"] as? [String: Any], let sk = num(c, "skill") {
+            var s = "Held out"
+            if let n = num(ho, "test_days") { s += String(format: " %.0f days", n) }
+            s += String(format: ": skill %+.3f over the overall rate", sk)
+            if let lo = num(c, "lo"), let hi = num(c, "hi") { s += String(format: " (%+.3f to %+.3f)", lo, hi) }
+            parts.append(s)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ". ") + "."
+    }
+
+    func load() async {
+        if let d = try? await API(creds: store.creds).rpc("app_habit_contexts"),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            items = j["items"] as? [[String: Any]] ?? []
+            summary = j["summary"] as? [String: Any] ?? [:]
         }
     }
 }
