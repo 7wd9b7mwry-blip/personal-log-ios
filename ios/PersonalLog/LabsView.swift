@@ -14,6 +14,8 @@ struct LabsView: View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             if head.enabled { HeadPostureCard() }   // Labs 'airpods_posture': today's forward-head minutes
+            // every model's skill over time, the weekly self-test and planted-effect recovery (feature request #78)
+            NavigationLink { ModelSkillView() } label: { Label("Model skill history", systemImage: "chart.xyaxis.line") }
             ForEach(Array(labs.enumerated()), id: \.offset) { _, lab in section(lab) }
         }
         .overlay { if labs.isEmpty && error == nil { ProgressView() } }

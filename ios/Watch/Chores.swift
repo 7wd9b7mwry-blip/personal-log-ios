@@ -14,7 +14,14 @@ final class ChoreAlerts: ObservableObject {
 
     @Published private(set) var current: Nudge?
     @Published var message: String?
-    @Published var buzz: Bool { didSet { UserDefaults.standard.set(buzz, forKey: "choreBuzz") } }
+    /// Logged on change (and with each session start), so Labs 'watch_one_buzz' (#131) only skips the phone push while
+    /// the watch's own chore buzz is on
+    @Published var buzz: Bool {
+        didSet {
+            UserDefaults.standard.set(buzz, forKey: "choreBuzz")
+            if buzz != oldValue { Monitor.shared.log("chore_buzz", ["on": buzz]) }
+        }
+    }
 
     init() { buzz = UserDefaults.standard.object(forKey: "choreBuzz") as? Bool ?? true }
 

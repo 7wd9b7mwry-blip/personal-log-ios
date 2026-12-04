@@ -100,12 +100,12 @@ final class Monitor: NSObject, ObservableObject {
         do {
             try await health.requestAuthorization(toShare: share, read: read)
             let conf = HKWorkoutConfiguration()
-            conf.activityType = .mindAndBody
+            conf.activityType = sessionActivityType
             conf.locationType = .indoor
             let s = try HKWorkoutSession(healthStore: health, configuration: conf)
             let b = s.associatedWorkoutBuilder()
             b.dataSource = HKLiveWorkoutDataSource(healthStore: health, workoutConfiguration: conf)
-            let energy = applyEnergyLab(b)
+            let energy = applyEnergyLab(b, type: conf.activityType)
             s.delegate = self
             b.delegate = self
             session = s
@@ -119,7 +119,7 @@ final class Monitor: NSObject, ObservableObject {
             runningSince = Date()
             if let lost = SessionKeeper.shared.takeLost() { record("session_lost", lost) }   // the last run died
             SessionKeeper.shared.started()
-            record("session_start", ["battery": battery, "energy": energy, "via": via])
+            record("session_start", ["battery": battery, "energy": energy, "via": via, "chore_buzz": ChoreAlerts.shared.buzz])
             if let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
                 record("alive", f)
             }
@@ -129,15 +129,31 @@ final class Monitor: NSObject, ObservableObject {
         }
     }
 
-    /// Labs 'watch_session_energy' (the poll's labs.session_no_energy): the session's data source stops collecting
-    /// active / basal energy, so the workout builder doesn't write Apple's flat ~4.1 kcal/min floor (apple_health
-    /// .flat_energy_minutes). Exercise-minute credit comes with any workout session: no API turns it off. Returns
-    /// "off" (not collected) or "on", recorded with the session start for the Lab's comparison.
-    private func applyEnergyLab(_ b: HKLiveWorkoutBuilder) -> String {
-        guard Uploader.shared.labs["session_no_energy"] == "on", let ds = b.dataSource else { return "on" }
+    /// Labs 'watch_session_energy' (the poll's labs.session_no_energy), #48. The flat ~4.1 kcal/min floor (apple_health
+    /// .flat_energy_minutes) is the Watch's own energy for a Mind and Body session: Health has it under "Danny's Apple
+    /// Watch", never under this app (which may only share workouts, so its builder never collected energy), and turning
+    /// collection off ("on") left the floor as it was (53.8 floor min / session hour vs 48.3, 2026-12-04). The floor at
+    /// or above a brisk walk is also what credits every session minute as exercise. So the other options change the
+    /// session's activity type, whose energy model is what writes the floor: "walking" (indoor walk: steps and heart
+    /// rate) or "cooldown". Motion, heart rate and the background runtime are the same for any workout session.
+    private var sessionActivityType: HKWorkoutActivityType {
+        switch Uploader.shared.labs["session_no_energy"] {
+        case "walking": return .walking
+        case "cooldown": return .cooldown
+        default: return .mindAndBody
+        }
+    }
+
+    /// Collection off for every option but "off" (Lab off: as before); returns the label recorded with the session
+    /// start / recovery for the Lab's comparison (applewatch.session_windows): "on" (Mind and Body, energy collected),
+    /// "off" (Mind and Body, collection off), "walking" or "cooldown" (the session's type, collection off).
+    private func applyEnergyLab(_ b: HKLiveWorkoutBuilder, type: HKWorkoutActivityType) -> String {
+        let label = type == .walking ? "walking" : type == .cooldown ? "cooldown"
+            : Uploader.shared.labs["session_no_energy"] == "on" ? "off" : "on"
+        guard label != "on", let ds = b.dataSource else { return label == "off" ? "on" : label }
         ds.disableCollection(for: HKQuantityType(.activeEnergyBurned))
         ds.disableCollection(for: HKQuantityType(.basalEnergyBurned))
-        return "off"
+        return label
     }
 
     /// watchOS relaunched the app after it ended mid-session (a crash or the system ending it): the session is still
@@ -155,7 +171,7 @@ final class Monitor: NSObject, ObservableObject {
         if b.dataSource == nil {
             b.dataSource = HKLiveWorkoutDataSource(healthStore: health, workoutConfiguration: s.workoutConfiguration)
         }
-        let energy = applyEnergyLab(b)
+        let energy = applyEnergyLab(b, type: s.workoutConfiguration.activityType)
         s.delegate = self
         b.delegate = self
         session = s
@@ -165,7 +181,7 @@ final class Monitor: NSObject, ObservableObject {
         running = true
         status = "Watching"
         runningSince = Date()
-        var f: [String: Any] = ["kept": true, "battery": battery, "energy": energy]
+        var f: [String: Any] = ["kept": true, "battery": battery, "energy": energy, "chore_buzz": ChoreAlerts.shared.buzz]
         if let lost = SessionKeeper.shared.takeLost() { f["lost"] = lost }
         SessionKeeper.shared.started()
         record("session_recovered", f)
