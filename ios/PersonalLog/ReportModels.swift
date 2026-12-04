@@ -460,6 +460,7 @@ enum Route: Hashable {
     case analysis, recommendations, rankings, news   // the Report tab's reports
     case newsTopic(String)                 // a Daily News topic ("news:<key>")
     case weekChanges                       // Report > Analysis: the weekly "What changed" details
+    case sleep                             // the Sleep screen: tonight, predictions, timing before bed (#118)
 
     init?(url: URL) {
         guard url.scheme == "pdb" else { return nil }

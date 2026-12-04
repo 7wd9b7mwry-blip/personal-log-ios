@@ -28,25 +28,15 @@ struct LogView: View {
                                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                         }
                     }
-                    // tonight's sleep: projected hours, the same-day forecast and, when it looks bad, what to do by
-                    // when (Predictions.swift, public.app_tonight)
                     // heart flags without a symptom tap: night HR jump, HR high at rest, Apple notifications, ECG
                     // findings; nothing shows when there's nothing (HeartFlags.swift, public.app_heart_flags)
                     HeartFlagsSection()
-                    TonightSleepSection()
-                    SupplementsSection()   // today's Morning / Night doses: Log / Skip (DoseDayView.swift)
-                    // soreness to expect after a return from a break, lighter next sessions (TrainingSection.swift)
-                    TrainingSection()
+                    // Today (#145): one line each for sleep, food, doses, workouts, training, what's logged, each
+                    // opening its screen (LogToday.swift, public.app_log_today). It replaced the stacked Tonight's
+                    // sleep (now on the Sleep screen, SleepView.swift), Today's doses (Doses) and Training sections,
+                    // and the Food / Workouts links that sat with the buttons.
+                    LogTodaySection()
                     Section {
-                        // Food is one of the categories (its own screen, MacroFactor recipes), not a tab
-                        NavigationLink(value: FoodPage()) {
-                            Label("Food", systemImage: "fork.knife")
-                        }
-                        // Hevy workouts: recent ones, log a new one by hand or by describing it to the AI
-                        // (WorkoutsView.swift; sent to Hevy only after a confirm)
-                        NavigationLink(value: WorkoutsPage()) {
-                            Label("Workouts", systemImage: "dumbbell")
-                        }
                         // weekly urine test strip: photo, the PC's reading, corrections (UrineView.swift)
                         NavigationLink(value: UrinePage()) {
                             Label("Urine strip", systemImage: "testtube.2")
@@ -83,6 +73,14 @@ struct LogView: View {
             .navigationDestination(for: UrinePage.self) { _ in UrineView() }
             .navigationDestination(for: WorkoutsPage.self) { _ in WorkoutsView() }
             .navigationDestination(for: ECGListPage.self) { _ in ECGListView() }
+            // soreness to expect, lighter next sessions (TrainingSection.swift), from the Today block
+            .navigationDestination(for: TrainingPage.self) { _ in
+                List { TrainingSection() }
+                    .navigationTitle("Training")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+            // the Sleep screen (#118) and the report pages its rows open (SleepView.swift)
+            .navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
             .navigationDestination(for: ButtonGroup.self) { g in
                 VStack(spacing: 0) {
                     TimeBar()

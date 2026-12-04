@@ -32,6 +32,7 @@ struct ReportView: View {
                 case .recommendations: WatchedView(embedded: true)
                 case .rankings: RankingsView()
                 case .weekChanges: WeekChangesView()
+                case .sleep: SleepView()
                 case .news: NewsView(data: NewsData(news), reload: load)
                 case let .newsTopic(p): NewsTopicView(data: NewsData(news), page: p, reload: load)
                 default:
@@ -151,23 +152,9 @@ struct ReportHome: View {
                         if r.tries.count > 8 { Muted(text: "Strongest 8 of \(r.tries.count).").padding(.top, 6) }
                     }
                 }
-                if !r.timing.isEmpty {
-                    // a tier most rows share is said once (Tier.common), the others keep theirs
-                    let shown = Array(r.timing.prefix(10)), ct = Tier.common(shown.map(\.tier))
-                    Card(title: "Timing before bed",
-                         intro: ct.map { c in Tier.header(c, count: shown.filter { $0.tier == c }.count, of: shown.count) }) {
-                        ForEach(shown) { t in
-                            CardRow(route: .metric(t.target)) {
-                                Text("\(t.habit) \(Self.span(t))").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                                Muted(text: "\(r.name(t.target)) \(t.helps ? "better" : "worse"): "
-                                      + "\(Units.signed(t.typical_effect ?? 0, r.metric(t.target)?.unit, weightUnit: r.weightUnit))"
-                                      + " · typically \(t.typical_amount ?? "")"
-                                      + (t.tier.map { $0 == "likely" || $0 == ct ? "" : " · \(Tier.words($0))" } ?? "")
-                                      + Self.note(t))
-                            }
-                        }
-                    }
-                }
+                // Sleep in one place (#118): the top 3 timing levers before bed stay here, all of them with tonight's
+                // sleep and the predictions on the Sleep screen (SleepView.swift)
+                SleepLinkCard(r: r)
                 Card(title: "Explore") {
                     CardRow(route: .causal(nil)) {
                         Text("Causal map: what moves what, interactive").font(.system(size: 14)).foregroundStyle(Theme.text)

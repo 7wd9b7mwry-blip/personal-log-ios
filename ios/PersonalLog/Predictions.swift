@@ -63,64 +63,81 @@ struct TonightSleepSection: View {
         return nil
     }
 
+    /// Section in a List (as on the Log tab before #145); card: a Card on the Sleep screen (SleepView.swift, #118)
+    var card = false
+
+    private var title: String { data["bad"] as? Bool == true ? "Tonight's sleep: worth acting on" : "Tonight's sleep" }
+
     var body: some View {
-        Section {
-            if let error {
-                Text(error).font(.footnote).foregroundStyle(.red)
-            } else if !data.isEmpty {
-                if let line = trajectory {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(line.0).font(.headline)
-                        Text(line.1).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                // tomorrow's wake-up from the calendar and office plan (#147; analysis.calendar_wake)
-                if let wp, let head = wp["headline"] as? String {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Label(head, systemImage: "alarm").font(.subheadline.weight(.semibold))
-                        if let r = wp["reason"] as? String { Text(r).font(.caption).foregroundStyle(.secondary) }
-                        if let b = wp["bed_text"] as? String { Text(b).font(.caption).foregroundStyle(.secondary) }
-                        if let n = alarmNote { Text(n).font(.caption2).foregroundStyle(.secondary) }
-                    }
-                    PickerRow(label: "\(wp["weekday"] as? String ?? "Tomorrow")", selection: dayType, options: [
-                        ("auto", wp["day_type_source"] as? String == "you" ? "Usual" : "Usual (\(wp["day_type"] as? String ?? "?"))"),
-                        ("Office", "Office"), ("WFH", "WFH"), ("Off", "Day off")])
-                }
-                // your heart-rate low point from the 3-day rhythm fit (#167; analysis.hr_low_point)
-                if let hl = (data["hr_low"] as? [String: Any])?["text"] as? String {
-                    Label(hl, systemImage: "heart").font(.caption).foregroundStyle(.secondary)
-                }
-                if let f = forecastLine {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(f.0).font(.subheadline)
-                        Text(f.1).font(.caption).foregroundStyle(.secondary)
-                    }
-                } else if let first = data["first_forecast"] as? String {
-                    Text("Forecast from today's data starts at \(first).").font(.footnote).foregroundStyle(.secondary)
-                }
-                if !actions.isEmpty {
-                    ForEach(Array(actions.enumerated()), id: \.offset) { _, a in
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: icon(a["kind"] as? String)).foregroundStyle(.orange).frame(width: 20)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(a["text"] as? String ?? "").font(.subheadline)
-                                let sub = [a["by"] as? String, a["why"] as? String].compactMap { $0 }.joined(separator: " · ")
-                                if !sub.isEmpty { Text(sub).font(.caption).foregroundStyle(.secondary) }
-                            }
-                        }
-                    }
-                } else if data["bad"] as? Bool == false {
-                    Text("Not forecast worse than usual.").font(.footnote).foregroundStyle(.secondary)
-                }
-                // "No strong levers tonight": nothing still changeable today passes the evidence bar (request #116)
-                if let note = data["levers_note"] as? String {
-                    Text(note).font(.footnote).foregroundStyle(.secondary)
+        if card {
+            Card(title: title) {
+                VStack(alignment: .leading, spacing: 10) { content }
+            }
+            .task { await load() }
+        } else {
+            Section {
+                content
+            } header: {
+                Text(title)
+            }
+            .task { await load() }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let error {
+            Text(error).font(.footnote).foregroundStyle(.red)
+        } else if !data.isEmpty {
+            if let line = trajectory {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(line.0).font(.headline)
+                    Text(line.1).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-        } header: {
-            Text(data["bad"] as? Bool == true ? "Tonight's sleep: worth acting on" : "Tonight's sleep")
+            // tomorrow's wake-up from the calendar and office plan (#147; analysis.calendar_wake)
+            if let wp, let head = wp["headline"] as? String {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(head, systemImage: "alarm").font(.subheadline.weight(.semibold))
+                    if let r = wp["reason"] as? String { Text(r).font(.caption).foregroundStyle(.secondary) }
+                    if let b = wp["bed_text"] as? String { Text(b).font(.caption).foregroundStyle(.secondary) }
+                    if let n = alarmNote { Text(n).font(.caption2).foregroundStyle(.secondary) }
+                }
+                PickerRow(label: "\(wp["weekday"] as? String ?? "Tomorrow")", selection: dayType, options: [
+                    ("auto", wp["day_type_source"] as? String == "you" ? "Usual" : "Usual (\(wp["day_type"] as? String ?? "?"))"),
+                    ("Office", "Office"), ("WFH", "WFH"), ("Off", "Day off")])
+            }
+            // your heart-rate low point from the 3-day rhythm fit (#167; analysis.hr_low_point)
+            if let hl = (data["hr_low"] as? [String: Any])?["text"] as? String {
+                Label(hl, systemImage: "heart").font(.caption).foregroundStyle(.secondary)
+            }
+            if let f = forecastLine {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(f.0).font(.subheadline)
+                    Text(f.1).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let first = data["first_forecast"] as? String {
+                Text("Forecast from today's data starts at \(first).").font(.footnote).foregroundStyle(.secondary)
+            }
+            if !actions.isEmpty {
+                ForEach(Array(actions.enumerated()), id: \.offset) { _, a in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: icon(a["kind"] as? String)).foregroundStyle(.orange).frame(width: 20)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(a["text"] as? String ?? "").font(.subheadline)
+                            let sub = [a["by"] as? String, a["why"] as? String].compactMap { $0 }.joined(separator: " · ")
+                            if !sub.isEmpty { Text(sub).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            } else if data["bad"] as? Bool == false {
+                Text("Not forecast worse than usual.").font(.footnote).foregroundStyle(.secondary)
+            }
+            // "No strong levers tonight": nothing still changeable today passes the evidence bar (request #116)
+            if let note = data["levers_note"] as? String {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+            }
         }
-        .task { await load() }
     }
 
     /// "On track for ~6.0 h (usual bed 1:23 AM, up 8:00 AM)" / "Bed at 12:00 AM: ~7.2 h · typical error ±0.6 h"
