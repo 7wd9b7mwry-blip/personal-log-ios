@@ -460,7 +460,7 @@ struct TrainingLoadSection: View {
     }
 
     var body: some View {
-        let load = series("load", "Daily load")
+        let loadPts = series("load", "Daily load")
         let fit = series("fitness", "Fitness (42 d)")
         let fat = series("fatigue", "Fatigue (7 d)")
         let form = series("form", "Form")
@@ -470,7 +470,7 @@ struct TrainingLoadSection: View {
             } else {
                 Text(headline).font(.subheadline)
                 Chart {
-                    ForEach(load) { p in
+                    ForEach(loadPts) { p in
                         BarMark(x: .value("Day", p.day, unit: .day), y: .value("Load", p.v))
                             .foregroundStyle(Color.gray.opacity(0.3))
                     }

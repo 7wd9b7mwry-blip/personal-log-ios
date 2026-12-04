@@ -7,10 +7,12 @@ import Charts
 ///   Contact    a top view of the head with the four sensors (TP9, AF7, AF8, TP10) good / fair / no contact, from the
 ///              last 4 s (sd of 0.5-30 Hz and the mains-hum share: a sensor off the skin picks up the hum), and a tip
 ///   Signal     the last 4 s per channel (1-30 Hz)
-///   Bands      delta / theta / alpha / beta shares of the last 8 s, a relaxed / focused / drowsy read from the theta /
-///              alpha / beta balance, motion, noisy or clean, the live stage
-///   Mind now   relaxation / focus / drowsiness / workload as 0-100 percentiles of my own clean awake minutes, frontal
-///              alpha asymmetry (experimental), confidence, alpha peak, 1/f exponent, vigilance stage, blinks / min
+///   Bands      awake: theta / alpha / sigma / beta as shares of 4-30 Hz, delta on its own line (on the forehead-referenced
+///              lead it is mostly eye movement while awake); asleep: all five of 0.5-30 Hz. Motion, noisy or clean, stage
+///   Mind now   a state read from the scores themselves; relaxation / focus / drowsiness / workload / sleep pressure /
+///              prefrontal activation (fNIRS: score, 3-min HbO / HbR sparkline, left vs right) as 0-100 percentiles of
+///              my own clean awake minutes once 30 of them exist (before: the raw value and "building your baseline"),
+///              frontal alpha asymmetry (experimental), confidence, alpha peak, 1/f exponent, vigilance, blinks / min
 ///   Body       heart rate, HRV, breathing, SpO2 ratio (relative), forehead HbO / HbR (fNIRS), head motion, position,
 ///              battery (analysis/eeg_extra.py on the PC; the light sensors need an optics preset, eeg.preset)
 ///   Mark       tap to mark this moment in the session (eeg.marker)
@@ -257,34 +259,31 @@ struct EEGView: View {
     private var signalCard: some View {
         let wave = live["wave"] as? [String: Any] ?? [:]
         let fs = EEGView.num(live["fs"]) ?? 64
-        return Card(title: "Signal", intro: "The last 4 s per sensor, 1–30 Hz (µV).") {
+        var series: [String: [Double]] = [:]
+        for ch in EEGView.channels { series[ch] = (wave[ch] as? [Any] ?? []).compactMap { EEGView.num($0) } }
+        let lim = WaveRow.limit(series.values.flatMap { $0 })
+        return Card(title: "Signal", intro: "The last 4 s per sensor, 1–30 Hz, all on one scale: ±\(Int(lim)) µV.") {
             ForEach(EEGView.channels, id: \.self) { ch in
-                let v = (wave[ch] as? [Any] ?? []).compactMap { EEGView.num($0) }
-                WaveRow(channel: ch, values: v, fs: fs, color: EEGView.color(contact[ch]))
+                WaveRow(channel: ch, values: series[ch] ?? [], fs: fs, lim: lim, color: EEGView.color(contact[ch]))
             }
         }
     }
 
     // MARK: bands
 
+    private var asleepNow: Bool { ["deep", "light", "rem"].contains(live["stage"] as? String ?? "") }
+
     private var bandsCard: some View {
         let b = live["bands"] as? [String: Any] ?? [:]
-        let keys: [(String, String)] = [("Delta", "delta"), ("Theta", "theta"), ("Alpha", "alpha"), ("Beta", "beta")]
-        let rows: [(String, Double)] = keys.map { k in (k.0, (EEGView.num(b[k.1]) ?? 0) * 100) }
-        let read = live["read"] as? String
+        let asleep = asleepNow
+        let rows = EEGView.bandRows(b, asleep: asleep)
+        let delta = (EEGView.num(b["delta"]) ?? 0) * 100
         let motion = EEGView.num(live["motion"])
         let noisy = live["artifact"] as? Bool ?? true
         let stage = live["stage"] as? String
-        return Card(title: "Brain waves now", intro: "Share of 0.5–30 Hz power over the last 8 s (forehead against the ears).") {
-            if let read {
-                HStack(spacing: 8) {
-                    Pill(text: read.capitalized, kind: read == "relaxed" || read == "asleep" ? .good : .info)
-                    if let why = live["read_why"] as? String { Muted(text: why) }
-                }
-                .padding(.bottom, 6)
-            } else {
-                Muted(text: "No relaxed / focused / drowsy read: the window is noisy or a sensor is off.").padding(.bottom, 6)
-            }
+        return Card(title: "Brain waves now",
+                    intro: asleep ? "Share of 0.5–30 Hz power over the last 8 s (forehead against the ears)."
+                                  : "Share of 4–30 Hz power over the last 8 s (forehead against the ears). Delta is apart: awake, it is mostly eye movement.") {
             Chart {
                 ForEach(rows, id: \.0) { r in
                     BarMark(x: .value("Share", r.1), y: .value("Band", r.0))
@@ -302,8 +301,12 @@ struct EEGView: View {
                 AxisGridLine()
                 AxisValueLabel { if let x = v.as(Double.self) { Text("\(Int(x))%") } }
             } }
-            .frame(height: 130)
+            .frame(height: asleep ? 130 : 110)
             .transaction { $0.animation = nil }
+            if !asleep {
+                Muted(text: String(format: "Delta (0.5–4 Hz) %.0f%% of all power: mostly eye movement while awake — the sensors are referenced to the middle of the forehead, right above the eyes. Sleep pressure (Mind now) uses the ear-to-ear lead instead.", delta))
+                    .padding(.top, 2)
+            }
             CardRow {
                 Text("Motion: " + (motion.map { $0 > 0.05 ? "moving" : $0 > 0.02 ? "a little" : "still" } ?? "-")
                      + " · signal " + (noisy ? "noisy" : "clean"))
@@ -313,6 +316,17 @@ struct EEGView: View {
                       + " (each 30 s)")
             }
         }
+    }
+
+    /// Awake: theta / alpha / sigma / beta re-shared over 4-30 Hz (their sum), so delta doesn't crowd them; asleep: all
+    /// five as shares of 0.5-30 Hz.
+    static func bandRows(_ b: [String: Any], asleep: Bool) -> [(String, Double)] {
+        let all: [(String, String)] = [("Delta", "delta"), ("Theta", "theta"), ("Alpha", "alpha"), ("Sigma", "sigma"), ("Beta", "beta")]
+        let keys = asleep ? all : Array(all.dropFirst())
+        let vals: [Double] = keys.map { EEGView.num(b[$0.1]) ?? 0 }
+        let tot = vals.reduce(0, +)
+        let scale = asleep || tot <= 0 ? 100.0 : 100.0 / tot
+        return zip(keys, vals).map { ($0.0.0, $0.1 * scale) }
     }
 
     static let bandNames = ["Delta", "Theta", "Alpha", "Sigma", "Beta"]
@@ -519,17 +533,23 @@ struct ScoreBar: View {
     }
 }
 
-/// One channel's last 4 s, on a symmetric scale that steps by 25 µV so it doesn't jump every refresh.
+/// One channel's last 4 s on the card's shared symmetric scale (lim, steps of 25 µV so it doesn't jump every refresh):
+/// grid lines at -lim, 0 and +lim, no per-row numbers (stacked rows' edge labels collided: "50" over "25"); the card's
+/// intro states the scale once.
 struct WaveRow: View {
     let channel: String
     let values: [Double]
     let fs: Double
+    let lim: Double
     let color: Color
+
+    static func limit(_ all: [Double]) -> Double {
+        let peak = all.map { abs($0) }.max() ?? 0
+        return max(25, (peak / 25).rounded(.up) * 25)
+    }
 
     var body: some View {
         let n = values.count
-        let peak = values.map { abs($0) }.max() ?? 0
-        let lim = max(25, (peak / 25).rounded(.up) * 25)
         HStack(alignment: .center, spacing: 6) {
             Text(channel).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text).frame(width: 36, alignment: .leading)
             Chart {
@@ -542,10 +562,7 @@ struct WaveRow: View {
             .chartXScale(domain: -4.0...0.0)
             .chartYScale(domain: -lim...lim)
             .chartXAxis(.hidden)
-            .chartYAxis { AxisMarks(position: .trailing, values: [-lim, 0, lim]) { v in
-                AxisGridLine()
-                AxisValueLabel { if let y = v.as(Double.self) { Text("\(Int(y))").font(.system(size: 9)) } }
-            } }
+            .chartYAxis { AxisMarks(values: [-lim, 0, lim]) { _ in AxisGridLine() } }
             .frame(height: 58)
             .transaction { $0.animation = nil }
             Circle().fill(color).frame(width: 8, height: 8)
