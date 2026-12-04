@@ -16,6 +16,7 @@ struct LogTodaySection: View {
     @EnvironmentObject var store: Store
     @State private var data: [String: Any] = [:]
     @State private var error: String?
+    @State private var levels: TodayCurves?   // public.app_today_curves: caffeine / medication levels, sleep pressure
 
     private func part(_ key: String) -> [String: Any] { data[key] as? [String: Any] ?? [:] }
 
@@ -28,6 +29,11 @@ struct LogTodaySection: View {
             }
             NavigationLink(value: Route.sleep) {
                 row("Sleep", "bed.double", sleepText, warn: part("sleep")["bad"] as? Bool == true)
+            }
+            NavigationLink {
+                TodayCurvesView()
+            } label: {
+                row("Levels", "waveform.path.ecg", levelsText)
             }
             NavigationLink(value: FoodPage()) {
                 row("Food", "fork.knife", foodText)
@@ -71,6 +77,17 @@ struct LogTodaySection: View {
         if let h = Self.number((s["last"] as? [String: Any])?["hours"]) { out.append("\(Fmt.num(h)) h last night") }
         if let t = Self.number(s["planned_h"]) ?? Self.number(s["tonight_h"]) { out.append("~\(Fmt.num(t)) h tonight") }
         return out.isEmpty ? (data.isEmpty ? " " : "No sleep data yet") : out.joined(separator: " · ")
+    }
+
+    /// "Caffeine 40 mg · Amphetamine 10 mg · sleep easiest ~1:00 AM" (the levels now and the two-process model's gate)
+    private var levelsText: String {
+        guard let l = levels else { return data.isEmpty ? " " : "–" }
+        var parts: [String] = []
+        for d in l.drugs where d.unit == "mg" {
+            if let n = d.now, n >= 1 { parts.append(d.short + " " + String(Int(n.rounded())) + " mg") }
+        }
+        if let g = l.gate { parts.append("sleep easiest ~" + ModelChart.time(g)) }
+        return parts.isEmpty ? "Nothing in your system" : parts.joined(separator: " · ")
     }
 
     /// "1,120 / 2,971 kcal · 1.1 / 2.7 L"
@@ -181,6 +198,10 @@ struct LogTodaySection: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+        if let d = try? await API(creds: store.creds).rpc("app_today_curves"),
+           let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
+            levels = TodayCurves(j)
         }
     }
 }

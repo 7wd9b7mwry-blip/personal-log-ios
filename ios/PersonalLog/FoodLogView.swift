@@ -225,6 +225,15 @@ struct FoodTodayView: View {
                     }
                 }
             }
+            if isToday {   // the energy model over time: typical burn +- SD, intake, weight trend vs the scale (ModelCharts.swift)
+                Section {
+                    NavigationLink {
+                        EnergyTrendView()
+                    } label: {
+                        Label("Burn and weight trend", systemImage: "chart.xyaxis.line")
+                    }
+                }
+            }
             if isToday && !store.foodLogs.isEmpty {
                 Section("Sending") {
                     ForEach(store.foodLogs) { l in

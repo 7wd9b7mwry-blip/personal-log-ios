@@ -6,6 +6,8 @@ import SwiftUI
 ///   Timing before bed every "x h before bed" lever of the report (it was a card on Report > Analysis).
 ///   Predictions       the risk forecasts with their track record (public.app_predictions; also on Analysis).
 ///   EEG headband      the Muse S Athena's live signal, sensor contact and past sessions (EEGView.swift).
+///   Today's curves    link to Levels today (sleep pressure, caffeine, medications); Body clock (light model vs the
+///                     heart-rate low point) and Bedroom (sleep-environment index) by night (ModelCharts.swift).
 /// Reached from the Log tab's Today block (its Sleep row) and from Report > Analysis (the Sleep card, which keeps the
 /// top 3 timing levers in place and links here). Route.sleep in both tabs' stacks.
 struct SleepView: View {
@@ -18,6 +20,8 @@ struct SleepView: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     TonightSleepSection(card: true).id(reload)
+                    LevelsLinkCard()   // today's sleep pressure, caffeine and medication curves (ModelCharts.swift)
+                    SleepModelCards().id(reload)   // body clock by night, bedroom index (public.app_sleep_models)
                     if let r = store.report {
                         TimingBeforeBedCard(r: r)
                     } else {

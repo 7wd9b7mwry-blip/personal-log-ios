@@ -298,6 +298,7 @@ struct WorkoutsView: View {
     var body: some View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            TrainingLoadSection()   // Banister fitness / fatigue / form from cardio effort (ModelCharts.swift)
             if !drafts.isEmpty {
                 Section("Drafts and sent") {
                     ForEach(drafts) { d in
