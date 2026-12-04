@@ -9,6 +9,12 @@ import Charts
 ///   Signal     the last 4 s per channel (1-30 Hz)
 ///   Bands      delta / theta / alpha / beta shares of the last 8 s, a relaxed / focused / drowsy read from the theta /
 ///              alpha / beta balance, motion, noisy or clean, the live stage
+///   Mind now   relaxation / focus / drowsiness / workload as 0-100 percentiles of my own clean awake minutes, frontal
+///              alpha asymmetry (experimental), confidence, alpha peak, 1/f exponent, vigilance stage, blinks / min
+///   Body       heart rate, HRV, breathing, SpO2 ratio (relative), forehead HbO / HbR (fNIRS), head motion, position,
+///              battery (analysis/eeg_extra.py on the PC; the light sensors need an optics preset, eeg.preset)
+///   Mark       tap to mark this moment in the session (eeg.marker)
+///   Brain check  the weekly 3-minute check (BrainCheckView.swift)
 ///   Sessions   every wear: date, length, share of usable signal; one opens its hypnogram and band shares
 ///              (EEGSessionView)
 /// public.app_eeg_live (eeg.live, overwritten by the receiver every ~1.5 s while a session is open), polled every
@@ -22,6 +28,7 @@ struct EEGView: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var visible = false
+    @State private var marked = false
 
     static let channels = ["TP9", "AF7", "AF8", "TP10"]
 
@@ -35,8 +42,12 @@ struct EEGView: View {
                     if streaming {
                         contactCard
                         signalCard
+                        scoresCard
                         bandsCard
+                        sensorsCard
                     }
+                    BrainCheckCard(streaming: streaming)
+                    EEGMoreCard()
                     sessionsCard
                 }
                 .reportPage(pdf: nil)
@@ -81,6 +92,15 @@ struct EEGView: View {
         loaded = true
     }
 
+    private func mark() async {
+        if (try? await API(creds: store.creds).rpc("app_eeg_mark")) != nil {
+            marked = true
+            await loadLive()
+            try? await Task.sleep(for: .seconds(2))
+            marked = false
+        }
+    }
+
     private func loadSessions() async {
         do {
             let d = try await API(creds: store.creds).rpc("app_eeg_sessions")
@@ -93,6 +113,11 @@ struct EEGView: View {
     }
 
     static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+
+    static func fmt(_ v: Any?, _ f: String) -> String {
+        guard let x = num(v) else { return "-" }
+        return String(format: f, x)
+    }
 
     static func minutes(_ m: Double?) -> String {
         guard let m else { return "-" }
@@ -128,6 +153,19 @@ struct EEGView: View {
                     .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
                 Muted(text: "Receiver on \(receiver) · updated \(EEGView.ageText(EEGView.num(live["age_s"])))"
                       + (EEGView.num(live["samples"]).map { " · \(Int($0)) of 1024 samples in the last 4 s" } ?? ""))
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await mark() }
+                    } label: {
+                        Label(marked ? "Marked" : "Mark this moment", systemImage: marked ? "checkmark" : "flag")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    if let m = (live["markers"] as? [[String: Any]])?.first {
+                        Muted(text: "Last mark " + EEGView.ago(m["at"] as? String))
+                    }
+                }
+                .padding(.top, 6)
             } else {
                 if running {
                     Muted(text: state == "streaming"
@@ -291,6 +329,75 @@ struct EEGView: View {
         }
     }
 
+    // MARK: mind now
+
+    private var scoresCard: some View {
+        let sc = live["scores"] as? [String: Any] ?? [:]
+        let pct = sc["pct"] as? [String: Any] ?? [:]
+        let raw = sc["raw"] as? [String: Any] ?? [:]
+        let conf = EEGView.num(sc["conf"])
+        let items: [(String, String, String)] = [
+            ("Relaxation", "relaxation", "alpha"), ("Focus", "focus", "beta / (alpha + theta)"),
+            ("Drowsiness", "drowsiness", "theta / alpha"), ("Workload", "workload", "frontal theta / alpha")]
+        var facts: [String] = []
+        if let v = EEGView.num(sc["iaf"]) { facts.append(String(format: "alpha peak %.1f Hz", v)) }
+        if let v = EEGView.num(sc["aperiodic"]) { facts.append(String(format: "1/f exponent %.2f", v)) }
+        if let v = sc["vigall"] as? String { facts.append("vigilance " + v) }
+        if let v = EEGView.num(sc["blinks"]) { facts.append(String(format: "%.0f blinks/min", v)) }
+        let noPct = items.allSatisfy { EEGView.num(pct[$0.1]) == nil }
+        return Card(title: "Mind now", intro: "Where the last 8 s fall among your own clean awake minutes: 50 = your usual, 90 = higher than 90% of them.") {
+            if sc["awake"] as? Bool == false {
+                Muted(text: "Asleep: the waking scores pause.").padding(.bottom, 4)
+            } else if noPct {
+                Muted(text: "Building your baseline: the scores start after a few clean awake minutes.").padding(.bottom, 4)
+            }
+            ForEach(items, id: \.1) { it in
+                ScoreBar(label: it.0, value: EEGView.num(pct[it.1]), note: it.2)
+            }
+            if let faa = EEGView.num(raw["faa"]) {
+                Muted(text: String(format: "Frontal alpha asymmetry %+.2f", faa)
+                      + (EEGView.num(pct["faa"]).map { " (\(Int($0.rounded())))" } ?? "")
+                      + " · experimental: right minus left alpha, higher = more left-frontal activity").padding(.top, 4)
+            }
+            if !facts.isEmpty { Muted(text: facts.joined(separator: " · ")).padding(.top, 4) }
+            if let conf { Muted(text: "Confidence \(Int((conf * 100).rounded()))% (sensor contact, stillness, baseline size)").padding(.top, 2) }
+        }
+    }
+
+    // MARK: body
+
+    private var sensorsCard: some View {
+        let s = live["sensors"] as? [String: Any] ?? [:]
+        let optics = EEGView.num(s["optics"]) != nil
+        var rows: [(String, String)] = []
+        if optics {
+            rows.append(("Heart rate", EEGView.fmt(s["hr"], "%.0f bpm")))
+            rows.append(("HRV (RMSSD)", EEGView.fmt(s["rmssd"], "%.0f ms")))
+        }
+        let src = (s["resp_src"] as? String).map { " (" + ($0 == "accel" ? "motion" : $0 == "rsa" ? "heartbeat" : "light") + ")" } ?? ""
+        rows.append(("Breathing", EEGView.fmt(s["resp_rate"], "%.0f /min") + src))
+        if optics {
+            rows.append(("SpO2 (relative, uncalibrated)", EEGView.fmt(s["spo2_rel"], "%.0f%%") + EEGView.fmt(s["spo2_ratio"], " · R %.2f")))
+            rows.append(("Forehead oxygenation (fNIRS)", EEGView.fmt(s["hbo"], "HbO %+.2f") + EEGView.fmt(s["hbr"], " · HbR %+.2f µM")))
+        }
+        rows.append(("Head motion", EEGView.fmt(s["gyro_rms"], "%.1f °/s")))
+        if let p = s["position"] as? String { rows.append(("Position", p.capitalized)) }
+        rows.append(("Battery", EEGView.fmt(s["battery"], "%.0f%%")))
+        let preset = live["preset"] as? String ?? "-"
+        return Card(title: "Body", intro: optics
+                    ? "From the forehead's light sensors (heart, blood oxygen) and the motion sensor. Oxygenation is the change since the session started."
+                    : "Motion only: the headband's preset (\(preset)) has the light sensors off.") {
+            ForEach(rows, id: \.0) { r in
+                HStack {
+                    Text(r.0).font(.system(size: 14)).foregroundStyle(Theme.text)
+                    Spacer()
+                    Text(r.1).font(.system(size: 14, weight: .semibold)).monospacedDigit().foregroundStyle(Theme.text)
+                }
+                .padding(.vertical, 3)
+            }
+        }
+    }
+
     // MARK: sessions
 
     private var sessionsCard: some View {
@@ -381,6 +488,34 @@ struct HeadbandDiagram: View {
             Text(sd[ch].map { "\(Int($0.rounded())) µV" } ?? "-").font(.system(size: 10)).foregroundStyle(Theme.muted)
         }
         .fixedSize()
+    }
+}
+
+/// One 0-100 score as a bar with its number (none: a grey track and a dash); the tick marks 50, my usual.
+struct ScoreBar: View {
+    let label: String
+    let value: Double?
+    let note: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(label).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(note).font(.system(size: 11)).foregroundStyle(Theme.muted)
+                Spacer()
+                Text(value.map { "\(Int($0.rounded()))" } ?? "-").font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(Theme.text)
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.line).frame(height: 8)
+                    Capsule().fill(Theme.accent).frame(width: g.size.width * CGFloat(min(max((value ?? 0) / 100, 0), 1)), height: 8)
+                    Rectangle().fill(Theme.muted.opacity(0.6)).frame(width: 1.5, height: 12).offset(x: g.size.width / 2)
+                }
+            }
+            .frame(height: 12)
+        }
+        .padding(.vertical, 4)
     }
 }
 
@@ -500,6 +635,21 @@ struct EEGSessionView: View {
             Muted(text: (usable.map { "\(Int(($0 * 100).rounded()))% usable signal" } ?? "No epochs")
                   + " · \(eps.count) epochs of 30 s"
                   + " · deep (live) \(EEGView.minutes(Double(eps.filter { $0.stage == "deep" }.count) / 2))")
+            if let med = data["meditation"] as? [String: Any], EEGSessionView.awakeMinutes(med) > 0 {
+                Muted(text: "Awake: calm \(EEGView.minutes(EEGView.num(med["calm_min"])))"
+                      + " · neutral \(EEGView.minutes(EEGView.num(med["neutral_min"])))"
+                      + " · active \(EEGView.minutes(EEGView.num(med["active_min"])))"
+                      + " · \(EEGView.int(med["recoveries"])) recoveries (back to calm)")
+                    .padding(.top, 2)
+            }
+            if let jaw = data["jaw"] as? [String: Any], !jaw.isEmpty {
+                Muted(text: "Jaw: " + jaw.keys.sorted().map { "\(EEGView.int(jaw[$0])) \($0)" }.joined(separator: " · "))
+                    .padding(.top, 2)
+            }
+            if let marks = data["markers"] as? [[String: Any]], !marks.isEmpty {
+                Muted(text: "Marked: " + marks.map { EEGView.when($0["at"] as? String) }.joined(separator: ", "))
+                    .padding(.top, 2)
+            }
             if let night {
                 Muted(text: "Scored (YASA): deep \(EEGView.minutes(EEGView.num(night["n3_min"])))"
                       + " · light \(EEGView.minutes(EEGView.num(night["n2_min"])))"
@@ -508,6 +658,11 @@ struct EEGSessionView: View {
                     .padding(.top, 2)
             }
         }
+    }
+
+    static func awakeMinutes(_ med: [String: Any]) -> Double {
+        let keys = ["calm_min", "neutral_min", "active_min"]
+        return keys.reduce(0.0) { sum, k in sum + (EEGView.num(med[k]) ?? 0) }
     }
 
     static let levels = ["Wake", "REM", "Light", "Deep", "Noisy"]
