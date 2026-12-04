@@ -4,6 +4,9 @@ import SwiftUI
 /// Suggested next and Rankings > Food): the predicted change in the goal outcomes (SD, + = better) from what one serving
 /// is made of, from published research per component, blended with the food model only where it predicts held-out
 /// days (basis "research only" = low confidence). parts = the serving's largest helping, then hurting, components.
+/// Supplements (kind "supplement": a pack like Morning Supplements, or a recipe's zero-kcal powders such as
+/// citrulline added to its food score): each one's combined effect from the Supplements ranking at the logged dose,
+/// a pack summed over its members; unscored = members with no research yet (medications, new items).
 struct FoodHealth: Codable, Hashable {
     struct Part: Codable, Hashable {
         let attr: String
@@ -22,6 +25,10 @@ struct FoodHealth: Codable, Hashable {
     var basis: String? = nil  // research only | research + my data
     var confidence: String? = nil   // low (research only) | weak | moderate | strong
     var parts: [Part]? = nil
+    var kind: String? = nil       // "supplement" when it's supplements only (no food score)
+    var versus: String? = nil     // what the word compares with: "your supplements" (else your foods)
+    var members: Int? = nil       // supplements counted in the number
+    var unscored: [String]? = nil // parts with no research yet (medications, foods not scored yet)
 
     init?(_ raw: Any?) {
         guard let d = raw as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: d),
@@ -29,18 +36,20 @@ struct FoodHealth: Codable, Hashable {
         self = h
     }
 
-    var low: Bool { confidence == "low" }
+    var low: Bool { confidence == "low" && !noResearch }
+    /// Nothing in it has research yet: shown as words instead of a number.
+    var noResearch: Bool { word == "no research yet" }
     /// "+0.002", "−0.005", "0.000".
     var number: String {
         let s = String(format: "%.3f", abs(value))
         return value > 0 && s != "0.000" ? "+" + s : value < 0 && s != "0.000" ? "−" + s : s
     }
-    var short: String { "\(number) · \(word)" }
+    var short: String { noResearch ? word : "\(number) · \(word)" }
     var color: Color { word == "better" || word == "good" ? Theme.good : word == "worse" || word == "poor" ? .red : Theme.muted }
     var helping: [Part] { (parts ?? []).filter { $0.effect > 0 } }
     var hurting: [Part] { (parts ?? []).filter { $0.effect < 0 } }
 
-    static let explainer = "Health = predicted change in your goal outcomes from one serving (in usual day-to-day swings, + = better), from what the food is made of: published research per component, plus your own data once the food model predicts days it hasn't seen. Better / worse = per 100 kcal (quality, not size), in the top / bottom quarter of the foods you log and clearly away from the middle; else typical. Faded = research only (low confidence). Open a food for what helps and hurts."
+    static let explainer = "Health = predicted change in your goal outcomes from one serving (in usual day-to-day swings, + = better). Foods: from what the food is made of, published research per component plus your own data once the food model predicts days it hasn't seen; better / worse = per 100 kcal (quality, not size), in the top / bottom quarter of the foods you log and clearly away from the middle; else typical. Supplements: each one's combined effect from the Supplements ranking (research + your days on vs off) at the logged dose; a pack is the sum of its members, called better / worse by its average per supplement against the supplements you take (same quarter rule). Faded = research only (low confidence). Open an entry for what helps and hurts."
 }
 
 /// "health +0.002 · better" (faded when only research supports it).
@@ -53,7 +62,7 @@ struct HealthBadge: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(health.color)
             .opacity(health.low ? 0.6 : 1)
-            .accessibilityLabel("Health \(health.number), \(health.word)\(health.low ? ", low confidence" : "")")
+            .accessibilityLabel(health.noResearch ? "Health: no research yet" : "Health \(health.number), \(health.word)\(health.low ? ", low confidence" : "")")
     }
 }
 
@@ -65,12 +74,12 @@ struct FoodHealthSection: View {
     var body: some View {
         Section {
             LabeledContent("A serving") { HealthBadge(health: health, label: false) }
-            if let p = health.phrase {
-                LabeledContent("Compared with your foods") {
+            if let p = health.phrase, !health.noResearch {
+                LabeledContent("Compared with \(health.versus ?? "your foods")") {
                     Text(p + (health.median.map { String(format: " (%@ middle %+.4f)", health.judged ?? "", $0) } ?? "")).foregroundStyle(health.color)
                 }
             }
-            if servings != 1 {
+            if servings != 1 && !health.noResearch {
                 LabeledContent("This log (\(Fmt.amount(servings)))") {
                     Text(String(format: "%+.3f", health.value * servings)).monospacedDigit().foregroundStyle(health.color)
                 }
@@ -83,8 +92,11 @@ struct FoodHealthSection: View {
             }
             ForEach(health.helping, id: \.self) { part in partRow(part) }
             ForEach(health.hurting, id: \.self) { part in partRow(part) }
+            if let u = health.unscored, !u.isEmpty {
+                LabeledContent("No research yet") { Text(u.joined(separator: ", ")).multilineTextAlignment(.trailing) }
+            }
         } header: { Text("Health (predicted)") } footer: {
-            Text(FoodHealth.explainer.replacingOccurrences(of: " Open a food for what helps and hurts.", with: "")
+            Text(FoodHealth.explainer.replacingOccurrences(of: " Open an entry for what helps and hurts.", with: "")
                  + (health.sd.map { String(format: " Uncertainty ± %.3f.", $0) } ?? ""))
         }
     }

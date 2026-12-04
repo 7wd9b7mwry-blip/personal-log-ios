@@ -18,7 +18,7 @@ struct RankingsView: View {
                         link("Habits", icon: "figure.walk", detail: "Chores and choices by their effect · by outcome and type") {
                             RecsSectionView(section: "habits", title: "Habits")
                         }
-                        link("Food", icon: "fork.knife", detail: "By outcome, research, cost, calories or protein per $") {
+                        link("Food", icon: "fork.knife", detail: "By research + your data, research, your data, then cost and calories or protein per $") {
                             RecsSectionView(section: "food", title: "Food")
                         }
                         link("Supplements", icon: "pills", detail: "Research, your data, both combined, cost and effect per $") {
@@ -85,7 +85,7 @@ struct MediaRankView: View {
                         PickerRow(label: "Rank", selection: $rank,
                                   options: [("helpful", "Most helpful"), ("harmful", "Most harmful"), ("largest", "Largest effect")])
                         if ((data["with_effect"] as? NSNumber)?.intValue ?? 0) == 0 {
-                            Muted(text: "No title has an effect estimate yet: the genre sessions need about 4 weeks of history before the analysis estimates them.")
+                            Muted(text: "No title has an effect yet: neither its genres nor \(kind == "games" ? "playing games" : "watching") in general has enough logged days (5). They follow in overall order.")
                         }
                     }
                     if let error { Muted(text: error) }
@@ -93,6 +93,9 @@ struct MediaRankView: View {
                         let items = data["items"] as? [[String: Any]] ?? []
                         if items.isEmpty { Muted(text: "Nothing to rank for this yet.") }
                         ForEach(Array(items.enumerated()), id: \.offset) { i, x in row(i + 1, x) }
+                    }
+                    if sort == "outcome", let gs = data["effect_groups"] as? [[String: Any]], !gs.isEmpty {
+                        EffectGroupsCard(groups: gs)
                     }
                 }
                 .padding(16)
@@ -128,7 +131,9 @@ struct MediaRankView: View {
                         Muted(text: [x["year"] as? String,
                                      num(x, "my_rating").map { String(format: "you %.0f", $0) },
                                      num(x, "predicted").map { String(format: "predicted %.0f", $0) },
-                                     effect.map { String(format: "effect %+.4f", $0) }].compactMap { $0 }.joined(separator: " · "))
+                                     effect.map { String(format: "effect %+.4f", $0) + ((x["effect_via"] as? String).map {
+                                         " via " + $0.replacingOccurrences(of: " Duration", with: "") } ?? "") },
+                                     (x["effect_tier"] as? String).map { $0 == "best guess" ? "best guess" : $0 }].compactMap { $0 }.joined(separator: " · "))
                     }
                     Spacer()
                     Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())

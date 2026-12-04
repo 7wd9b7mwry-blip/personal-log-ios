@@ -327,13 +327,21 @@ enum AISummaryPoll {
 /// outcome group's) or Food (recipes by benefit per 100 kcal over $ per 100 kcal, or by outcome, calories or protein
 /// per $; optionally only what fits today's calories). The overall's formula is shown; tap a row for the sheet.
 /// Also the other kinds (public.app_recs_reports): podcasts, books, pick back up, YouTube, music: ranked by their
-/// predicted score (music: also by its genre's outcome effect); a row opens the item in its app.
+/// predicted score or by Effect on me (the effect on the goal outcomes each inherits from its group: podcasts in
+/// general, its YouTube category, its music genre; feature request 2026-12-03), with the groups' own effects in a
+/// card; a row opens the item in its app. Food opens on Research + my data (the user, 2026-12-03: outcomes over price).
 struct RecsSectionView: View {
     @EnvironmentObject var store: Store
     @Environment(\.openURL) private var openURL
     let section: String   // habits | food | food_attributes | supplements | podcasts | audiobooks | youtube | music
     var title: String? = nil
-    @State private var sort = "overall"
+    @State private var sort: String
+
+    init(section: String, title: String? = nil) {
+        self.section = section
+        self.title = title
+        _sort = State(initialValue: section == "food" ? "combined" : "overall")   // set before the first load
+    }
     @State private var scope = "overall"   // food: the outcome picker (all goal outcomes or one outcome group)
     @State private var fits = false
     @State private var rank = "helpful"   // habits: most helpful / most harmful / largest effect (of more of it)
@@ -389,6 +397,9 @@ struct RecsSectionView: View {
                             ForEach(Array(items.enumerated()), id: \.offset) { i, x in row(i + 1, x) }
                         }
                     }
+                    if hasEffectSort, let gs = data["effect_groups"] as? [[String: Any]], !gs.isEmpty {
+                        EffectGroupsCard(groups: gs)
+                    }
                     if section == "audiobooks" { LibraryProgressCard() }
                 }
                 .padding(16)
@@ -414,10 +425,10 @@ struct RecsSectionView: View {
                 Text("Rank by").font(.system(size: 14)).foregroundStyle(Theme.muted)
                 Spacer()
                 Picker("Rank by", selection: $sort) {
-                    Text("Outcome per $").tag("overall")
-                    Text("Outcome").tag("outcome")
+                    Text("Research + my data").tag("combined")
                     Text("Research").tag("research")
-                    Text("Research + model").tag("combined")
+                    Text("My data").tag("outcome")
+                    Text("Outcome per $").tag("overall")
                     Text("Cheapest").tag("cost")
                     Text("Calories per $").tag("value")
                     Text("Protein per $").tag("protein")
@@ -441,6 +452,17 @@ struct RecsSectionView: View {
             .pickerStyle(.segmented)
             outcomePicker($sort)
             if section == "habits" || section == "music" { typePicker }
+        } else if hasEffectSort {
+            // podcasts / YouTube / audiobooks: the predicted score, or the effect each inherits from its group
+            PickerRow(label: "Rank by", selection: $sort, options: [("overall", "Predicted"), ("outcome", "Effect on me")])
+            if sort == "outcome" {
+                PickerRow(label: "Order", selection: $rank,
+                          options: [("helpful", "Most helpful"), ("harmful", "Most harmful"), ("largest", "Largest effect")])
+                outcomePicker($scope)
+                if section == "audiobooks" {
+                    Muted(text: "No listening is logged day by day yet, so audiobooks have no effect estimate; the order stays predicted.")
+                }
+            }
         }
     }
 
@@ -475,9 +497,12 @@ struct RecsSectionView: View {
     private var commonTier: String? { Tier.common((data["items"] as? [[String: Any]] ?? []).map { $0["tier"] as? String }) }
 
     private var isMedia: Bool { !["habits", "food", "food_attributes", "supplements"].contains(section) }
+    /// The media sections with an Effect on me sort besides the predicted score (music always ranks by effect).
+    private var hasEffectSort: Bool { ["podcasts", "youtube", "audiobooks"].contains(section) || section == "music" }
+    private var effectSorted: Bool { ["podcasts", "youtube", "audiobooks"].contains(section) && sort == "outcome" }
     private var ranksLikeHabits: Bool { section == "habits" || section == "food_attributes" || section == "music" || section == "supplements" }
     /// The row's number is a signed effect (green helps / red hurts); not for a price.
-    private var signedValue: Bool { ranksLikeHabits && !(section == "supplements" && sort == "cost") }
+    private var signedValue: Bool { (ranksLikeHabits && !(section == "supplements" && sort == "cost")) || effectSorted }
 
     /// The ranked list with each family of 3+ levers (same type + measure, family_n from the server) folded under its
     /// first (best-placed) member; ranks stay the list's own.
@@ -558,8 +583,10 @@ struct RecsSectionView: View {
     private func value(_ x: [String: Any]) -> String {
         if isMedia {
             switch section {
-            case "music": return num(x, "value").map { String(format: "%+.4f", $0) } ?? "no lever"
-            default: return num(x, "overall").map { String(format: "%.0f", $0) } ?? "–"
+            case "music": return num(x, "value").map { String(format: "%+.4f", $0) } ?? "no effect"
+            default:
+                if effectSorted { return num(x, "value").map { String(format: "%+.4f", $0) } ?? "–" }
+                return num(x, "overall").map { String(format: "%.0f", $0) } ?? "–"
             }
         }
         if section == "food" {
@@ -592,9 +619,17 @@ struct RecsSectionView: View {
             if let m = num(x, "minutes"), m > 0 { parts.append(String(format: "%.0f min", m)) }
             if let st = num(x, "stay") { parts.append(String(format: "likely %.0f%% in", st * 100)) }
             if let w = x["why"] as? String, !w.isEmpty { parts.append(w) }
-            if section == "music" {
-                if let f = num(x, "focus_calm") { parts.append(String(format: "focus / calm score %+.3f", f)) }
-                if let l = x["outcome_lever"] as? String { parts.append("effect: " + l) }
+            if section == "music", let f = num(x, "focus_calm") { parts.append(String(format: "focus / calm score %+.3f", f)) }
+            // the effect it inherits from its group (its genre / YouTube category / the kind in general)
+            if let via = x["via"] as? String {
+                var e = "effect"
+                if !effectSorted, section != "music", let v = num(x, "effect") { e += String(format: " %+.4f", v) }
+                e += " via " + via.replacingOccurrences(of: " Duration", with: "")
+                if let l = x["label"] as? String { e += " (" + l + ")" }
+                if let t = x["tier"] as? String { e += " · " + (t == "best guess" ? "best guess" : t) }
+                parts.append(e)
+            } else if section != "audiobooks" {
+                parts.append("no effect yet: its group has too few days")
             }
             return parts.joined(separator: " · ")
         }
@@ -649,6 +684,10 @@ struct RecsSectionView: View {
         if section == "food_attributes" { body["p_filter"] = rank }
         if section == "supplements" { body["p_filter"] = scope }
         if section == "habits" || section == "music" { body["p_filter"] = rank; if let type { body["p_type"] = type } }
+        if ["podcasts", "youtube", "audiobooks"].contains(section) {
+            body["p_sort"] = sort == "outcome" ? (scope == "overall" ? "outcome" : scope) : "overall"
+            body["p_filter"] = rank
+        }
         do {
             let d = try await API(creds: store.creds).rpc("app_recs_section", json: body)
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
@@ -659,6 +698,38 @@ struct RecsSectionView: View {
     }
 }
 
+
+/// A media kind's groups and their effect on the goal outcomes (media.effect_groups): the kind in general first, then
+/// its categories / genres, each with its tier and days; a title in the list inherits its group's. A group with too few
+/// days says how many it has.
+struct EffectGroupsCard: View {
+    let groups: [[String: Any]]
+
+    var body: some View {
+        Card(title: "Effect by group", intro: "One title is on too few days for its own effect, so each takes its group's. Score: the change in your average goal outcome for a typical day's difference, shrunk toward 0.") {
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
+                let eff = (g["effect"] as? NSNumber)?.doubleValue
+                CardLine {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text((g["name"] as? String ?? "?") + ((g["level"] as? String) == "total" ? " (all)" : ""))
+                                .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                            Muted(text: [eff == nil ? "too few days for an estimate" : (g["label"] as? String),
+                                         (g["tier"] as? String).map { Tier.words($0) },
+                                         (g["days"] as? NSNumber).map { "\($0.intValue) days" },
+                                         (g["top_help"] as? String).map { "+ " + $0 },
+                                         (g["top_hurt"] as? String).map { "− " + $0 }].compactMap { $0 }.joined(separator: " · "))
+                        }
+                        Spacer()
+                        Text(eff.map { String(format: "%+.4f", $0) } ?? "–").font(.system(size: 14, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(eff == nil || (g["label"] as? String) == "no clear effect" ? Theme.muted
+                                             : (eff ?? 0) >= 0 ? Theme.good : Color.red)
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// The library's progress (Audiobooks report; ebooks and PDFs too on a switch): how far in each title is, and where
 /// that number comes from: set by you, listened (what Audible's log says was actually played, scrubs and jumps left
