@@ -49,6 +49,16 @@ final class Monitor: NSObject, ObservableObject {
     /// on its start, end and alerts so analysis/habit_mrt.py can pair them offline
     private var mrt: (id: String, p: Double, arm: String)?
     private var lastEpisodeEndMs = Int.min / 2
+    /// Labs 'habit_raw_windows' (#170): the open bout (episodes under a minute apart), whose raw motion goes up when it
+    /// closes (75 s after its last episode, past the 60 s an It was / Not a habit tap can take)
+    private struct HabitBout {
+        var first: Date
+        var last: Date
+        var episodes = 0
+        var regions = Set<String>()
+        var taps: [String] = []
+    }
+    private var habitBout: HabitBout?
     /// Habit buzzes in the last hour, for the shared budget's habit_per_hour (Uploader.budget)
     private var buzzTimes: [Date] = []
     private var runningSince = Date()
@@ -164,6 +174,7 @@ final class Monitor: NSObject, ObservableObject {
 
     func stop(_ why: String = "user") {
         guard running else { return }
+        closeHabitBout()
         motion.stopDeviceMotionUpdates()
         VibePlayer.shared.stop(why: "session_end")
         Beacons.shared.stop()
@@ -248,8 +259,15 @@ final class Monitor: NSObject, ObservableObject {
                     f["mrt"] = m.id; f["mrt_p"] = m.p; f["mrt_arm"] = m.arm; f["mrt_avail"] = m.arm == "unavailable" ? 0 : 1
                 }
                 record("episode_start", f)
+                if let b = habitBout, Date().timeIntervalSince(b.last) > Double(boutGapMs) / 1000 { closeHabitBout() }
+                if habitBout == nil {
+                    habitBout = HabitBout(first: Date().addingTimeInterval(-Double(ep.durationMs) / 1000), last: Date())
+                }
+                habitBout?.episodes += 1
+                habitBout?.regions.insert(ep.region.name)
             case .end:
                 lastEpisodeEndMs = t
+                habitBout?.last = Date()
                 var f: [String: Any] = ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence]
                 if let m = mrt { f["mrt"] = m.id }
                 record("episode_end", f)
@@ -369,6 +387,7 @@ final class Monitor: NSObject, ObservableObject {
     func confirmHabit() {
         guard let a = lastAlert, Date().timeIntervalSince(a.at) < 60 else { return }
         record("habit_confirm", ["region": a.region.name, "after_s": Int(Date().timeIntervalSince(a.at))])
+        habitBout?.taps.append("habit")
         lastAlert = nil
         WKInterfaceDevice.current().play(.click)
         Uploader.shared.flush()
@@ -385,9 +404,19 @@ final class Monitor: NSObject, ObservableObject {
             f["features"] = w
         }
         record("false_alarm", f)
+        habitBout?.taps.append("not_habit")
         lastAlert = nil
         WKInterfaceDevice.current().play(.success)
         Uploader.shared.flush()
+    }
+
+    /// The bout's raw motion to BMSession (Labs 'habit_raw_windows'; nothing goes up while it's off).
+    private func closeHabitBout() {
+        guard let b = habitBout else { return }
+        habitBout = nil
+        var meta: [String: Any] = ["episodes": b.episodes, "regions": b.regions.sorted()]
+        if !b.taps.isEmpty { meta["taps"] = b.taps }
+        BMSession.shared.captureHabitBout(first: b.first, last: b.last, meta: meta, labelled: !b.taps.isEmpty)
     }
 
     // MARK: calibration
@@ -475,6 +504,7 @@ final class Monitor: NSObject, ObservableObject {
         if !b.isEmpty { m["beacons"] = b }
         Uploader.shared.add(minute: m)
         if running { smartMinute(hr: hr, motion: mMotion / mN) }
+        if let b = habitBout, Date().timeIntervalSince(b.last) > 75, detector.state == .idle { closeHabitBout() }
         if running, let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
             record("alive", f)   // memory / CPU every 15 min: why a session dies (SessionKeeper)
         }

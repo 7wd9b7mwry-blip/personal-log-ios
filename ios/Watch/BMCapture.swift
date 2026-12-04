@@ -150,6 +150,10 @@ final class BMSession: ObservableObject {
     private var lastCaptureEnd: Date
 
     private var cfg: [String: Any]
+    /// Labs 'habit_raw_windows' (#170): raw motion around habit bouts for the shadow detector v2, and its settings
+    private(set) var habitWindows = UserDefaults.standard.bool(forKey: "habitWindows")
+    private var habitCfg: [String: Any] = UserDefaults.standard.dictionary(forKey: "habitWinCfg") ?? [:]
+    private func hnum(_ k: String, _ d: Double) -> Double { (habitCfg[k] as? NSNumber)?.doubleValue ?? d }
     private func num(_ k: String, _ d: Double) -> Double { (cfg[k] as? NSNumber)?.doubleValue ?? d }
     private var cap: TimeInterval { num("cap_minutes", 45) * 60 }
     private var arm: TimeInterval { num("arm_seconds", 60) }
@@ -362,6 +366,12 @@ final class BMSession: ObservableObject {
                 cfg = c
                 defaults.set(c, forKey: "bmCfg")
             }
+            habitWindows = j["habit_windows"] as? String == "on"
+            defaults.set(habitWindows, forKey: "habitWindows")
+            if let hc = j["habit_cfg"] as? [String: Any] {
+                habitCfg = hc
+                defaults.set(hc, forKey: "habitWinCfg")
+            }
             let open = j["open"] as? [String: Any]
             let presses = j["presses"] as? [[String: Any]] ?? []
             let now = Date()
@@ -444,9 +454,10 @@ final class BMSession: ObservableObject {
 
     /// The ring's samples over [from, to] as one window, encoded off the main thread and queued as a file.
     private func capture(key: String, label: String, source: String, from: Date, to: Date,
-                         session: (Date, Date)?, endBy: String?, meta: [String: Any]) {
+                         session: (Date, Date)?, endBy: String?, meta: [String: Any],
+                         minSamples: Int = 25 * 30, prefix: String = "") {
         let w = MotionRing.shared.window(from: from.timeIntervalSince1970, to: to.timeIntervalSince1970)
-        guard w.t.count >= 25 * 30 else {   // under 30 s of motion: the habit watch wasn't running
+        guard w.t.count >= minSamples else {   // too little motion (30 s by default): the habit watch wasn't running
             Monitor.shared.log("bm_window_skip", ["key": key, "n": w.t.count])
             return
         }
@@ -479,19 +490,23 @@ final class BMSession: ObservableObject {
             }
             if let endBy { p["end_by"] = endBy }
             if let d = try? JSONSerialization.data(withJSONObject: p) {
-                let name = String(format: "%.0f", Date().timeIntervalSince1970) + "-" + UUID().uuidString + ".json"
+                let name = prefix + String(format: "%.0f", Date().timeIntervalSince1970) + "-" + UUID().uuidString + ".json"
                 try? d.write(to: dir.appendingPathComponent(name), options: .atomic)
             }
             await MainActor.run { BMSession.shared.uploadPending() }
         }
     }
 
-    /// Queued windows, oldest first, one at a time; at most 12 kept (the oldest go).
+    /// Queued windows, oldest first, one at a time; at most 12 bowel movement / control windows and 40 habit bout
+    /// windows ("h-" files, sent after the others) kept (the oldest go).
     func uploadPending() {
         guard !uploading, Uploader.creds() != nil else { return }
-        var files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+        let all = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        while files.count > 12 { try? FileManager.default.removeItem(at: files.removeFirst()) }
+        let habit = all.filter { $0.lastPathComponent.hasPrefix("h-") }
+        let other = all.filter { !$0.lastPathComponent.hasPrefix("h-") }
+        for f in other.dropLast(12) + habit.dropLast(40) { try? FileManager.default.removeItem(at: f) }
+        let files = Array(other.suffix(12)) + Array(habit.suffix(40))
         guard let f = files.first else { return }
         let more = files.count > 1
         uploading = true
@@ -515,6 +530,25 @@ final class BMSession: ObservableObject {
             }
             if more { Task { @MainActor in self.uploadPending() } }
         }
+    }
+
+    /// Labs 'habit_raw_windows' (#170): the raw motion of one habit bout (pre_s before its first episode to post_s
+    /// after its last, at most max_bout_s), at most max_per_day a day; a bout with an It was / Not a habit tap is the
+    /// most useful (a label) and may go up to twice the cap. Shadow only: nothing on the watch changes.
+    func captureHabitBout(first: Date, last: Date, meta: [String: Any], labelled: Bool) {
+        guard habitWindows else { return }
+        let day = Calendar.current.startOfDay(for: Date())
+        var n = defaults.integer(forKey: "habitWinCount")
+        if (defaults.object(forKey: "habitWinDay") as? Date) != day { n = 0 }
+        let cap = hnum("max_per_day", 40)
+        guard Double(n) < (labelled ? 2 * cap : cap) else { return }
+        guard labelled || Double.random(in: 0..<1) < hnum("p_unlabelled", 1) else { return }
+        defaults.set(day, forKey: "habitWinDay")
+        defaults.set(n + 1, forKey: "habitWinCount")
+        let from = first.addingTimeInterval(-hnum("pre_s", 15))
+        let to = min(last.addingTimeInterval(hnum("post_s", 10)), first.addingTimeInterval(hnum("max_bout_s", 300)))
+        capture(key: "habit:" + UUID().uuidString, label: "habit_bout", source: "habit", from: from, to: to,
+                session: (first, last), endBy: nil, meta: meta, minSamples: 25 * 10, prefix: "h-")
     }
 
     /// Labs 'bm_control_windows': now and then (about controls_per_day a day while the habit watch runs, at random
