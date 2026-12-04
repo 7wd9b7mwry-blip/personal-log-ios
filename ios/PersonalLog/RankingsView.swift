@@ -3,13 +3,17 @@ import SwiftUI
 /// The Report tab's Rankings report: the best thing for a criteria, consumed or not (Recommendations is for
 /// something new; Analysis for patterns). Habits (rank / outcome / type), Food and Supplements (RecsSectionView, from
 /// analysis.entity_effect and the research job), then every title of a kind ranked by a criteria, rated / watched / played ones included
-/// (public.app_rank_media), each with its AI summary (app-insight 'recs:habits' / 'recs:food' / 'rank:<kind>').
+/// (public.app_rank_media), each with its AI summary (app-insight 'recs:habits' / 'recs:food' / 'recs:supplements' /
+/// 'rank:<kind>'). On top, the AI summary across them all ('rank:overview').
 struct RankingsView: View {
+    @State private var refreshes = 0
+
     var body: some View {
         ZStack {
             Theme.page.ignoresSafeArea()
             ScrollView {
                 LazyVStack(spacing: 14) {
+                    RankSummaryCard(kind: "overview", reload: refreshes)
                     Card(title: "Rankings", intro: "The best thing for a criteria: what helps your goal outcomes, what's best value, how good a title is for you. Already done, watched or played included.") {
                         link("Habits", icon: "figure.walk", detail: "Chores and choices by their effect · by outcome and type") {
                             RecsSectionView(section: "habits", title: "Habits")
@@ -28,6 +32,7 @@ struct RankingsView: View {
                 .padding(16)
                 .reportPage(pdf: "Rankings")
             }
+            .refreshable { refreshes += 1 }
         }
         .navigationTitle("Rankings")
         .navigationBarTitleDisplayMode(.inline)
@@ -158,10 +163,11 @@ struct MediaRankView: View {
     }
 }
 
-/// A Rankings media page's AI summary (app-insight 'rank:<kind>'), the same card as the sections' summaries.
+/// A Rankings media page's AI summary (app-insight 'rank:<kind>'), or the Rankings overview's ('rank:overview'), the
+/// same card as the sections' summaries.
 struct RankSummaryCard: View {
     @EnvironmentObject var store: Store
-    let kind: String
+    let kind: String   // shows | movies | games | overview
     var reload = 0
     @State private var ai: [String: Any] = [:]
 

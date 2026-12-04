@@ -42,6 +42,11 @@ struct LogView: View {
                         NavigationLink(value: FoodPage()) {
                             Label("Food", systemImage: "fork.knife")
                         }
+                        // Hevy workouts: recent ones, log a new one by hand or by describing it to the AI
+                        // (WorkoutsView.swift; sent to Hevy only after a confirm)
+                        NavigationLink(value: WorkoutsPage()) {
+                            Label("Workouts", systemImage: "dumbbell")
+                        }
                         // weekly urine test strip: photo, the PC's reading, corrections (UrineView.swift)
                         NavigationLink(value: UrinePage()) {
                             Label("Urine strip", systemImage: "testtube.2")
@@ -76,6 +81,7 @@ struct LogView: View {
             .navigationDestination(for: FoodPage.self) { _ in FoodView(embedded: true) }
             .navigationDestination(for: DoseDayPage.self) { _ in DoseDayView() }
             .navigationDestination(for: UrinePage.self) { _ in UrineView() }
+            .navigationDestination(for: WorkoutsPage.self) { _ in WorkoutsView() }
             .navigationDestination(for: ECGListPage.self) { _ in ECGListView() }
             .navigationDestination(for: ButtonGroup.self) { g in
                 VStack(spacing: 0) {
