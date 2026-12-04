@@ -17,6 +17,7 @@ import Charts
 ///              battery (analysis/eeg_extra.py on the PC; the light sensors need an optics preset, eeg.preset)
 ///   Mark       tap to mark this moment in the session (eeg.marker)
 ///   Brain check  the weekly 3-minute check (BrainCheckView.swift)
+///   Behavior task  the weekly 6-minute task, Arrows / Stop and win in turn (BehaviorTaskView.swift)
 ///   Sessions   every wear: date, length, share of usable signal; one opens its hypnogram and band shares
 ///              (EEGSessionView)
 /// public.app_eeg_live (eeg.live, overwritten by the receiver every ~1.5 s while a session is open), polled every
@@ -49,6 +50,8 @@ struct EEGView: View {
                         sensorsCard
                     }
                     BrainCheckCard(streaming: streaming)
+                    BehaviorTaskCard(streaming: streaming)
+                    BrainGamesLinkCard()
                     EEGMoreCard()
                     sessionsCard
                 }

@@ -642,6 +642,7 @@ struct ChoresView: View {
     @State private var editing: Chore?
     @State private var editingGroup: ChoreGroup?
     @State private var measuring: Chore?   // a task with numbers to enter (ChoreMeasureView)
+    @State private var openEEG = false     // the brain check / behavior task step's Start (the EEG screen)
     @State private var askAI = false
     @State private var morningSettings = false
     @State private var openFood = false   // a food goal's task tapped: the food log
@@ -757,6 +758,7 @@ struct ChoresView: View {
             .sheet(item: $editing) { c in ChoreEditView(chore: c) }
             .sheet(item: $editingGroup) { g in ChoreGroupEditView(group: g) }
             .sheet(item: $measuring) { c in ChoreMeasureView(choreId: c.id ?? 0, name: c.name) }
+            .navigationDestination(isPresented: $openEEG) { EEGView() }
             .sheet(isPresented: $askAI) { AskAIView(kind: "chore") { await chores.refresh() } }
             .sheet(isPresented: $morningSettings) { MorningSettingsView() }
             .navigationDestination(isPresented: $openFood) { FoodView(embedded: true) }
@@ -916,8 +918,21 @@ struct ChoresView: View {
             .contentShape(Rectangle())
             .onTapGesture { if numbers { measuring = c } }
             Spacer()
+            if !isDone && ChoresView.opensEEG(c) {
+                // the brain check / behavior task run from the EEG screen: one tap to get there
+                Button { openEEG = true } label: {
+                    Text("Start").font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderless)
+            }
         }
         .padding(.leading, 80)
+    }
+
+    /// a task done by the EEG screen's brain check or behavior task (done_trigger brain_check / behavior_task)
+    static func opensEEG(_ c: Chore?) -> Bool {
+        guard let leaves = c?.done?.leaves else { return false }
+        return leaves.contains { $0.kind == "brain_check" || $0.kind == "behavior_task" }
     }
 
     /// "4 min · marks itself done" / "done 8:12 AM · auto" / "Sat 10:00 AM"

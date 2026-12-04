@@ -83,6 +83,7 @@ struct RootView: View {
             // Report holds the analysis, the media recommendations and the daily news; Food is a category of Log
             ReportView().tabItem { Label("Report", systemImage: "chart.xyaxis.line") }
             FindView().tabItem { Label("Find", systemImage: "magnifyingglass") }
+            NavigationStack { BrainGamesView() }.tabItem { Label("Games", systemImage: "gamecontroller") }   // Gatekeeper / Freeze
             IssuesView().tabItem { Label("Issues", systemImage: "ladybug") }
             RatingsView().tabItem { Label("Ratings", systemImage: "star") }   // my movie / show / game ratings
             MaintenanceView().tabItem { Label("Maintenance", systemImage: "wrench.and.screwdriver") }

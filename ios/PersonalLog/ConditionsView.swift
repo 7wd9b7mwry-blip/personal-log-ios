@@ -5,7 +5,7 @@ import SwiftUI
 /// editor can't show, is kept as its JSON (kind "raw").
 struct CondLeaf: Identifiable, Hashable {
     var id = UUID()
-    var kind = "sensor"     // sensor | room | time | weekday | event | no_event | chore | weight | photos | withings_scan | raw
+    var kind = "sensor"     // sensor | room | time | weekday | event | no_event | chore | weight | photos | withings_scan | brain_check | behavior_task | raw
     var negate = false
     var entity = ""
     var op = ">"            // < > = !=
@@ -23,6 +23,7 @@ struct CondLeaf: Identifiable, Hashable {
         ("event", "An event was logged"), ("no_event", "Nothing logged for a while"), ("chore", "Another chore is done"),
         ("weight", "I weighed in"), ("photos", "Photos are taken"), ("withings_scan", "The Withings longevity scan synced"),
         ("at", "I'm at a place"), ("ble", "A Bluetooth device was heard"),
+        ("brain_check", "An EEG brain check is in"), ("behavior_task", "A weekly behavior task is in"),
     ]
     static let morningPhotos = ["Face", "Left Hand", "Right Hand"]
     static let places = ["BJJ", "YMCA", "Work", "Movie Theater", "Outside Key Places", "Bradley Apt"]
@@ -67,6 +68,10 @@ struct CondLeaf: Identifiable, Hashable {
             name = (j["photos"] as? [String])?.joined(separator: ", ") ?? ""
         } else if j["withings_scan"] as? Bool == true {
             kind = "withings_scan"
+        } else if j["brain_check"] as? Bool == true {
+            kind = "brain_check"
+        } else if j["behavior_task"] as? Bool == true {
+            kind = "behavior_task"
         } else {
             kind = "raw"; negate = false; raw = CondLeaf.text(any)
         }
@@ -124,6 +129,8 @@ struct CondLeaf: Identifiable, Hashable {
             let labels = name.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             j = ["photos": labels.isEmpty ? CondLeaf.morningPhotos : labels]
         case "withings_scan": j = ["withings_scan": true]
+        case "brain_check": j = ["brain_check": true]
+        case "behavior_task": j = ["behavior_task": true]
         default: return (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) ?? NSNull()
         }
         if negate {
@@ -158,6 +165,8 @@ struct CondLeaf: Identifiable, Hashable {
             let labels = name.isEmpty ? CondLeaf.morningPhotos.joined(separator: ", ") : name
             s = labels == CondLeaf.morningPhotos.joined(separator: ", ") ? "morning photos taken" : "\(labels) photo taken"
         case "withings_scan": s = "Withings longevity scan synced (ECG, vascular age, nerve score)"
+        case "brain_check": s = "a valid EEG brain check is in"
+        case "behavior_task": s = "a valid weekly behavior task is in (Arrows / Stop and win)"
         default: s = "(set by the AI) " + raw
         }
         return negate ? "not: " + s : s
