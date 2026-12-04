@@ -440,14 +440,24 @@ struct BrainCheckTrendsView: View {
         }
     }
 
+    /// (id, ms after the tone, tone, µV) for both average waves, 64 Hz from -200 ms (split out: one closure was too
+    /// much for the type checker)
+    private static func erpPoints(_ dev: [Double], _ std: [Double]) -> [(Int, Double, String, Double)] {
+        var out: [(Int, Double, String, Double)] = []
+        for i in dev.indices {
+            let ms: Double = -200.0 + Double(i) * 1000.0 / 64.0
+            out.append((2 * i, ms, "High tone", dev[i]))
+            out.append((2 * i + 1, ms, "Low tone", std[i]))
+        }
+        return out
+    }
+
     @ViewBuilder
     private func erpCard(_ c: [String: Any]?) -> some View {
         let dev = (c?["wave_dev"] as? [Any] ?? []).compactMap { EEGView.num($0) }
         let std = (c?["wave_std"] as? [Any] ?? []).compactMap { EEGView.num($0) }
         if !dev.isEmpty && dev.count == std.count {
-            let pts: [(Int, Double, String, Double)] = dev.indices.flatMap { i in
-                [(2 * i, -200 + Double(i) * 1000 / 64, "High tone", dev[i]), (2 * i + 1, -200 + Double(i) * 1000 / 64, "Low tone", std[i])]
-            }
+            let pts = Self.erpPoints(dev, std)
             Card(title: "Last check's brain response", intro: "Average over the tones, ears (TP9 / TP10), µV. The P300 is the high tone's hump 250–600 ms after it.") {
                 Chart {
                     ForEach(pts, id: \.0) { p in
