@@ -345,29 +345,58 @@ struct EEGView: View {
 
     // MARK: mind now
 
+    static let scoreItems: [(String, String, String)] = [
+        ("Relaxation", "relaxation", "alpha"), ("Focus", "focus", "beta / (alpha + theta)"),
+        ("Drowsiness", "drowsiness", "theta / alpha"), ("Workload", "workload", "frontal theta / alpha"),
+        ("Sleep pressure", "sleep_pressure", "slow waves at the ears; rises with time awake")]
+
+    /// The state read from the same percentiles the bars show (no separate band-share rule that can contradict them):
+    /// the highest of relaxation / focus / drowsiness when it is 65+, else "Usual". None while the baseline builds.
+    static func stateRead(_ pct: [String: Any], asleep: Bool) -> (String, String, Pill.Kind)? {
+        if asleep { return ("Asleep", "the live stage says sleep", .good) }
+        let cands: [(String, String, Pill.Kind)] = [("relaxation", "Relaxed", .good), ("focus", "Focused", .info),
+                                                    ("drowsiness", "Drowsy", .warn)]
+        var best: (Double, String, String, Pill.Kind)?
+        for c in cands {
+            if let v = num(pct[c.0]), v > (best?.0 ?? -1) { best = (v, c.0, c.1, c.2) }
+        }
+        guard let best else { return nil }
+        if best.0 < 65 { return ("Usual", "no score stands out from your usual (all under 65)", .info) }
+        return (best.2, "\(best.1) \(Int(best.0.rounded())) of 100 against your clean awake minutes", best.3)
+    }
+
     private var scoresCard: some View {
         let sc = live["scores"] as? [String: Any] ?? [:]
         let pct = sc["pct"] as? [String: Any] ?? [:]
         let raw = sc["raw"] as? [String: Any] ?? [:]
+        let have = sc["baseline_min"] as? [String: Any] ?? [:]
+        let need = EEGView.num(sc["baseline_need_min"]) ?? 30
         let conf = EEGView.num(sc["conf"])
-        let items: [(String, String, String)] = [
-            ("Relaxation", "relaxation", "alpha"), ("Focus", "focus", "beta / (alpha + theta)"),
-            ("Drowsiness", "drowsiness", "theta / alpha"), ("Workload", "workload", "frontal theta / alpha")]
+        let asleep = sc["awake"] as? Bool == false
+        let haveMin = EEGView.num(have["relaxation"]) ?? 0
+        let read = EEGView.stateRead(pct, asleep: asleep)
         var facts: [String] = []
         if let v = EEGView.num(sc["iaf"]) { facts.append(String(format: "alpha peak %.1f Hz", v)) }
         if let v = EEGView.num(sc["aperiodic"]) { facts.append(String(format: "1/f exponent %.2f", v)) }
         if let v = sc["vigall"] as? String { facts.append("vigilance " + v) }
         if let v = EEGView.num(sc["blinks"]) { facts.append(String(format: "%.0f blinks/min", v)) }
-        let noPct = items.allSatisfy { EEGView.num(pct[$0.1]) == nil }
         return Card(title: "Mind now", intro: "Where the last 8 s fall among your own clean awake minutes: 50 = your usual, 90 = higher than 90% of them.") {
-            if sc["awake"] as? Bool == false {
+            if asleep {
                 Muted(text: "Asleep: the waking scores pause.").padding(.bottom, 4)
-            } else if noPct {
-                Muted(text: "Building your baseline: the scores start after a few clean awake minutes.").padding(.bottom, 4)
+            } else if let read {
+                HStack(spacing: 8) {
+                    Pill(text: read.0, kind: read.2)
+                    Muted(text: read.1)
+                }
+                .padding(.bottom, 6)
+            } else if haveMin < need {
+                Muted(text: "Building your baseline: \(Int(haveMin)) of \(Int(need)) clean awake minutes. Until then each score shows its raw value (a log ratio: higher = more of it), not a 0–100, and there is no overall read.")
+                    .padding(.bottom, 4)
             }
-            ForEach(items, id: \.1) { it in
-                ScoreBar(label: it.0, value: EEGView.num(pct[it.1]), note: it.2)
+            ForEach(EEGView.scoreItems, id: \.1) { it in
+                scoreRow(it, pct: pct, raw: raw, have: have, need: need)
             }
+            activationBlock(sc, pct: pct, raw: raw, have: have, need: need)
             if let faa = EEGView.num(raw["faa"]) {
                 Muted(text: String(format: "Frontal alpha asymmetry %+.2f", faa)
                       + (EEGView.num(pct["faa"]).map { " (\(Int($0.rounded())))" } ?? "")
@@ -376,6 +405,67 @@ struct EEGView: View {
             if !facts.isEmpty { Muted(text: facts.joined(separator: " · ")).padding(.top, 4) }
             if let conf { Muted(text: "Confidence \(Int((conf * 100).rounded()))% (sensor contact, stillness, baseline size)").padding(.top, 2) }
         }
+    }
+
+    @ViewBuilder
+    private func scoreRow(_ it: (String, String, String), pct: [String: Any], raw: [String: Any], have: [String: Any],
+                          need: Double) -> some View {
+        if let p = EEGView.num(pct[it.1]) {
+            ScoreBar(label: it.0, value: p, note: it.2)
+        } else if let r = EEGView.num(raw[it.1]) {
+            RawScoreRow(label: it.0, raw: String(format: "%+.2f", r), note: it.2,
+                        building: "baseline \(Int(EEGView.num(have[it.1]) ?? 0)) of \(Int(need)) min")
+        } else {
+            ScoreBar(label: it.0, value: nil, note: it.2)
+        }
+    }
+
+    /// Prefrontal activation (fNIRS): the score, the last ~3 min of HbO / HbR, left vs right.
+    @ViewBuilder
+    private func activationBlock(_ sc: [String: Any], pct: [String: Any], raw: [String: Any], have: [String: Any],
+                                 need: Double) -> some View {
+        let fn = sc["fnirs"] as? [String: Any] ?? [:]
+        let pts = EEGView.hbPoints(fn["series"] as? [String: Any])
+        let left = EEGView.num(fn["act_L"])
+        let right = EEGView.num(fn["act_R"])
+        if !fn.isEmpty || EEGView.num(raw["activation"]) != nil {
+            SubHeader(text: "Prefrontal activation")
+            Muted(text: "Blood oxygen rising in the front of your brain = mental effort. From the forehead light sensors (fNIRS); blood flow lags the brain by 5–10 s, so this is the last 20 s against the 2 min before, not the last 8 s.")
+            if let p = EEGView.num(pct["activation"]) {
+                ScoreBar(label: "Activation", value: p, note: "HbO up, HbR down")
+            } else if let r = EEGView.num(raw["activation"]) {
+                RawScoreRow(label: "Activation", raw: String(format: "%+.2f µM", r), note: "HbO − HbR change",
+                            building: "baseline \(Int(EEGView.num(have["activation"]) ?? 0)) of \(Int(need)) min")
+            } else {
+                Muted(text: "Needs about a minute of clean light signal.")
+            }
+            if pts.count > 2 {
+                HbSparkline(points: pts)
+            }
+            if left != nil || right != nil {
+                Muted(text: "Left " + (left.map { String(format: "%+.2f", $0) } ?? "-") + " · right "
+                      + (right.map { String(format: "%+.2f", $0) } ?? "-") + " µM (HbO − HbR, last 20 s vs the 2 min before)")
+            }
+            if let pair = fn["fnirs_pair"] as? String {
+                Muted(text: "\(pair) nm" + ((fn["fnirs_ss"] as? Bool ?? false)
+                      ? " · scalp blood flow removed with the inner sensors (assumed short channels)"
+                      : " · no short channel: scalp blood flow not removed"))
+            }
+        }
+    }
+
+    /// The sparkline's points: minutes before now (0 = now) for HbO and HbR.
+    static func hbPoints(_ series: [String: Any]?) -> [HbPoint] {
+        guard let series else { return [] }
+        let step = (num(series["step_s"]) ?? 5) / 60
+        var out: [HbPoint] = []
+        for (kind, key) in [("HbO", "hbo"), ("HbR", "hbr")] {
+            let v = (series[key] as? [Any] ?? []).compactMap { num($0) }
+            for (i, x) in v.enumerated() {
+                out.append(HbPoint(id: out.count, t: Double(i - v.count + 1) * step, v: x, kind: kind))
+            }
+        }
+        return out
     }
 
     // MARK: body
@@ -388,10 +478,9 @@ struct EEGView: View {
             rows.append(("Heart rate", EEGView.fmt(s["hr"], "%.0f bpm")))
             rows.append(("HRV (RMSSD)", EEGView.fmt(s["rmssd"], "%.0f ms")))
         }
-        let src = (s["resp_src"] as? String).map { " (" + ($0 == "accel" ? "motion" : $0 == "rsa" ? "heartbeat" : "light") + ")" } ?? ""
-        rows.append(("Breathing", EEGView.fmt(s["resp_rate"], "%.0f /min") + src))
+        rows.append(("Breathing", EEGView.fmt(s["resp_rate"], "%.0f /min") + EEGView.respSources(s["resp_src"] as? String)))
         if optics {
-            rows.append(("SpO2 (relative, uncalibrated)", EEGView.fmt(s["spo2_rel"], "%.0f%%") + EEGView.fmt(s["spo2_ratio"], " · R %.2f")))
+            rows.append(("SpO2 (relative, uncalibrated)", EEGView.spo2Text(s)))
             rows.append(("Forehead oxygenation (fNIRS)", EEGView.fmt(s["hbo"], "HbO %+.2f") + EEGView.fmt(s["hbr"], " · HbR %+.2f µM")))
         }
         rows.append(("Head motion", EEGView.fmt(s["gyro_rms"], "%.1f °/s")))
@@ -410,6 +499,23 @@ struct EEGView: View {
                 .padding(.vertical, 3)
             }
         }
+    }
+
+    /// How many independent breathing signals agreed (light swing, pulse size, beat timing, head motion): the rate is
+    /// shown only when 2+ agree (eeg_extra.resp_metrics).
+    static func respSources(_ src: String?) -> String {
+        guard let src, !src.isEmpty else { return "" }
+        let n = src.split(separator: "+").count
+        return " (\(n) signals agree)"
+    }
+
+    /// SpO2 needs a red and an infrared pulse at the same sensor; the headband's IR rows can be dark (no %, then), and
+    /// the red / near-IR ratio is a within-session trend only.
+    static func spo2Text(_ s: [String: Any]) -> String {
+        if let v = num(s["spo2_rel"]) { return String(format: "%.0f%%", v) + fmt(s["spo2_ratio"], " · R %.2f") }
+        if num(s["spo2_ratio"]) != nil { return "out of range" + fmt(s["spo2_ratio"], " · R %.2f") }
+        if num(s["spo2_ratio_nir"]) != nil { return "no IR pulse" + fmt(s["spo2_ratio_nir"], " · red/NIR %.2f") }
+        return "-"
     }
 
     // MARK: sessions
@@ -530,6 +636,62 @@ struct ScoreBar: View {
             .frame(height: 12)
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// A score before its baseline exists: the raw value (no bar: a raw log ratio has no 0-100 place yet) and how far the
+/// baseline is.
+struct RawScoreRow: View {
+    let label: String
+    let raw: String
+    let note: String
+    let building: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(label).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(note).font(.system(size: 11)).foregroundStyle(Theme.muted)
+                Spacer()
+                Text(raw).font(.system(size: 15, weight: .semibold)).monospacedDigit().foregroundStyle(Theme.text)
+            }
+            Text("raw value · " + building).font(.system(size: 11)).foregroundStyle(Theme.muted)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct HbPoint: Identifiable {
+    let id: Int
+    let t: Double
+    let v: Double
+    let kind: String
+}
+
+/// The last ~3 min of prefrontal HbO (red) and HbR (blue), uM against the session baseline; x in minutes before now.
+struct HbSparkline: View {
+    let points: [HbPoint]
+
+    var body: some View {
+        Chart {
+            ForEach(points) { p in
+                LineMark(x: .value("min", p.t), y: .value("µM", p.v), series: .value("Kind", p.kind))
+                    .foregroundStyle(by: .value("Kind", p.kind))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+            }
+        }
+        .chartForegroundStyleScale(domain: ["HbO", "HbR"], range: [Color.red, Color.blue])
+        .chartLegend(position: .bottom)
+        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { v in
+            AxisGridLine()
+            AxisValueLabel { if let x = v.as(Double.self) { Text(HbSparkline.label(x)) } }
+        } }
+        .frame(height: 90)
+        .transaction { $0.animation = nil }
+    }
+
+    static func label(_ x: Double) -> String {
+        x > -0.01 ? "now" : String(format: "%.0f min", -x)
     }
 }
 
