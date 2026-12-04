@@ -8,6 +8,7 @@ import SwiftUI
 struct FoodPage: Hashable {}
 /// Log's ECG recordings (ECGView.swift), as a value of Log's navigation.
 struct ECGListPage: Hashable {}
+struct EEGPage: Hashable {}
 
 struct LogView: View {
     @EnvironmentObject var store: Store
@@ -50,6 +51,10 @@ struct LogView: View {
                         NavigationLink(value: ECGListPage()) {
                             Label("ECG", systemImage: "waveform.path.ecg")
                         }
+                        // Muse headband: live signal, contact, brain waves, sessions (EEGView.swift), day or night
+                        NavigationLink(value: EEGPage()) {
+                            Label("EEG", systemImage: "brain.head.profile")
+                        }
                         ForEach(store.config.groups) { g in
                             NavigationLink(value: g) {
                                 LabeledContent {
@@ -79,6 +84,7 @@ struct LogView: View {
             .navigationDestination(for: UrinePage.self) { _ in UrineView() }
             .navigationDestination(for: WorkoutsPage.self) { _ in WorkoutsView() }
             .navigationDestination(for: ECGListPage.self) { _ in ECGListView() }
+            .navigationDestination(for: EEGPage.self) { _ in EEGView() }
             // soreness to expect, lighter next sessions (TrainingSection.swift), from the Today block
             .navigationDestination(for: TrainingPage.self) { _ in
                 List { TrainingSection() }

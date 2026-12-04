@@ -1,7 +1,7 @@
 import SwiftUI
 import Charts
 
-/// The Muse S Athena headband (sleep EEG, scripts/eeg_logger.py on the PC), outside the analysis:
+/// The Muse S Athena headband (EEG day or night, scripts/eeg_logger.py on the PC), outside the analysis:
 ///   Status     the PC's receiver running, the headband streaming, the open session's length; when it isn't on,
 ///              when it last was
 ///   Contact    a top view of the head with the four sensors (TP9, AF7, AF8, TP10) good / fair / no contact, from the
@@ -13,7 +13,7 @@ import Charts
 ///              (EEGSessionView)
 /// public.app_eeg_live (eeg.live, overwritten by the receiver every ~1.5 s while a session is open), polled every
 /// 1.5 s while this screen is on screen and the app active (5 s while the headband is off), and
-/// public.app_eeg_sessions. Reached from the Sleep screen (EEGLinkCard) and Integrations.
+/// public.app_eeg_sessions. Reached from the Log tab (with Urine strip and ECG), the Sleep screen (EEGLinkCard) and Integrations.
 struct EEGView: View {
     @EnvironmentObject var store: Store
     @Environment(\.scenePhase) private var phase
