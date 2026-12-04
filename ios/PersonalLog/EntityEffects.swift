@@ -420,6 +420,10 @@ struct RecsSectionView: View {
                                 ("value", "Effect per $"), ("cost", "Cheapest")])
             outcomePicker($scope)
             if let r = data["refreshed_at"] as? String { Muted(text: "Research refreshed " + String(r.prefix(10)) + " (weekly).") }
+            // a category outside the goal outcomes (Habits, Liver, Kidney, Long-term health): whether my data moved it
+            if let t = ((data["category"] as? [String: Any])?["heldout"] as? [String: Any])?["text"] as? String {
+                Muted(text: "My data: " + t + ".")
+            }
         } else if section == "food" {
             HStack {
                 Text("Rank by").font(.system(size: 14)).foregroundStyle(Theme.muted)
@@ -466,15 +470,17 @@ struct RecsSectionView: View {
         }
     }
 
-    /// All goal outcomes, or one outcome group (the section's "groups").
+    /// All goal outcomes, or one outcome group (the section's "groups"; supplements: + the categories outside the goal
+    /// outcomes, the research-only ones said so).
     private func outcomePicker(_ value: Binding<String>) -> some View {
         let groups = data["groups"] as? [String] ?? []
+        let researchOnly = Set(data["research_only"] as? [String] ?? [])
         return HStack {
             Text("Outcome").font(.system(size: 14)).foregroundStyle(Theme.muted)
             Spacer()
             Picker("Outcome", selection: value) {
                 Text("All goal outcomes").tag("overall")
-                ForEach(groups, id: \.self) { Text($0).tag($0) }
+                ForEach(groups, id: \.self) { g in Text(researchOnly.contains(g) ? g + " (research only)" : g).tag(g) }
             }
             .pickerStyle(.menu)
         }
@@ -647,6 +653,7 @@ struct RecsSectionView: View {
             if let d = num(x, "dose") { parts.append(String(format: "%g ", d) + (x["unit"] as? String ?? "") + " a day") }
             if let r = num(x, "research") { parts.append(String(format: "research %+.3f", r) + " (\(x["grade"] as? String ?? "none"))") }
             else { parts.append("no research yet") }
+            if let t = x["tags"] as? String, !t.isEmpty { parts.append(t) }   // a category's organs / conditions
             if let pack = x["pack"] as? String, !pack.isEmpty {
                 parts.append("part of \(pack)")
                 if let o = num(x, "own"), let se = num(x, "own_se") { parts.append(String(format: "pack %+.2f ± %.2f", o, se)) }
@@ -891,13 +898,14 @@ struct SupplementSheet: View {
                                     .foregroundStyle(e > 0 ? Theme.good : e < 0 ? Color.red : Theme.muted)
                                 if let gr = g["grade"] as? String { Pill(text: gr, kind: gr == "strong" ? .good : gr == "moderate" ? .info : .warn) }
                             }
+                            if let t = g["tags"] as? String, !t.isEmpty { Text(t).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted) }
                             if let w = g["rationale"] as? String, !w.isEmpty { Text(w).font(.system(size: 12)).foregroundStyle(Theme.muted) }
                         }
                     }
                 } header: {
                     Text("Research")
                 } footer: {
-                    Text("Effects are in usual day-to-day swings of the outcome at your dose; + = better. Expected effect: all your goal outcomes, each group weighted by its share; the rows below it: one outcome group each.")
+                    Text("Effects are in usual day-to-day swings of the outcome at your dose; + = better. Expected effect: all your goal outcomes, each group weighted by its share; the rows below it: one outcome group or category each (Habits, Liver, Kidney and Long-term health are outside the goal outcomes, so not in the expected effect).")
                 }
                 Section {
                     if let o = num("own"), let se = num("own_se") {

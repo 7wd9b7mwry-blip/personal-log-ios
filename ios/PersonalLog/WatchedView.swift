@@ -23,6 +23,8 @@ struct WatchedView: View {
     @State private var coop = "all"   // the Games ranking's filter: all / couch co-op / online co-op
     @State private var mediaSort = "overall"   // a kind's ranking: overall / predicted (my score) / outcome (effect on me)
     @State private var mediaRank = "helpful"   // the effect sort: most helpful / most harmful / largest effect
+    @State private var movieShow = "all"   // the Movies report: all / in theaters now (app_watched 'theaters')
+    @State private var includeSeen = false   // in theaters: titles I rated or watched are hidden unless this is on
     @State private var effects: [String: EffectInfo] = [:]   // title id -> its effect badge (app_entity_badges film / game)
     @State private var effectOpen: EffectTarget?
 
@@ -57,6 +59,9 @@ struct WatchedView: View {
         let modes: [String]   // games: how it's played, from Steam's tags (media.game_modes)
         let longShot: Bool    // Labs 'rec_lists' bounded: predicted under the calibrated cut-off, or no prediction (#171)
         let listNote: String? // on the first item: what share of the titles above Long shots may miss
+        let tier: String?     // in theaters: likely / possible / best guess (chance I'd rate it 70+, calibrated)
+        let likePct: Int?     // in theaters: that chance, 0-100
+        let seen: Bool        // in theaters: rated or watched already
 
         init(_ j: [String: Any]) {
             id = j["imdb"] as? String ?? UUID().uuidString
@@ -89,6 +94,17 @@ struct WatchedView: View {
             modes = j["modes"] as? [String] ?? []
             longShot = j["group"] as? String == "long_shot"
             listNote = j["list_note"] as? String
+            tier = j["tier"] as? String
+            likePct = (j["like_pct"] as? NSNumber)?.intValue
+            seen = j["seen"] as? Bool ?? false
+        }
+
+        /// In theaters: "Likely · 73% like it" (the tier and the calibrated chance I'd rate it 70+).
+        var tierText: String? {
+            guard let tier else { return nil }
+            let word: String = tier == "likely" ? "Likely" : tier == "possible" ? "Possible" : "Best guess"
+            if let p = likePct { return word + " · \(p)% like it" }
+            return word
         }
 
         /// The game's co-op, for its badge: couch first (local / split screen), else online.
@@ -224,8 +240,15 @@ struct WatchedView: View {
     private func report(_ k: Int) -> some View {
         let l = k < lists.count ? lists[k] : [:]
         let isGames = l["list"] as? String == "games"
-        let items = ordered((l["items"] as? [[String: Any]] ?? []).map(Title.init)
-            .filter { !isGames || coop == "all" || $0.modes.contains(coop) })
+        let isMovies = l["list"] as? String == "movies"
+        // In theaters (Movies): every movie in theaters now, ranked by the film model's predicted score, each with its
+        // Likely / Possible / Best guess label; seen ones hidden unless Include seen is on
+        let theaters = isMovies && movieShow == "theaters"
+        let theaterData = data["theaters"] as? [String: Any] ?? [:]
+        let theaterAll = (theaterData["items"] as? [[String: Any]] ?? []).map(Title.init)
+        let items = theaters ? ordered(theaterAll.filter { includeSeen || !$0.seen })
+            : ordered((l["items"] as? [[String: Any]] ?? []).map(Title.init)
+                .filter { !isGames || coop == "all" || $0.modes.contains(coop) })
         return ZStack {
             Theme.page.ignoresSafeArea()
             ScrollView {
@@ -256,15 +279,26 @@ struct WatchedView: View {
                         PickerRow(label: "Play", selection: $coop,
                                   options: [("all", "All"), ("couch co-op", "Couch co-op"), ("online co-op", "Online co-op")])
                     }
+                    if isMovies {
+                        PickerRow(label: "Show", selection: $movieShow,
+                                  options: [("all", "All"), ("theaters", "In theaters")])
+                        if theaters { Toggle("Include seen", isOn: $includeSeen).font(.system(size: 14)) }
+                    }
                     if l["list"] as? String != "videos" {
                         if mediaSort == "outcome" && !items.contains(where: { $0.effect != nil }) {
                             Muted(text: "No title has an effect estimate yet: the genre sessions need about 4 weeks of history before the analysis estimates them.")
                         }
                     }
-                    Card(title: "Ranking", intro: l["list"] as? String == "videos"
+                    Card(title: theaters ? "In theaters" : "Ranking", intro: theaters
+                         ? (theaterData["note"] as? String ?? "Movies in theaters now, by my predicted score.")
+                         : l["list"] as? String == "videos"
                          ? "0-100: how much of that channel's videos you finish, and how close it is to the videos you finished. Tap one to open it in YouTube."
                          : "Pick score 0-100: where similar-taste lists put it (45%), my predicted score (45%), its effect on my key markers (10%), over the parts each title has. Tap one for the breakdown; hold one you've seen to rate it.") {
                         ForEach(mediaSort == "overall" ? items.filter { !$0.longShot } : items) { t in rankRow(t) }
+                        if theaters && items.isEmpty {
+                            Muted(text: theaterAll.isEmpty ? "The list of movies in theaters hasn't been fetched yet (the PC's media pass, daily)."
+                                  : "All \(theaterAll.count) movies in theaters are ones you've seen: turn on Include seen.")
+                        }
                         if mediaSort == "overall", let note = items.first?.listNote { Muted(text: note).padding(.top, 4) }
                     }
                     // Labs 'rec_lists' bounded misses (#171): titles under the cut-off, or with no predicted score
@@ -417,6 +451,10 @@ struct WatchedView: View {
                         HStack(spacing: 6) {
                             Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
                             if let e = effects[t.id], e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
+                            if t.seen {
+                                Text("seen").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 6).padding(.vertical, 1).background(Theme.line, in: Capsule())
+                            }
                             if let b = t.coopBadge {
                                 Text(b).font(.caption2.weight(.semibold)).foregroundStyle(Theme.accent)
                                     .padding(.horizontal, 6).padding(.vertical, 1)
@@ -424,6 +462,9 @@ struct WatchedView: View {
                             }
                         }
                         Muted(text: ([t.year].compactMap { $0 } + t.genres.prefix(3)).joined(separator: " · "))
+                        if let tier = t.tier {   // in theaters: the calibrated chance I'd rate it 70+
+                            Pill(text: t.tierText ?? tier, kind: tier == "likely" ? .good : tier == "possible" ? .info : .warn)
+                        }
                         if !t.scores.isEmpty { Text(t.scores).font(.caption2).foregroundStyle(Theme.muted) }
                         if let w = t.why { Text(w).font(.caption2).foregroundStyle(Theme.muted.opacity(0.8)).lineLimit(2) }
                     }
@@ -432,6 +473,11 @@ struct WatchedView: View {
                         VStack(alignment: .trailing, spacing: 0) {
                             Text("\(c)").font(.title3.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
                             Text("pick").font(.caption2).foregroundStyle(Theme.muted)   // the pick score (lists + predicted + effect); Rankings' "overall" is rating-or-predicted
+                        }
+                    } else if t.tier != nil, let p = t.predicted {   // in theaters: the film model's predicted score
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text("\(p)").font(.title3.monospacedDigit().weight(.semibold)).foregroundStyle(Theme.text)
+                            Text("predicted").font(.caption2).foregroundStyle(Theme.muted)
                         }
                     }
                 }
