@@ -5,6 +5,7 @@ import SwiftUI
 ///                     (TonightSleepSection as a card; public.app_tonight). It was the Log tab's first section.
 ///   Timing before bed every "x h before bed" lever of the report (it was a card on Report > Analysis).
 ///   Predictions       the risk forecasts with their track record (public.app_predictions; also on Analysis).
+///   EEG headband      the Muse S Athena's live signal, sensor contact and past sessions (EEGView.swift).
 /// Reached from the Log tab's Today block (its Sleep row) and from Report > Analysis (the Sleep card, which keeps the
 /// top 3 timing levers in place and links here). Route.sleep in both tabs' stacks.
 struct SleepView: View {
@@ -25,6 +26,7 @@ struct SleepView: View {
                         }
                     }
                     PredictionsCard().id(reload)
+                    EEGLinkCard().id(reload)   // the Muse headband: live signal, contact, sessions (EEGView.swift)
                 }
                 .reportPage(pdf: "Sleep")
             }

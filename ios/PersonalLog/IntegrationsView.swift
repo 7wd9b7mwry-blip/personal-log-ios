@@ -31,6 +31,8 @@ struct IntegrationsView: View {
                     NavigationLink { GamesView() } label: { Label("Games: who played", systemImage: "gamecontroller") }
                     // Oura vs Watch vs Eight Sleep night by night: what selling the Oura would lose (WearablesCompareView.swift)
                     NavigationLink { WearablesCompareView() } label: { Label("Wearables side by side", systemImage: "applewatch.and.arrow.forward") }
+                    // the Muse S Athena: live signal, sensor contact, sessions (EEGView.swift)
+                    NavigationLink { EEGView() } label: { Label("EEG headband", systemImage: "brain.head.profile") }
                     NavigationLink { AddPSNView(reload: load) } label: { Label("Add a PlayStation account", systemImage: "plus.circle") }
                 }
                 let bad = items.filter { !$0.ok }

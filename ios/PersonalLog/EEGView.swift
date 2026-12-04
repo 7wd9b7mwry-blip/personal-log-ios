@@ -1,0 +1,686 @@
+import SwiftUI
+import Charts
+
+/// The Muse S Athena headband (sleep EEG, scripts/eeg_logger.py on the PC), outside the analysis:
+///   Status     the PC's receiver running, the headband streaming, the open session's length; when it isn't on,
+///              when it last was
+///   Contact    a top view of the head with the four sensors (TP9, AF7, AF8, TP10) good / fair / no contact, from the
+///              last 4 s (sd of 0.5-30 Hz and the mains-hum share: a sensor off the skin picks up the hum), and a tip
+///   Signal     the last 4 s per channel (1-30 Hz)
+///   Bands      delta / theta / alpha / beta shares of the last 8 s, a relaxed / focused / drowsy read from the theta /
+///              alpha / beta balance, motion, noisy or clean, the live stage
+///   Sessions   every wear: date, length, share of usable signal; one opens its hypnogram and band shares
+///              (EEGSessionView)
+/// public.app_eeg_live (eeg.live, overwritten by the receiver every ~1.5 s while a session is open), polled every
+/// 1.5 s while this screen is on screen and the app active (5 s while the headband is off), and
+/// public.app_eeg_sessions. Reached from the Sleep screen (EEGLinkCard) and Integrations.
+struct EEGView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.scenePhase) private var phase
+    @State private var live: [String: Any] = [:]
+    @State private var sessions: [[String: Any]] = []
+    @State private var loaded = false
+    @State private var error: String?
+    @State private var visible = false
+
+    static let channels = ["TP9", "AF7", "AF8", "TP10"]
+
+    var body: some View {
+        ZStack {
+            Theme.page.ignoresSafeArea()
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                    statusCard
+                    if streaming {
+                        contactCard
+                        signalCard
+                        bandsCard
+                    }
+                    sessionsCard
+                }
+                .reportPage(pdf: nil)
+            }
+            .refreshable {
+                await loadLive()
+                await loadSessions()
+            }
+        }
+        .navigationTitle("EEG headband")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
+        // polls only while the screen shows and the app is active: the task ends when either changes
+        .task(id: visible && phase == .active) {
+            guard visible && phase == .active else { return }
+            await loadSessions()
+            var n = 0
+            while !Task.isCancelled {
+                await loadLive()
+                n += 1
+                if streaming && n % 20 == 0 { await loadSessions() }   // the open session's length / usable share
+                try? await Task.sleep(for: .seconds(streaming ? 1.5 : 5))
+            }
+        }
+    }
+
+    // MARK: data
+
+    private var streaming: Bool { live["streaming"] as? Bool ?? false }
+
+    private func loadLive() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_eeg_live")
+            live = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            error = nil
+        } catch is CancellationError {
+        } catch {
+            if (error as? URLError)?.code == .cancelled { return }
+            self.error = APIError.describe(error)
+        }
+        loaded = true
+    }
+
+    private func loadSessions() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_eeg_sessions")
+            let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            sessions = o["sessions"] as? [[String: Any]] ?? []
+        } catch {
+            if (error as? URLError)?.code == .cancelled { return }
+            self.error = APIError.describe(error)
+        }
+    }
+
+    static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+
+    static func minutes(_ m: Double?) -> String {
+        guard let m else { return "-" }
+        let r = Int(m.rounded())
+        return r < 60 ? "\(r) min" : "\(r / 60) h \(r % 60) min"
+    }
+
+    static func ago(_ s: String?) -> String {
+        guard let d = ModelSkillView.date(s) else { return "never" }
+        return d.formatted(.relative(presentation: .named))
+    }
+
+    static func when(_ s: String?) -> String {
+        guard let d = ModelSkillView.date(s) else { return "-" }
+        return d.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+    }
+
+    // MARK: status
+
+    private var statusCard: some View {
+        let running = live["running"] as? Bool ?? false
+        let receiver = (live["receiver"] as? String) ?? "the PC"
+        let session = live["session"] as? [String: Any]
+        let last = live["last_session"] as? [String: Any]
+        let state = live["state"] as? String
+        return Card(title: streaming ? "Headband connected" : "Headband not connected") {
+            if !loaded {
+                Muted(text: "Checking…")
+            } else if streaming {
+                Text("Session \(EEGView.int(session?["id"]))"
+                     + " · \(EEGView.minutes(EEGView.num(session?["minutes"])))"
+                     + (EEGView.num(session?["usable"]).map { " · \(Int(($0 * 100).rounded()))% usable so far" } ?? ""))
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Muted(text: "Receiver on \(receiver) · updated \(EEGView.ageText(EEGView.num(live["age_s"])))"
+                      + (EEGView.num(live["samples"]).map { " · \(Int($0)) of 1024 samples in the last 4 s" } ?? ""))
+            } else {
+                if running {
+                    Muted(text: state == "streaming"
+                          ? "The receiver on \(receiver) stopped getting data \(EEGView.ageText(EEGView.num(live["age_s"])))."
+                          : "The receiver on \(receiver) is running and looking for the headband"
+                            + " (checked \(EEGView.ageText(EEGView.num(live["heartbeat_age_s"])))): put it on and turn it on.")
+                } else {
+                    Muted(text: live["heartbeat_at"] == nil || live["heartbeat_at"] is NSNull
+                          ? "No word from the receiver on the PC yet."
+                          : "The receiver on the PC isn't running (last heard \(EEGView.ago(live["heartbeat_at"] as? String))).")
+                }
+                if let last {
+                    Muted(text: "Last connected \(EEGView.ago(last["started_at"] as? String))"
+                          + " for \(EEGView.minutes(EEGView.num(last["minutes"])))"
+                          + " (\(EEGView.when(last["started_at"] as? String))).")
+                        .padding(.top, 4)
+                } else {
+                    Muted(text: "Never connected yet.").padding(.top, 4)
+                }
+            }
+        }
+    }
+
+    static func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
+
+    static func ageText(_ s: Double?) -> String {
+        guard let s else { return "-" }
+        if s < 60 { return "\(Int(s.rounded())) s ago" }
+        if s < 3600 { return "\(Int(s / 60)) min ago" }
+        return "\(Int(s / 3600)) h ago"
+    }
+
+    // MARK: contact
+
+    private var contact: [String: String] { live["contact"] as? [String: String] ?? [:] }
+
+    private var contactCard: some View {
+        let q = live["quality"] as? [String: Any] ?? [:]
+        var sd: [String: Double] = [:]
+        for ch in EEGView.channels { sd[ch] = EEGView.num((q[ch] as? [String: Any])?["sd"]) }
+        return Card(title: "Sensor contact", intro: EEGView.tip(contact)) {
+            HeadbandDiagram(contact: contact, sd: sd)
+            HStack(spacing: 14) {
+                ForEach(["good", "fair", "none"], id: \.self) { c in
+                    HStack(spacing: 5) {
+                        Circle().fill(EEGView.color(c)).frame(width: 9, height: 9)
+                        Text(EEGView.contactWord(c)).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
+        }
+    }
+
+    static func color(_ c: String?) -> Color {
+        switch c {
+        case "good": return .green
+        case "fair": return .orange
+        default: return .red
+        }
+    }
+
+    static func contactWord(_ c: String?) -> String {
+        switch c {
+        case "good": return "Good"
+        case "fair": return "Fair"
+        default: return "No contact"
+        }
+    }
+
+    /// What to do about the sensors that aren't good (the ears first: the staging lead is Fpz against TP9 / TP10).
+    static func tip(_ contact: [String: String]) -> String {
+        if contact.isEmpty { return "Waiting for the first 4 s of signal." }
+        let ears = ["TP9", "TP10"].filter { contact[$0] != "good" }
+        let front = ["AF7", "AF8"].filter { contact[$0] != "good" }
+        var parts: [String] = []
+        if !ears.isEmpty {
+            parts.append("Dampen the ear sensors (\(ears.joined(separator: ", "))) with a little water and seat the band snugly behind the ears.")
+        }
+        if !front.isEmpty {
+            parts.append("Press the forehead sensors (\(front.joined(separator: ", "))) flat on the skin and move hair out from under them.")
+        }
+        return parts.isEmpty ? "All four sensors are on the skin." : parts.joined(separator: " ")
+    }
+
+    // MARK: signal
+
+    private var signalCard: some View {
+        let wave = live["wave"] as? [String: Any] ?? [:]
+        let fs = EEGView.num(live["fs"]) ?? 64
+        return Card(title: "Signal", intro: "The last 4 s per sensor, 1–30 Hz (µV).") {
+            ForEach(EEGView.channels, id: \.self) { ch in
+                let v = (wave[ch] as? [Any] ?? []).compactMap { EEGView.num($0) }
+                WaveRow(channel: ch, values: v, fs: fs, color: EEGView.color(contact[ch]))
+            }
+        }
+    }
+
+    // MARK: bands
+
+    private var bandsCard: some View {
+        let b = live["bands"] as? [String: Any] ?? [:]
+        let keys: [(String, String)] = [("Delta", "delta"), ("Theta", "theta"), ("Alpha", "alpha"), ("Beta", "beta")]
+        let rows: [(String, Double)] = keys.map { k in (k.0, (EEGView.num(b[k.1]) ?? 0) * 100) }
+        let read = live["read"] as? String
+        let motion = EEGView.num(live["motion"])
+        let noisy = live["artifact"] as? Bool ?? true
+        let stage = live["stage"] as? String
+        return Card(title: "Brain waves now", intro: "Share of 0.5–30 Hz power over the last 8 s (forehead against the ears).") {
+            if let read {
+                HStack(spacing: 8) {
+                    Pill(text: read.capitalized, kind: read == "relaxed" || read == "asleep" ? .good : .info)
+                    if let why = live["read_why"] as? String { Muted(text: why) }
+                }
+                .padding(.bottom, 6)
+            } else {
+                Muted(text: "No relaxed / focused / drowsy read: the window is noisy or a sensor is off.").padding(.bottom, 6)
+            }
+            Chart {
+                ForEach(rows, id: \.0) { r in
+                    BarMark(x: .value("Share", r.1), y: .value("Band", r.0))
+                        .foregroundStyle(by: .value("Band", r.0))
+                        .annotation(position: .trailing) {
+                            Text(r.1 >= 10 ? "\(Int(r.1.rounded()))%" : String(format: "%.1f%%", r.1))
+                                .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        }
+                }
+            }
+            .chartForegroundStyleScale(domain: EEGView.bandNames, range: EEGView.bandColors)
+            .chartLegend(.hidden)
+            .chartXScale(domain: 0.0...100.0)
+            .chartXAxis { AxisMarks(values: [0.0, 25.0, 50.0, 75.0, 100.0]) { v in
+                AxisGridLine()
+                AxisValueLabel { if let x = v.as(Double.self) { Text("\(Int(x))%") } }
+            } }
+            .frame(height: 130)
+            .transaction { $0.animation = nil }
+            CardRow {
+                Text("Motion: " + (motion.map { $0 > 0.05 ? "moving" : $0 > 0.02 ? "a little" : "still" } ?? "-")
+                     + " · signal " + (noisy ? "noisy" : "clean"))
+                    .font(.system(size: 14)).foregroundStyle(Theme.text)
+                Muted(text: "Live sleep stage: " + EEGView.stageWord(stage)
+                      + (EEGView.num(live["p_deep"]).map { " · deep-sleep chance \(Int(($0 * 100).rounded()))%" } ?? "")
+                      + " (each 30 s)")
+            }
+        }
+    }
+
+    static let bandNames = ["Delta", "Theta", "Alpha", "Sigma", "Beta"]
+    static let bandColors: [Color] = [.indigo, .teal, .green, .purple, .orange]
+
+    static func stageWord(_ s: String?) -> String {
+        switch s {
+        case "deep": return "deep"
+        case "light": return "light"
+        case "rem": return "REM"
+        case "wake": return "awake"
+        case "artifact": return "too noisy to tell"
+        default: return "not yet (it needs a few clean minutes)"
+        }
+    }
+
+    // MARK: sessions
+
+    private var sessionsCard: some View {
+        Card(title: "Sessions", intro: sessions.isEmpty ? nil : "Every wear; usable = the share of 30 s epochs clean enough to score.") {
+            if sessions.isEmpty {
+                Muted(text: loaded ? "No sessions yet." : "Loading…")
+            }
+            ForEach(Array(sessions.enumerated()), id: \.offset) { _, s in
+                NavigationLink {
+                    EEGSessionView(id: EEGView.int(s["id"]))
+                } label: {
+                    sessionRow(s)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func sessionRow(_ s: [String: Any]) -> some View {
+        let open = s["open"] as? Bool ?? false
+        let usable = EEGView.num(s["usable"])
+        let n3 = EEGView.num(s["n3_min"])
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(EEGView.when(s["started_at"] as? String) + (open ? " · on now" : ""))
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Muted(text: EEGView.minutes(EEGView.num(s["minutes"]))
+                      + " · " + (usable.map { "\(Int(($0 * 100).rounded()))% usable" } ?? "no epochs")
+                      + (n3.map { " · deep (YASA) \(EEGView.minutes($0))" } ?? ""))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted.opacity(0.6))
+        }
+        .padding(.vertical, 9)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .contentShape(Rectangle())
+    }
+}
+
+/// The head from above (nose up, left on the left) with the Muse's four sensors in their places: AF7 / AF8 on the
+/// forehead, TP9 / TP10 behind the ears; each colored by its contact, with its sd (µV) under the name.
+struct HeadbandDiagram: View {
+    let contact: [String: String]
+    let sd: [String: Double]
+
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height
+            let cx = w / 2, cy = h / 2 + 6
+            let ry = h * 0.40, rx = min(ry * 0.85, w * 0.3)
+            ZStack {
+                // ears
+                Ellipse().stroke(Theme.muted.opacity(0.4), lineWidth: 2).frame(width: 12, height: 30).position(x: cx - rx - 5, y: cy)
+                Ellipse().stroke(Theme.muted.opacity(0.4), lineWidth: 2).frame(width: 12, height: 30).position(x: cx + rx + 5, y: cy)
+                // nose
+                Path { p in
+                    p.move(to: CGPoint(x: cx - 9, y: cy - ry + 2))
+                    p.addLine(to: CGPoint(x: cx, y: cy - ry - 12))
+                    p.addLine(to: CGPoint(x: cx + 9, y: cy - ry + 2))
+                }
+                .stroke(Theme.muted.opacity(0.4), lineWidth: 2)
+                Ellipse().fill(Theme.page).frame(width: rx * 2, height: ry * 2).position(x: cx, y: cy)
+                Ellipse().stroke(Theme.muted.opacity(0.4), lineWidth: 2).frame(width: rx * 2, height: ry * 2).position(x: cx, y: cy)
+                // the band: over the forehead to behind the ears
+                Path { p in
+                    p.move(to: CGPoint(x: cx - rx, y: cy + ry * 0.12))
+                    p.addQuadCurve(to: CGPoint(x: cx + rx, y: cy + ry * 0.12), control: CGPoint(x: cx, y: cy - ry * 1.55))
+                }
+                .stroke(Theme.accent.opacity(0.25), style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                ForEach(HeadbandDiagram.spots, id: \.0) { s in
+                    sensor(s.0).position(x: cx + s.1 * rx, y: cy + s.2 * ry)
+                }
+            }
+        }
+        .frame(height: 190)
+    }
+
+    /// (channel, x, y) as fractions of the head's radii from its center
+    static let spots: [(String, CGFloat, CGFloat)] = [("AF7", -0.55, -0.62), ("AF8", 0.55, -0.62),
+                                                      ("TP9", -1.0, 0.12), ("TP10", 1.0, 0.12)]
+
+    private func sensor(_ ch: String) -> some View {
+        VStack(spacing: 1) {
+            Circle().fill(EEGView.color(contact[ch])).frame(width: 22, height: 22)
+                .overlay(Circle().stroke(.white, lineWidth: 2))
+                .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+            Text(ch).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text)
+            Text(sd[ch].map { "\(Int($0.rounded())) µV" } ?? "-").font(.system(size: 10)).foregroundStyle(Theme.muted)
+        }
+        .fixedSize()
+    }
+}
+
+/// One channel's last 4 s, on a symmetric scale that steps by 25 µV so it doesn't jump every refresh.
+struct WaveRow: View {
+    let channel: String
+    let values: [Double]
+    let fs: Double
+    let color: Color
+
+    var body: some View {
+        let n = values.count
+        let peak = values.map { abs($0) }.max() ?? 0
+        let lim = max(25, (peak / 25).rounded(.up) * 25)
+        HStack(alignment: .center, spacing: 6) {
+            Text(channel).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.text).frame(width: 36, alignment: .leading)
+            Chart {
+                ForEach(Array(values.enumerated()), id: \.offset) { i, v in
+                    LineMark(x: .value("s", Double(i - n) / fs), y: .value("µV", v))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            .chartXScale(domain: -4.0...0.0)
+            .chartYScale(domain: -lim...lim)
+            .chartXAxis(.hidden)
+            .chartYAxis { AxisMarks(position: .trailing, values: [-lim, 0, lim]) { v in
+                AxisGridLine()
+                AxisValueLabel { if let y = v.as(Double.self) { Text("\(Int(y))").font(.system(size: 9)) } }
+            } }
+            .frame(height: 58)
+            .transaction { $0.animation = nil }
+            Circle().fill(color).frame(width: 8, height: 8)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// One wear: the hypnogram (the live stage per 30 s, or YASA's after the night once scored) and the band shares over
+/// time (clean epochs only), with how often each sensor had good contact. public.app_eeg_sessions(p_session).
+struct EEGSessionView: View {
+    let id: Int
+    @EnvironmentObject var store: Store
+    @State private var data: [String: Any] = [:]
+    @State private var error: String?
+    @State private var loaded = false
+    @State private var source = "live"
+
+    struct Ep: Identifiable {
+        let id: Int
+        let at: Date
+        let stage: String?
+        let yasa: String?
+        let delta, sigma, alpha, beta: Double?
+        let artifact: Bool
+        let contact: [String: String]
+    }
+
+    private var epochs: [Ep] {
+        let raw = data["epochs"] as? [[String: Any]] ?? []
+        var out: [Ep] = []
+        for (i, e) in raw.enumerated() {
+            guard let at = ModelSkillView.date(e["at"] as? String) else { continue }
+            out.append(Ep(id: i, at: at, stage: e["stage"] as? String, yasa: e["yasa"] as? String,
+                          delta: EEGView.num(e["delta"]), sigma: EEGView.num(e["sigma"]), alpha: EEGView.num(e["alpha"]),
+                          beta: EEGView.num(e["beta"]), artifact: e["artifact"] as? Bool ?? true,
+                          contact: e["contact"] as? [String: String] ?? [:]))
+        }
+        return out
+    }
+
+    var body: some View {
+        let eps = epochs
+        ZStack {
+            Theme.page.ignoresSafeArea()
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                    if !loaded {
+                        ProgressView().padding(.top, 40)
+                    } else {
+                        summary(eps)
+                        hypnogram(eps)
+                        bands(eps)
+                        contactShare(eps)
+                    }
+                }
+                .reportPage(pdf: nil)
+            }
+            .refreshable { await load() }
+        }
+        .navigationTitle("Session \(id)")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_eeg_sessions", json: ["p_session": id])
+            data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            error = data["error"] as? String
+        } catch {
+            self.error = APIError.describe(error)
+        }
+        loaded = true
+    }
+
+    private func summary(_ eps: [Ep]) -> some View {
+        let start = ModelSkillView.date(data["started_at"] as? String)
+        let end = ModelSkillView.date(data["ended_at"] as? String) ?? eps.last.map { $0.at.addingTimeInterval(30) }
+        let mins = start.flatMap { s in end.map { $0.timeIntervalSince(s) / 60 } }
+        let usable = eps.isEmpty ? nil : Double(eps.filter { !$0.artifact }.count) / Double(eps.count)
+        let night = data["night_summary"] as? [String: Any]
+        return Card(title: EEGView.when(data["started_at"] as? String)) {
+            Text(EEGView.minutes(mins) + (data["ended_at"] is String ? "" : " · on now"))
+                .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+            Muted(text: (usable.map { "\(Int(($0 * 100).rounded()))% usable signal" } ?? "No epochs")
+                  + " · \(eps.count) epochs of 30 s"
+                  + " · deep (live) \(EEGView.minutes(Double(eps.filter { $0.stage == "deep" }.count) / 2))")
+            if let night {
+                Muted(text: "Scored (YASA): deep \(EEGView.minutes(EEGView.num(night["n3_min"])))"
+                      + " · light \(EEGView.minutes(EEGView.num(night["n2_min"])))"
+                      + " · REM \(EEGView.minutes(EEGView.num(night["rem_min"])))"
+                      + " · awake \(EEGView.minutes(EEGView.num(night["wake_min"])))")
+                    .padding(.top, 2)
+            }
+        }
+    }
+
+    static let levels = ["Wake", "REM", "Light", "Deep", "Noisy"]
+
+    static func level(live s: String?) -> String {
+        switch s {
+        case "wake": return "Wake"
+        case "rem": return "REM"
+        case "light": return "Light"
+        case "deep": return "Deep"
+        default: return "Noisy"
+        }
+    }
+
+    static func level(yasa s: String?) -> String? {
+        switch s {
+        case "W": return "Wake"
+        case "R": return "REM"
+        case "N1", "N2": return "Light"
+        case "N3": return "Deep"
+        default: return nil
+        }
+    }
+
+    static func levelColor(_ l: String) -> Color {
+        switch l {
+        case "Wake": return .orange
+        case "REM": return .teal
+        case "Light": return .blue
+        case "Deep": return .indigo
+        default: return Color.gray.opacity(0.45)
+        }
+    }
+
+    private func hypnogram(_ eps: [Ep]) -> some View {
+        let hasYasa = eps.contains { $0.yasa != nil }
+        let useYasa = hasYasa && source == "yasa"
+        let rows: [(Int, Date, String)] = eps.compactMap { e in
+            let l = useYasa ? EEGSessionView.level(yasa: e.yasa) : EEGSessionView.level(live: e.stage)
+            return l.map { (e.id, e.at, $0) }
+        }
+        return Card(title: "Hypnogram",
+                    intro: useYasa ? "YASA's stage per 30 s, scored after the night."
+                                   : "The live stage per 30 s; Noisy = movement or a sensor off.") {
+            if hasYasa {
+                Picker("Stages", selection: $source) {
+                    Text("Live").tag("live")
+                    Text("YASA").tag("yasa")
+                }
+                .pickerStyle(.segmented)
+                .padding(.bottom, 6)
+            }
+            if rows.isEmpty {
+                Muted(text: "No epochs in this session.")
+            } else {
+                Chart {
+                    ForEach(rows, id: \.0) { r in
+                        RectangleMark(xStart: .value("Start", r.1), xEnd: .value("End", r.1.addingTimeInterval(30)),
+                                      y: .value("Stage", r.2))
+                            .foregroundStyle(EEGSessionView.levelColor(r.2))
+                    }
+                }
+                .chartYScale(domain: EEGSessionView.levels)
+                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.hour().minute())
+                } }
+                .frame(height: 170)
+            }
+        }
+    }
+
+    private func bands(_ eps: [Ep]) -> some View {
+        let clean = eps.filter { !$0.artifact }
+        var pts: [(Int, Date, String, Double)] = []
+        for e in clean {
+            for (name, v) in [("Sigma", e.sigma), ("Alpha", e.alpha), ("Beta", e.beta)] {
+                if let v { pts.append((pts.count, e.at, name, v * 100)) }
+            }
+        }
+        let delta: [(Int, Date, Double)] = clean.compactMap { e in e.delta.map { (e.id, e.at, $0 * 100) } }
+        return Card(title: "Band shares", intro: "Share of 0.5–30 Hz power per clean 30 s epoch (forehead against the ears).") {
+            if clean.isEmpty {
+                Muted(text: "No clean epochs to chart.")
+            } else {
+                SubHeader(text: "Delta (slow waves, deep sleep)")
+                Chart {
+                    ForEach(delta, id: \.0) { p in
+                        LineMark(x: .value("Time", p.1), y: .value("%", p.2))
+                            .foregroundStyle(Color.indigo)
+                    }
+                }
+                .chartYScale(domain: .automatic(includesZero: false))
+                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.hour().minute())
+                } }
+                .frame(height: 110)
+                SubHeader(text: "Sigma (spindles), alpha (relaxed, eyes closed), beta (alert)")
+                Chart {
+                    ForEach(pts, id: \.0) { p in
+                        LineMark(x: .value("Time", p.1), y: .value("%", p.3), series: .value("Band", p.2))
+                            .foregroundStyle(by: .value("Band", p.2))
+                    }
+                }
+                .chartForegroundStyleScale(domain: ["Sigma", "Alpha", "Beta"], range: [Color.purple, Color.green, Color.orange])
+                .chartLegend(position: .bottom)
+                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.hour().minute())
+                } }
+                .frame(height: 150)
+            }
+        }
+    }
+
+    private func contactShare(_ eps: [Ep]) -> some View {
+        let withQ = eps.filter { !$0.contact.isEmpty }
+        return Card(title: "Sensor contact", intro: "Share of epochs each sensor had good contact.") {
+            if withQ.isEmpty {
+                Muted(text: "No contact numbers in this session (older receiver).")
+            } else {
+                ForEach(EEGView.channels, id: \.self) { ch in
+                    let good = Double(withQ.filter { $0.contact[ch] == "good" }.count) / Double(withQ.count)
+                    let none = Double(withQ.filter { $0.contact[ch] == "none" }.count) / Double(withQ.count)
+                    CardRow {
+                        HStack {
+                            Text(ch).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                            Spacer()
+                            Text("\(Int((good * 100).rounded()))% good · \(Int((none * 100).rounded()))% no contact")
+                                .font(.system(size: 13)).monospacedDigit().foregroundStyle(Theme.muted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The Sleep screen's way in: the headband's state in one line (one read of public.app_eeg_live, no polling here)
+/// and the EEG screen behind it.
+struct EEGLinkCard: View {
+    @EnvironmentObject var store: Store
+    @State private var live: [String: Any] = [:]
+
+    var body: some View {
+        let streaming = live["streaming"] as? Bool ?? false
+        let last = live["last_session"] as? [String: Any]
+        Card(title: "EEG headband") {
+            NavigationLink {
+                EEGView()
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(streaming ? "Connected now: live signal and sensor contact" : "Live signal, sensor contact, sessions")
+                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
+                        if !streaming, let last {
+                            Muted(text: "Last on \(EEGView.ago(last["started_at"] as? String)), \(EEGView.minutes(EEGView.num(last["minutes"])))")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted.opacity(0.6))
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .task {
+            if let d = try? await API(creds: store.creds).rpc("app_eeg_live"),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                live = o
+            }
+        }
+    }
+}
