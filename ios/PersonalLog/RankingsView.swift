@@ -195,6 +195,9 @@ struct RankSummaryCard: View {
                 }
             } else if ai["queued"] as? Bool == true || ai["pending"] as? Bool == true {
                 Card(title: "AI summary") { HStack { ProgressView(); Muted(text: "The AI is reading the rankings…") } }
+            } else {
+                // a Group with no child view never runs its .task, so the summary was never fetched: keep a view here
+                Color.clear.frame(height: 0)
             }
         }
         .task(id: reload) { await AISummaryPoll.run(store.creds, ["page": "rank", "list": kind]) { ai = $0 } }

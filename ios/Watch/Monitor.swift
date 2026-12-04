@@ -47,7 +47,7 @@ final class Monitor: NSObject, ObservableObject {
     private var boutStrength: BuzzStrength?
     /// Labs 'habit_buzz_trial' option 'mrt' (#165): this episode's draw (id, p, buzz / silent / unavailable), logged
     /// on its start, end and alerts so analysis/habit_mrt.py can pair them offline
-    private var mrt: (id: String, p: Double, arm: String)?
+    private var mrt: (id: String, p: Double, arm: String, why: String?)?
     private var lastEpisodeEndMs = Int.min / 2
     /// Labs 'habit_raw_windows' (#170): the open bout (episodes under a minute apart), whose raw motion goes up when it
     /// closes (75 s after its last episode, past the 60 s an It was / Not a habit tap can take)
@@ -273,6 +273,8 @@ final class Monitor: NSObject, ObservableObject {
                 mrt = drawMrt()
                 if let m = mrt {
                     f["mrt"] = m.id; f["mrt_p"] = m.p; f["mrt_arm"] = m.arm; f["mrt_avail"] = m.arm == "unavailable" ? 0 : 1
+                    if let w = m.why { f["mrt_why"] = w }   // why no draw (#165 round 2: availability by reason)
+                    f["mrt_bout_buzzes"] = boutBuzzes       // buzzes earlier in this bout (decision-time context)
                 }
                 record("episode_start", f)
                 if let b = habitBout, Date().timeIntervalSince(b.last) > Double(boutGapMs) / 1000 { closeHabitBout() }
@@ -320,16 +322,19 @@ final class Monitor: NSObject, ObservableObject {
 
     /// At an episode start: buzz with probability p or stay silent, drawn only when a buzz could play (habit buzz on,
     /// not quiet, inside the budget, under the bout cap); otherwise 'unavailable' (logged, not a decision point).
-    private func drawMrt() -> (id: String, p: Double, arm: String)? {
+    private func drawMrt() -> (id: String, p: Double, arm: String, why: String?)? {
         let p = mrtP
         guard p > 0 else { return nil }
         buzzTimes.removeAll { Date().timeIntervalSince($0) > 3600 }
         let up = Uploader.shared
-        let canBuzz = vibrate && quietReason == nil && up.budgetMaxPriority >= 3
-            && buzzTimes.count < (up.budgetInt("habit_per_hour") ?? 120)
-            && !(up.labs["habit_bouts"] == "on" && boutBuzzes >= boutMaxBuzzes)
-        let arm = canBuzz ? (Double.random(in: 0..<1) < p ? "buzz" : "silent") : "unavailable"
-        return (String(Int(Date().timeIntervalSince1970 * 1000)), p, arm)
+        var why: String? = nil
+        if !vibrate { why = "vibrate_off" }
+        else if let q = quietReason { why = q }
+        else if up.budgetMaxPriority < 3 { why = "budget" }
+        else if buzzTimes.count >= (up.budgetInt("habit_per_hour") ?? 120) { why = "hourly_cap" }
+        else if up.labs["habit_bouts"] == "on" && boutBuzzes >= boutMaxBuzzes { why = "bout_cap" }
+        let arm = why == nil ? (Double.random(in: 0..<1) < p ? "buzz" : "silent") : "unavailable"
+        return (String(Int(Date().timeIntervalSince1970 * 1000)), p, arm, why)
     }
 
     private func alert(_ level: Int, region: HabitRegion, t: Int) {
