@@ -494,7 +494,12 @@ enum Units {
             if a < 600 { let s = Int(a.rounded()); return s >= 60 ? "\(sign)\(s / 60)m \(String(format: "%02d", s % 60))s" : "\(sign)\(s) s" }
             return "\(sign)\(Int((a / 60).rounded())) min"
         case "h": return clock(v)
-        case "celsius": return String(format: "%.2f °C", v)
+        case "celsius":   // a deviation (under 5 °C) signed, a level as is; in °F with US units, as report.fmt
+            if weightUnit == "lb" { return abs(v) < 5 ? String(format: "%+.2f °F", v * 1.8) : String(format: "%.1f °F", v * 1.8 + 32) }
+            return abs(v) < 5 ? String(format: "%+.2f °C", v) : String(format: "%.1f °C", v)
+        case "$", "usd": return (v < 0 ? "-" : "") + "$" + String(format: "%.2f", abs(v))
+        case "probability": return String(format: "%.1f%%", v * 100)
+        case "index", "AQI": return String(format: "%.1f", v)
         case "percent", "%": return String(format: "%.1f%%", v)
         case "count", "score", "integer", "ordinal": return String(format: "%.0f", v)
         case "bpm": return String(format: "%.0f bpm", v)
@@ -516,6 +521,10 @@ enum Units {
 
     /// A change with its sign, like report.Ctx.signed: a clock time's change as a duration.
     static func signed(_ v: Double, _ unit: String?, weightUnit: String = "lb") -> String {
+        if unit == "celsius" {   // a difference of degrees (no +32 for °F)
+            let x = abs(v) * (weightUnit == "lb" ? 1.8 : 1), f = weightUnit == "lb" ? "°F" : "°C"
+            return (v >= 0 ? "+" : "−") + String(format: x < 5 ? "%.2f %@" : "%.1f %@", x, f)
+        }
         let (x, u) = unit == "h" ? (v * 3600, "s") : (v, unit)
         return (x >= 0 ? "+" : "−") + format(abs(x), u, weightUnit: weightUnit)
     }
