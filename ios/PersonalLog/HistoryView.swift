@@ -12,6 +12,7 @@ struct RecentView: View {
     @State private var data: EventDay?
     @State private var editing: LoggedEvent?
     @State private var adding = false
+    @State private var stoolFor: StoolPrompt?   // a bowel movement's stool type, added after the fact (#182)
     @State private var askAI = false
     @State private var error: String?
     @State private var search = ""
@@ -103,6 +104,7 @@ struct RecentView: View {
         }
         .sheet(item: $editing, onDismiss: { Task { await reload() } }) { e in EventEditView(event: e) }
         .sheet(isPresented: $adding, onDismiss: { Task { await reload() } }) { EventAddView(day: day) }
+        .sheet(item: $stoolFor, onDismiss: { Task { await store.flush(); await reload() } }) { p in StoolFormSheet(at: p.at) }
         .sheet(isPresented: $askAI, onDismiss: { Task { await reload() } }) { AskAIView(kind: "event") { await reload() } }
         .refreshable { await reload() }
         .task(id: LogDay.key(day) + (all ? "|all" : "|mine")) { await reload() }
@@ -118,7 +120,8 @@ struct RecentView: View {
                 }
                 Spacer()
                 if let v = e.value, e.kind == "val" {
-                    Text("\(Fmt.amount(v)) \(e.unit ?? "")").foregroundStyle(.secondary)
+                    Text(e.unit == Bristol.unit ? Bristol.label(v) : "\(Fmt.amount(v)) \(e.unit ?? "")")
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -128,6 +131,11 @@ struct RecentView: View {
                     error = await store.editEvent(e.id, delete: true)
                     await reload()
                 }
+            }
+            // a bowel movement's stop: its Bristol stool type (StoolForm.swift), logged at the stop
+            if e.name == Bristol.bowelMovement && e.kind == "end" {
+                Button("Stool type") { stoolFor = StoolPrompt(at: e.at) }
+                    .tint(.brown)
             }
         }
     }
@@ -153,7 +161,11 @@ struct EventEditView: View {
                     TextField("Name", text: $name)
                     DatePicker(event.kind == "start" ? "Started" : event.kind == "end" ? "Stopped" : "Time",
                                selection: $at, in: ...Date())
-                    if event.kind == "val" {
+                    if event.kind == "val" && event.unit == Bristol.unit {
+                        Picker("Stool type", selection: $value) {
+                            ForEach(Bristol.kinds) { k in Text("\(k.type) · \(k.short)").tag(Double(k.type)) }
+                        }
+                    } else if event.kind == "val" {
                         HStack {
                             TextField("amount", value: $value, format: .number).keyboardType(.decimalPad)
                             Text(event.unit ?? "").foregroundStyle(.secondary)

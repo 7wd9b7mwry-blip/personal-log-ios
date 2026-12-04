@@ -13,6 +13,9 @@ struct LogView: View {
     @EnvironmentObject var store: Store
     @State private var amountFor: ButtonSpec?
     @State private var askAI = false
+    @State private var stoolPending: [Date] = []     // bowel movements without a stool type (StoolForm.swift)
+    @State private var stoolPrompt: StoolPrompt?
+    @AppStorage("stoolSkipped") private var stoolSkipped = ""
 
     var body: some View {
         NavigationStack {
@@ -24,13 +27,15 @@ struct LogView: View {
                     let running = store.config.groups.flatMap(\.buttons).filter { store.running[$0.name] != nil }
                     if !running.isEmpty {
                         Section("Running") {
-                            ButtonGrid(buttons: running, amountFor: $amountFor)
+                            ButtonGrid(buttons: running, amountFor: $amountFor, stoolFor: $stoolPrompt)
                                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                         }
                     }
                     // heart flags without a symptom tap: night HR jump, HR high at rest, Apple notifications, ECG
                     // findings; nothing shows when there's nothing (HeartFlags.swift, public.app_heart_flags)
                     HeartFlagsSection()
+                    // a bowel movement that ended on the watch / the bathroom button without a stool type (#182)
+                    StoolPendingRows(pending: stoolPending, prompt: $stoolPrompt)
                     // Today (#145): one line each for sleep, food, doses, workouts, training, what's logged, each
                     // opening its screen (LogToday.swift, public.app_log_today). It replaced the stacked Tonight's
                     // sleep (now on the Sleep screen, SleepView.swift), Today's doses (Doses) and Training sections,
@@ -62,7 +67,8 @@ struct LogView: View {
                                                description: Text("Pull to refresh once connected."))
                     }
                 }
-                .refreshable { await store.refresh(); await store.flush() }
+                .refreshable { await store.refresh(); await store.flush(); stoolPending = await Bristol.pending(store) }
+                .task { stoolPending = await Bristol.pending(store) }
             }
             .navigationTitle("Log")
             .navigationBarTitleDisplayMode(.inline)
@@ -86,7 +92,7 @@ struct LogView: View {
                     TimeBar()
                     StatusLine()
                     ScrollView {
-                        ButtonGrid(buttons: g.buttons, amountFor: $amountFor).padding()
+                        ButtonGrid(buttons: g.buttons, amountFor: $amountFor, stoolFor: $stoolPrompt).padding()
                         // symptoms with what was going on (watch HR, dose, last lift, ECG): SymptomsView.swift
                         if g.title == "Symptoms" { SymptomHistory().padding(.horizontal) }
                     }
@@ -105,6 +111,14 @@ struct LogView: View {
             }
         }
         .sheet(item: $amountFor) { b in AmountSheet(button: b) }
+        // a stool type: a Bowel Movement just stopped (ButtonGrid, here so it shows from any Log screen) or a pending
+        // one (StoolPendingRows); either way it's no longer offered on this phone afterwards
+        .sheet(item: $stoolPrompt, onDismiss: { Task { stoolPending = await Bristol.pending(store) } }) { p in
+            StoolFormSheet(at: p.at) {
+                let kept = stoolSkipped.split(separator: ",").suffix(20).map(String.init)
+                stoolSkipped = (kept + [StoolPendingRows.key(p.at)]).joined(separator: ",")
+            }
+        }
         .sheet(isPresented: $askAI) { AskAIView(kind: "event") { await store.refresh() } }
     }
 
@@ -135,6 +149,7 @@ struct ButtonGrid: View {
     let buttons: [ButtonSpec]
     @Binding var amountFor: ButtonSpec?
     @State private var askFor: ButtonSpec?   // a button with choices (Palpitations: where / how)
+    @Binding var stoolFor: StoolPrompt?   // a bowel movement just stopped: its stool type (#182), shown by LogView
 
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 10)]
 
@@ -153,7 +168,11 @@ struct ButtonGrid: View {
     private func tile(_ b: ButtonSpec, now: Date) -> some View {
         let started = store.running[b.name]
         Button {
-            if b.kind == "val" { amountFor = b } else if let a = b.ask, !a.isEmpty, b.kind == "log" { askFor = b } else { store.tap(b) }
+            if b.kind == "session" && b.name == Bristol.bowelMovement && started != nil {
+                let end = store.backdate ?? Date()   // the stop's time (tap uses the picked earlier time once)
+                store.tap(b)
+                if Bristol.prompts { stoolFor = StoolPrompt(at: end) }
+            } else if b.kind == "val" { amountFor = b } else if let a = b.ask, !a.isEmpty, b.kind == "log" { askFor = b } else { store.tap(b) }
         } label: {
             VStack(spacing: 4) {
                 Text(b.name).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center).lineLimit(2)
