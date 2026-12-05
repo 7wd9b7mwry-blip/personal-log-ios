@@ -88,7 +88,9 @@ struct TrailerTestView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .fullScreenCover(isPresented: $playing, onDismiss: { Task { await load() } }) {
-            TrailerPlayView(count: Int(count) ?? 5) { playing = false }
+            OpticsGate(what: "trailer test", cancel: { playing = false }) {
+                TrailerPlayView(count: Int(count) ?? 5) { playing = false }
+            }
         }
     }
 

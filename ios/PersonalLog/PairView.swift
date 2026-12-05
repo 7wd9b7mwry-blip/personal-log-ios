@@ -15,6 +15,7 @@ struct PairView: View {
     @State private var loaded = false
     @State private var error: String?
     @State private var touched: Int?   // the scatter point under a finger
+    @State private var pickedDay: Date?   // the last scatter point read: its day (UTC-midnight day value)
     // the pair's evidence text: app_report leaves it out (2.6 of its 3 MB), so it's fetched when this page opens
     @State private var evidence: [REvidence]?
 
@@ -23,7 +24,10 @@ struct PairView: View {
         let pair = r.pair(lever, target)
         let lu = r.metric(lever)?.unit, tu = r.metric(target)?.unit
         let cutoff = Calendar.current.date(byAdding: .day, value: -range, to: Date()) ?? Date()
-        let pts: [(Double, Double)] = rows.filter { $0.0 >= cutoff }.compactMap { row in (dayBefore ? row.3 : row.1).map { ($0, row.2) } }
+        // each shown day: (day, lever, target); the scatter's points keep their day for the callout and "Open day"
+        let shown: [(Date, Double, Double)] = rows.filter { $0.0 >= cutoff }.compactMap { row in (dayBefore ? row.3 : row.1).map { (row.0, $0, row.2) } }
+        let pts: [(Double, Double)] = shown.map { ($0.1, $0.2) }
+        let ptDays: [Date] = shown.map { $0.0 }
         ScrollView {
             LazyVStack(spacing: 14) {
                 if let e = effect {
@@ -74,7 +78,11 @@ struct PairView: View {
                         if pts.count >= 5 {
                             bins(pts, lu, tu)
                             let trend = TrendFit.fit(pts)
-                            scatter(pts, lu, tu, trend)
+                            scatter(pts, ptDays, lu, tu, trend)
+                            if let d = pickedDay, let i = ptDays.firstIndex(of: d) {
+                                PickedDayLink(day: Scrub.localDay(utc: d),
+                                              text: Scrub.utcDay(d) + " · " + Units.format(pts[i].1, tu, weightUnit: r.weightUnit))
+                            }
                             if let trend, let lo = pts.map(\.0).min(), let hi = pts.map(\.0).max() {
                                 TrendCaption(fit: trend, text: trend.caption(
                                     change: { Units.format($0 * (hi - lo), tu, weightUnit: r.weightUnit) },
@@ -150,7 +158,7 @@ struct PairView: View {
         return hypot(x - p.x, y - p.y)
     }
 
-    private func scatter(_ pts: [(Double, Double)], _ lu: String?, _ tu: String?, _ trend: TrendFit?) -> some View {
+    private func scatter(_ pts: [(Double, Double)], _ days: [Date], _ lu: String?, _ tu: String?, _ trend: TrendFit?) -> some View {
         let (fx, ax) = Units.axis(lu, values: pts.map(\.0), weightUnit: r.weightUnit)
         let (fy, ay) = Units.axis(tu, values: pts.map(\.1), weightUnit: r.weightUnit)
         return Chart {
@@ -168,7 +176,8 @@ struct PairView: View {
                 PointMark(x: .value(ax, pts[i].0 * fx), y: .value(ay, pts[i].1 * fy)).symbolSize(90).foregroundStyle(Theme.accent)
                     .annotation(position: .top, spacing: 6, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
                         ChartTip(value: "\(r.name(target)): \(Units.format(pts[i].1, tu, weightUnit: r.weightUnit))",
-                                 detail: "\(r.name(lever)): \(Units.format(pts[i].0, lu, weightUnit: r.weightUnit))")
+                                 detail: "\(r.name(lever)): \(Units.format(pts[i].0, lu, weightUnit: r.weightUnit))"
+                                    + (i < days.count ? " · " + Scrub.utcDay(days[i]) : ""))
                     }
             }
         }
@@ -185,9 +194,13 @@ struct PairView: View {
                                 dist(proxy, pts[a], fx, fy, p) < dist(proxy, pts[b], fx, fy, p)
                             }
                         }
-                        .onEnded { _ in touched = nil })
+                        .onEnded { _ in
+                            if let i = touched, i < days.count { pickedDay = days[i] }
+                            touched = nil
+                        })
             }
         }
+        .sensoryFeedback(.selection, trigger: touched)
         .chartXScale(domain: .automatic(includesZero: false))
         .chartYScale(domain: .automatic(includesZero: false))
         .chartXAxisLabel("\(r.name(lever))\(ax.isEmpty ? "" : " (\(ax))")")

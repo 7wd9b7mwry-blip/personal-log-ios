@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Home: the live people map and the controls used most, so the Home Assistant and Eight Sleep apps aren't needed
 /// (public.app_home_state / app_home_control; Home Assistant gets each call through the logger within ~2 s).
@@ -9,6 +10,8 @@ struct HomeView: View {
     @State private var map: UIImage?
     @State private var mapAt: Date?
     @State private var error: String?
+    @State private var sending: Set<String> = []
+    @State private var sent: [String: Date] = [:]
     @State private var level: Double = 0
     @State private var head: Double = 0
     @State private var feet: Double = 0
@@ -227,11 +230,10 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Vacuum: \(v.replacingOccurrences(of: "_", with: " "))")
                     HStack {   // as the vacuum's smart button: vacuum + mop each
-                        Button("Clean kitchen") { call("script.turn_on", "script.vacuum_clean_kitchen") }
-                        Button("Clean all") { call("script.turn_on", "script.vacuum_clean_all") }
-                        Button("Return to dock") { call("vacuum.return_to_base", "vacuum.l50_ultra") }
+                        actionButton("Clean kitchen", key: "vac_kitchen") { call("script.turn_on", "script.vacuum_clean_kitchen", key: "vac_kitchen") }
+                        actionButton("Clean all", key: "vac_all") { call("script.turn_on", "script.vacuum_clean_all", key: "vac_all") }
+                        actionButton("Return to dock", key: "vac_dock") { call("vacuum.return_to_base", "vacuum.l50_ultra", key: "vac_dock") }
                     }
-                    .buttonStyle(.bordered)
                     .font(.footnote)
                 }
             }
@@ -252,16 +254,48 @@ struct HomeView: View {
         return d.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
-    private func call(_ service: String, _ entity: String, _ data: [String: Any]? = nil) {
+    /// A button that shows it was pressed: a spinner while the command is sent, then a filled "✓" for 30 s (the device's
+    /// own state can take a while to change, e.g. the vacuum leaving the dock).
+    @ViewBuilder private func actionButton(_ title: String, key: String, action: @escaping () -> Void) -> some View {
+        if sending.contains(key) {
+            Button { } label: { HStack(spacing: 4) { ProgressView().controlSize(.mini); Text(title) } }
+                .buttonStyle(.bordered).disabled(true)
+        } else if sent[key] != nil {
+            Button { action() } label: { Label(title, systemImage: "checkmark") }
+                .buttonStyle(.borderedProminent)
+        } else {
+            Button(title) { action() }.buttonStyle(.bordered)
+        }
+    }
+
+    private func call(_ service: String, _ entity: String, _ data: [String: Any]? = nil, key: String? = nil) {
+        if let key {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            sending.insert(key)
+        }
         Task {
             do {
                 var args: [String: Any] = ["p_service": service, "p_entity": entity]
                 if let data { args["p_data"] = data }
                 _ = try await API(creds: store.creds).rpc("app_home_control", json: args)
                 error = nil
-                try? await Task.sleep(for: .seconds(2.5))
-                await load(map: false)
+                if let key {
+                    sending.remove(key)
+                    let at = Date()
+                    sent[key] = at
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    Task {
+                        try? await Task.sleep(for: .seconds(30))
+                        if sent[key] == at { sent[key] = nil }
+                    }
+                }
+                // devices report their new state at their own pace: refresh a few times, not once
+                for wait in [1.5, 3.0, 5.0, 10.0] {
+                    try? await Task.sleep(for: .seconds(wait))
+                    await load(map: false)
+                }
             } catch {
+                if let key { sending.remove(key) }
                 self.error = error.localizedDescription
             }
         }

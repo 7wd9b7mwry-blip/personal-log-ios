@@ -446,7 +446,9 @@ struct ScareMeterView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .fullScreenCover(isPresented: $playing, onDismiss: { Task { await load() } }) {
-            ScarePlayView(player: player, label: label, duel: runDuel) { playing = false }
+            OpticsGate(what: "scare meter", cancel: { playing = false }) {
+                ScarePlayView(player: player, label: label, duel: runDuel) { playing = false }
+            }
         }
     }
 
@@ -739,6 +741,12 @@ struct ScarePoint: Identifiable {
 
 struct ScareTimeline: View {
     let status: [String: Any]
+    @State private var sel: Double?   // a finger on either chart (minutes in)
+
+    private static func minutes(_ m: Double) -> String {
+        let s = Int((m * 60).rounded())
+        return String(format: "%d:%02d in", s / 60, s % 60)
+    }
 
     private var start: Double { ModelSkillView.date(status["started_at"] as? String)?.timeIntervalSince1970 ?? 0 }
 
@@ -758,23 +766,42 @@ struct ScareTimeline: View {
     }
 
     var body: some View {
+        let jumpPts = jumps
+        let hrPts = hr
+        let jumpHit = Scrub.nearestX(jumpPts, at: sel, by: { $0.m })
+        let hrHit = Scrub.nearestX(hrPts, at: sel, by: { $0.m })
         VStack(alignment: .leading, spacing: 8) {
-            if jumps.isEmpty && hr.isEmpty { Muted(text: "Nothing scanned yet.") }
-            if !jumps.isEmpty {
-                Chart(jumps) { p in
-                    BarMark(x: .value("Minute", p.m), y: .value("Jump", p.v), width: .fixed(4)).foregroundStyle(Color.red)
+            if jumpPts.isEmpty && hrPts.isEmpty { Muted(text: "Nothing scanned yet.") }
+            if !jumpPts.isEmpty {
+                Chart {
+                    ForEach(jumpPts) { p in
+                        BarMark(x: .value("Minute", p.m), y: .value("Jump", p.v), width: .fixed(4)).foregroundStyle(Color.red)
+                    }
+                    if let h = jumpHit {
+                        ScrubRule(x: h.m, title: Self.minutes(h.m),
+                                  lines: [ScrubLine(name: "Jump", value: String(format: "%.0f", h.v), color: Color.red)])
+                    }
                 }
                 .chartYScale(domain: 0...100)
                 .chartXAxisLabel("minutes in")
+                .chartXSelection(value: $sel)
                 .frame(height: 140)
             }
-            if !hr.isEmpty {
-                Chart(hr) { p in
-                    LineMark(x: .value("Minute", p.m), y: .value("bpm", p.v)).foregroundStyle(Theme.accent)
+            if !hrPts.isEmpty {
+                Chart {
+                    ForEach(hrPts) { p in
+                        LineMark(x: .value("Minute", p.m), y: .value("bpm", p.v)).foregroundStyle(Theme.accent)
+                    }
+                    if let h = hrHit {
+                        ScrubRule(x: h.m, title: Self.minutes(h.m),
+                                  lines: [ScrubLine(name: "Heart rate", value: String(format: "%.0f bpm", h.v), color: Theme.accent)])
+                    }
                 }
                 .chartYScale(domain: .automatic(includesZero: false))
+                .chartXSelection(value: $sel)
                 .frame(height: 110)
             }
         }
+        .sensoryFeedback(.selection, trigger: hrHit?.id ?? jumpHit?.id)
     }
 }

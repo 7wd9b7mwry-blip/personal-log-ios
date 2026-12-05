@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// Sleep in one place (feature request #118): what was spread over three tabs on one screen.
+///   Last night        hours vs the target, in bed / asleep / up, what the smart wake did (LastNight.swift).
 ///   Tonight's sleep   the projected hours, tomorrow's wake-up, the same-day forecast and what to do by when
 ///                     (TonightSleepSection as a card; public.app_tonight). It was the Log tab's first section.
 ///   Timing before bed every "x h before bed" lever of the report (it was a card on Report > Analysis).
@@ -19,6 +20,7 @@ struct SleepView: View {
             Theme.page.ignoresSafeArea()
             ScrollView {
                 LazyVStack(spacing: 14) {
+                    LastNightLinkCard().id(reload)   // last night vs the target, the smart wake's verdict (LastNight.swift)
                     TonightSleepSection(card: true).id(reload)
                     LevelsLinkCard()   // today's sleep pressure, caffeine and medication curves (ModelCharts.swift)
                     SleepModelCards().id(reload)   // body clock by night, bedroom index (public.app_sleep_models)

@@ -538,7 +538,9 @@ struct BrainGamesView: View {
         .task { await load() }
         .fullScreenCover(item: Binding(get: { playing.map { GameKindID(id: $0) } }, set: { playing = $0?.id }),
                          onDismiss: { Task { await load() } }) { g in
-            GameRunView(kind: g.id, theme: GameTheme.find(themeId)) { playing = nil }
+            OpticsGate(what: "game: " + g.id, cancel: { playing = nil }) {
+                GameRunView(kind: g.id, theme: GameTheme.find(themeId)) { playing = nil }
+            }
         }
     }
 

@@ -38,6 +38,14 @@ struct EEGMoreCard: View {
 /// The sleep brain age chart (nightly index + 7-night mean), shared by the nights screen and the brain check trends.
 struct BrainAgeCard: View {
     let nights: [[String: Any]]
+    @State private var sel: Date?   // a finger on the chart
+    @State private var span: ChartSpan = .all
+
+    private static func lines(_ p: (Int, Date, Double, Double?)) -> [ScrubLine] {
+        var out = [ScrubLine(name: "Night", value: String(format: "%+.1f years", p.2), color: Theme.accent.opacity(0.45))]
+        if let m = p.3 { out.append(ScrubLine(name: "7-night", value: String(format: "%+.1f years", m), color: Theme.accent)) }
+        return out
+    }
 
     var body: some View {
         let pts: [(Int, Date, Double, Double?)] = nights.enumerated().compactMap { i, n in
@@ -52,22 +60,32 @@ struct BrainAgeCard: View {
                 let last = pts.first!
                 Text(String(format: "%+.1f years", last.3 ?? last.2) + " (7-night mean)")
                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                Chart {
-                    ForEach(pts, id: \.0) { p in
-                        PointMark(x: .value("Night", p.1), y: .value("Index", p.2))
-                            .foregroundStyle(Theme.accent.opacity(0.45))
+                let opts = ChartSpan.options(pts.map(\.1))
+                let hit = Scrub.nearest(pts, at: sel, by: { $0.1 })
+                ChartBox("Sleep brain age", span: $span, options: opts) { big in
+                    Chart {
+                        ForEach(pts, id: \.0) { p in
+                            PointMark(x: .value("Night", p.1), y: .value("Index", p.2))
+                                .foregroundStyle(Theme.accent.opacity(0.45))
+                        }
+                        ForEach(pts.filter { $0.3 != nil }, id: \.0) { p in
+                            LineMark(x: .value("Night", p.1), y: .value("7-night", p.3 ?? 0))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        RuleMark(y: .value("Same as age", 0)).foregroundStyle(Theme.muted.opacity(0.5))
+                        if let h = hit {
+                            ScrubRule(x: h.1, title: "Night of " + Scrub.day(h.1), lines: Self.lines(h))
+                        }
                     }
-                    ForEach(pts.filter { $0.3 != nil }, id: \.0) { p in
-                        LineMark(x: .value("Night", p.1), y: .value("7-night", p.3 ?? 0))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    RuleMark(y: .value("Same as age", 0)).foregroundStyle(Theme.muted.opacity(0.5))
+                    .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                    } }
+                    .chartXSelection(value: $sel)
+                    .sensoryFeedback(.selection, trigger: hit?.1)
+                    .chartWindow($span, options: opts, last: pts.map(\.1).max())
+                    .frame(height: big ? nil : 150)
                 }
-                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                } }
-                .frame(height: 150)
             }
         }
     }

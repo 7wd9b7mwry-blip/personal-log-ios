@@ -147,6 +147,7 @@ struct FoodPricesView: View {
     @State private var editing: FoodPriceEdit?
     @State private var officeFree = true
     @State private var byProtein = false
+    @State private var costSel: Date?   // a finger on the spend chart
 
     private func load() async {
         prices = await store.fetchFoodPrices()
@@ -163,10 +164,19 @@ struct FoodPricesView: View {
                 Section {
                     ForEach(shownFoodCostPeriods(sum.periods), id: \.key) { p in FoodCostPeriodRow(name: p.name, period: p.period) }
                     if sum.trend.count >= 3 {
-                        Chart(sum.trend) { d in
-                            BarMark(x: .value("Day", d.date, unit: .day), y: .value("Cost", d.cost))
-                                .foregroundStyle(Color.accentColor)
+                        let hit = Scrub.nearest(sum.trend, at: costSel, by: { $0.date })
+                        Chart {
+                            ForEach(sum.trend) { d in
+                                BarMark(x: .value("Day", d.date, unit: .day), y: .value("Cost", d.cost))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            if let h = hit {
+                                ScrubRule(x: h.date, title: Scrub.day(h.date),
+                                          lines: [ScrubLine(name: "Spent", value: String(format: "$%.2f", h.cost), color: Color.accentColor)])
+                            }
                         }
+                        .chartXSelection(value: $costSel)
+                        .sensoryFeedback(.selection, trigger: hit?.date)
                         .chartYAxis {
                             AxisMarks { v in
                                 AxisGridLine()

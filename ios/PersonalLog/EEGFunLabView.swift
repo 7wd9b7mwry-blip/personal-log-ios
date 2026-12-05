@@ -32,6 +32,7 @@ struct EEGFunLabView: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                    EEGGuestBanner()   // guest mode on: these games are hers (EEGGuestViews.swift)
                     Card(title: "Live lie detector", intro: "Answer out loud; your heart, eyes, brain (before you speak) and voice give a truth / lie verdict per answer, from a model trained on your own lies.") {
                         FunLinkRow(title: "Calibrate, play solo or with a friend") { LieDetectorView() }
                     }
@@ -217,10 +218,12 @@ struct CITSetupView: View {
 
     @ViewBuilder
     private var cover: some View {
-        if game == "hotcold" {
-            HotColdPlayView(design: design) { playing = false }
-        } else {
-            CITPlayView(design: design) { playing = false }
+        OpticsGate(what: game == "hotcold" ? "hot or cold" : "card trick", cancel: { playing = false }) {
+            if game == "hotcold" {
+                HotColdPlayView(design: design) { playing = false }
+            } else {
+                CITPlayView(design: design) { playing = false }
+            }
         }
     }
 
@@ -905,6 +908,7 @@ struct CITRevealView: View {
     @State private var shown = false
     @State private var truth: Int?
     @State private var saved: Bool?
+    @State private var waveSel: Double?   // a finger on the brainwave chart (ms)
 
     private var res: [String: Any] { game["results"] as? [String: Any] ?? [:] }
     private var items: [String] { design["items"] as? [String] ?? [] }
@@ -1006,18 +1010,37 @@ struct CITRevealView: View {
     @ViewBuilder
     private var waveCard: some View {
         let pts = wavePoints
+        let hitMs = Scrub.nearestX(pts, at: waveSel, by: { $0.ms })?.ms
         if !pts.isEmpty {
             Card(title: "The brainwave", intro: "Average after the pick vs after the others, µV. The P300 is the pick's hump around 300–700 ms.") {
-                Chart(pts) { p in
-                    LineMark(x: .value("ms", p.ms), y: .value("µV", p.uv), series: .value("Which", p.series))
-                        .foregroundStyle(by: .value("Which", p.series))
+                Chart {
+                    ForEach(pts) { p in
+                        LineMark(x: .value("ms", p.ms), y: .value("µV", p.uv), series: .value("Which", p.series))
+                            .foregroundStyle(by: .value("Which", p.series))
+                    }
+                    if let ms = hitMs {
+                        ScrubRule(x: ms, title: String(format: "%.0f ms", ms), lines: Self.waveLines(pts, ms))
+                    }
                 }
                 .chartForegroundStyleScale(domain: ["The pick", "The others"], range: [Theme.accent, Color.gray])
                 .chartLegend(position: .bottom)
+                .chartXSelection(value: $waveSel)
+                .sensoryFeedback(.selection, trigger: hitMs)
                 .frame(height: 160)
             }
             .padding(.horizontal, 16)
         }
+    }
+
+    /// Both averages at one moment after the flash.
+    private static func waveLines(_ pts: [CITWavePoint], _ ms: Double) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        for (name, color) in [("The pick", Theme.accent), ("The others", Color.gray)] {
+            if let p = Scrub.nearestX(pts.filter { $0.series == name }, at: ms, by: { $0.ms }) {
+                out.append(ScrubLine(name: name, value: String(format: "%.1f µV", p.uv), color: color))
+            }
+        }
+        return out
     }
 
     private var polygraphCard: some View {
@@ -1354,7 +1377,9 @@ struct TwentySetupView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .fullScreenCover(isPresented: $playing) {
-            TwentyPlayView(category: category, maxQ: Int(maxQ) ?? 12, items: items) { playing = false }
+            OpticsGate(what: "twenty questions", cancel: { playing = false }) {
+                TwentyPlayView(category: category, maxQ: Int(maxQ) ?? 12, items: items) { playing = false }
+            }
         }
     }
 

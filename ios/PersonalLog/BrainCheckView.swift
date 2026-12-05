@@ -61,7 +61,12 @@ struct BrainCheckCard: View {
         .task { await load() }
         .fullScreenCover(isPresented: $running, onDismiss: { Task { await load() } }) {
             if let checkId {
-                BrainCheckRunView(id: checkId) { running = false }
+                OpticsGate(what: "brain check", cancel: {
+                    running = false
+                    Task { _ = try? await API(creds: store.creds).rpc("app_eeg_check_cancel", json: ["p_id": checkId]) }
+                }) {
+                    BrainCheckRunView(id: checkId) { running = false }
+                }
             }
         }
     }
@@ -413,28 +418,7 @@ struct BrainCheckTrendsView: View {
             if pts.isEmpty {
                 Muted(text: "No value in the checks so far.")
             } else {
-                Chart {
-                    ForEach(pts, id: \.0) { p in
-                        if let lo = p.3, let hi = p.4 {
-                            RuleMark(x: .value("Date", p.1), yStart: .value("Low", lo), yEnd: .value("High", hi))
-                                .foregroundStyle(Theme.accent.opacity(0.35))
-                        }
-                        PointMark(x: .value("Date", p.1), y: .value(m.title, p.2))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    if pts.count >= 2 {
-                        ForEach(pts, id: \.0) { p in
-                            LineMark(x: .value("Date", p.1), y: .value(m.title, p.2))
-                                .foregroundStyle(Theme.accent.opacity(0.4))
-                        }
-                    }
-                }
-                .chartYScale(domain: .automatic(includesZero: false))
-                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                } }
-                .frame(height: 140)
+                CheckTrendChart(pts: pts, measure: m)
                 Muted(text: trendText).padding(.top, 4)
             }
         }
@@ -459,17 +443,98 @@ struct BrainCheckTrendsView: View {
         if !dev.isEmpty && dev.count == std.count {
             let pts = Self.erpPoints(dev, std)
             Card(title: "Last check's brain response", intro: "Average over the tones, ears (TP9 / TP10), µV. The P300 is the high tone's hump 250–600 ms after it.") {
-                Chart {
-                    ForEach(pts, id: \.0) { p in
-                        LineMark(x: .value("ms", p.1), y: .value("µV", p.3), series: .value("Tone", p.2))
-                            .foregroundStyle(by: .value("Tone", p.2))
-                    }
-                    RuleMark(x: .value("ms", 0)).foregroundStyle(Theme.muted.opacity(0.5))
-                }
-                .chartForegroundStyleScale(domain: ["High tone", "Low tone"], range: [Color.orange, Color.gray])
-                .chartLegend(position: .bottom)
-                .frame(height: 170)
+                ERPChart(pts: pts)
             }
+        }
+    }
+}
+
+/// One brain-check measure over the checks (value, interval when it has one): a finger reads a check's value and date.
+struct CheckTrendChart: View {
+    let pts: [(Int, Date, Double, Double?, Double?)]
+    let measure: BrainCheckTrendsView.Measure
+    @State private var sel: Date?
+
+    private func text(_ v: Double) -> String {
+        String(format: measure.format, v) + (measure.unit.isEmpty ? "" : " " + measure.unit)
+    }
+
+    private func lines(_ p: (Int, Date, Double, Double?, Double?)) -> [ScrubLine] {
+        var out = [ScrubLine(name: "", value: text(p.2))]
+        if let lo = p.3, let hi = p.4 {
+            out.append(ScrubLine(name: "interval", value: text(lo) + " to " + text(hi), color: Theme.accent.opacity(0.35)))
+        }
+        return out
+    }
+
+    var body: some View {
+        let m = measure
+        let hit = Scrub.nearest(pts, at: sel, by: { $0.1 })
+        ChartBox(m.title) { big in
+            Chart {
+                ForEach(pts, id: \.0) { p in
+                    if let lo = p.3, let hi = p.4 {
+                        RuleMark(x: .value("Date", p.1), yStart: .value("Low", lo), yEnd: .value("High", hi))
+                            .foregroundStyle(Theme.accent.opacity(0.35))
+                    }
+                    PointMark(x: .value("Date", p.1), y: .value(m.title, p.2))
+                        .foregroundStyle(Theme.accent)
+                }
+                if pts.count >= 2 {
+                    ForEach(pts, id: \.0) { p in
+                        LineMark(x: .value("Date", p.1), y: .value(m.title, p.2))
+                            .foregroundStyle(Theme.accent.opacity(0.4))
+                    }
+                }
+                if let h = hit {
+                    ScrubRule(x: h.1, title: Scrub.dayTime(h.1), lines: lines(h))
+                }
+            }
+            .chartYScale(domain: .automatic(includesZero: false))
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                AxisGridLine()
+                AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+            } }
+            .chartXSelection(value: $sel)
+            .sensoryFeedback(.selection, trigger: hit?.1)
+            .frame(height: big ? nil : 140)
+        }
+    }
+}
+
+/// The last check's average waves (high / low tone, ms after the tone): a finger reads both at one moment.
+struct ERPChart: View {
+    let pts: [(Int, Double, String, Double)]
+    @State private var sel: Double?
+
+    private func lines(_ ms: Double) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        for (tone, color) in [("High tone", Color.orange), ("Low tone", Color.gray)] {
+            if let p = Scrub.nearestX(pts.filter { $0.2 == tone }, at: ms, by: { $0.1 }) {
+                out.append(ScrubLine(name: tone, value: String(format: "%.1f µV", p.3), color: color))
+            }
+        }
+        return out
+    }
+
+    var body: some View {
+        let hitMs = Scrub.nearestX(pts, at: sel, by: { $0.1 })?.1
+        ChartBox("Brain response") { big in
+            Chart {
+                ForEach(pts, id: \.0) { p in
+                    LineMark(x: .value("ms", p.1), y: .value("µV", p.3), series: .value("Tone", p.2))
+                        .foregroundStyle(by: .value("Tone", p.2))
+                }
+                RuleMark(x: .value("ms", 0)).foregroundStyle(Theme.muted.opacity(0.5))
+                if let ms = hitMs {
+                    ScrubRule(x: ms, title: String(format: "%.0f ms after the tone", ms), lines: lines(ms))
+                }
+            }
+            .chartForegroundStyleScale(domain: ["High tone", "Low tone"], range: [Color.orange, Color.gray])
+            .chartLegend(position: .bottom)
+            .chartXSelection(value: $sel)
+            .sensoryFeedback(.selection, trigger: hitMs)
+            .frame(height: big ? nil : 170)
         }
     }
 }

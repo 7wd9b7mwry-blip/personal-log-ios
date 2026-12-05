@@ -5,6 +5,8 @@ import SwiftUI
 /// locally against the bottle chart's colours, or by the AI until the local reading has proved itself), one metric per
 /// pad. The bottle's colour chart is photographed once (the calibration). Each reading shows every pad with its chart
 /// value, the normal range and how it was read; tap a pad to correct it, + to enter a reading by hand for any day.
+/// Guest test (a toggle under New reading): someone else's strip, read the same way but sent as "Urine Strip Guest":
+/// it never becomes a metric, an outcome, a report line or the weekly chore, and shows under Guest results only.
 struct UrineState: Decodable {
     var strip: String?
     var pads: [UrinePadSpec]
@@ -12,6 +14,11 @@ struct UrineState: Decodable {
     var auto_trusted: Bool
     var calibration: UrineCalibration?
     var readings: [UrineReading]
+    var guest_readings: [UrineReading]?
+
+    func reading(_ id: Int) -> UrineReading? {
+        readings.first { $0.id == id } ?? guest_readings?.first { $0.id == id }
+    }
 }
 
 struct UrinePadSpec: Decodable, Hashable {
@@ -68,8 +75,10 @@ struct UrineReading: Decodable, Identifiable, Hashable {
     let attempts: Int
     let has_photo: Bool
     let notes: String?
+    var guest: Bool?
 
     var date: Date? { DevicesView.date(taken_at) }
+    var isGuest: Bool { guest ?? false }
 
     static func methodText(_ m: String?) -> String {
         switch m {
@@ -94,6 +103,10 @@ struct UrineView: View {
     @State private var libraryChart: [PhotosPickerItem] = []   // the chart's sides: several photos at once
     @State private var dippedAt: Date?
     @State private var adding = false
+    @State private var guestTest = false        // the next strip is someone else's (not my data)
+    @State private var deletingGuest: UrineReading?
+
+    private var stripName: String { guestTest ? "Urine Strip Guest" : "Urine Strip" }
 
     var body: some View {
         List {
@@ -107,12 +120,20 @@ struct UrineView: View {
                 } else {
                     Button { dippedAt = Date() } label: { Label("Dipped: start the timer", systemImage: "timer") }
                 }
-                Button { camera = "Urine Strip" } label: { Label("Take strip photo", systemImage: "camera.fill") }
-                PhotosPicker(selection: $libraryStrip, matching: .images) {
-                    Label("Choose strip photo", systemImage: "photo.on.rectangle")
+                Button { camera = stripName } label: {
+                    Label(guestTest ? "Take guest strip photo" : "Take strip photo", systemImage: "camera.fill")
                 }
+                PhotosPicker(selection: $libraryStrip, matching: .images) {
+                    Label(guestTest ? "Choose guest strip photo" : "Choose strip photo", systemImage: "photo.on.rectangle")
+                }
+                Toggle(isOn: $guestTest) {
+                    Label("Guest test (someone else's strip)", systemImage: "person.badge.clock")
+                }
+                .tint(.purple)
             } header: { Text("New reading") } footer: {
-                Text("Lay the strip flat on the usual background, pads up, the whole strip in view, no flash glare on the pads. The PC reads it in a minute or two.")
+                Text(guestTest
+                     ? "Guest test: read the same way and shown under Guest results, but never part of your data (no metrics, outcomes, report or chore). Lay the strip flat on the usual background, pads up."
+                     : "Lay the strip flat on the usual background, pads up, the whole strip in view, no flash glare on the pads. The PC reads it in a minute or two.")
             }
             calibrationSection
             if let s = state {
@@ -122,6 +143,7 @@ struct UrineView: View {
                         NavigationLink { UrineReadingView(readingID: r.id) } label: { row(r, s.pads) }
                     }
                 }
+                guestSection(s)
                 Section {
                     Text(s.auto_trusted ? "The PC's own reading is trusted: it has agreed with the AI and your corrections on the last readings."
                          : s.claude_fallback ? "Until the PC's own reading has agreed with a second read on a few strips, the AI reads each photo (with the chart photo) and the PC's reading is kept beside it."
@@ -144,7 +166,7 @@ struct UrineView: View {
         }
         .onChange(of: libraryStrip) { _, item in
             guard let item else { return }
-            Task { await pickFromLibrary(item, as: "Urine Strip"); libraryStrip = nil }
+            Task { await pickFromLibrary(item, as: stripName); libraryStrip = nil }
         }
         .onChange(of: libraryChart) { _, items in
             guard !items.isEmpty else { return }
@@ -156,6 +178,35 @@ struct UrineView: View {
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
             if let s = state { UrineManualView(pads: s.pads) }
         }
+        .confirmationDialog("Delete this guest result and its photo?", isPresented: Binding(get: { deletingGuest != nil },
+                            set: { if !$0 { deletingGuest = nil } }), titleVisibility: .visible, presenting: deletingGuest) { r in
+            Button("Delete", role: .destructive) { Task { await deleteReading(r.id) } }
+        }
+    }
+
+    /// Guest results: someone else's strips, kept until deleted here (nothing deletes them automatically).
+    @ViewBuilder private func guestSection(_ s: UrineState) -> some View {
+        if let g = s.guest_readings, !g.isEmpty {
+            Section {
+                ForEach(g) { r in
+                    NavigationLink { UrineReadingView(readingID: r.id) } label: { row(r, s.pads) }
+                        .swipeActions { Button("Delete", role: .destructive) { deletingGuest = r } }
+                }
+            } header: { Text("Guest results") } footer: {
+                Text("Someone else's strips: not part of your data. Kept until you delete them (swipe left).")
+            }
+        }
+    }
+
+    private func deleteReading(_ id: Int) async {
+        do {
+            _ = try await API(creds: store.creds).rpc("app_urine_save", json: ["p": ["id": id, "delete": true]])
+            error = nil
+        } catch {
+            self.error = APIError.describe(error)
+        }
+        deletingGuest = nil
+        await load()
     }
 
     private func timer(_ s: Int) -> some View {
@@ -242,9 +293,10 @@ struct UrineView: View {
         }
         store.enqueuePhoto(["id": "app-photo-" + UUID().uuidString, "name": name, "kind": "photo",
                             "time": Fmt.iso(Date()), "photo": data.base64EncodedString()])
-        if name == "Urine Strip" { dippedAt = nil }
+        if name.hasPrefix("Urine Strip") { dippedAt = nil }
         message = name == "Urine Chart" ? "Chart photo sent: the PC stores its colours in a minute or two."
-                                        : "Strip photo sent: the PC reads it in a minute or two. Pull down to refresh."
+            : name == "Urine Strip Guest" ? "Guest strip sent: it shows under Guest results in a minute or two (not your data). Pull down to refresh."
+            : "Strip photo sent: the PC reads it in a minute or two. Pull down to refresh."
         Task {
             try? await Task.sleep(for: .seconds(4))
             await load()
@@ -278,13 +330,17 @@ struct UrineReadingView: View {
     @State private var error: String?
     @State private var askDelete = false
 
-    private var reading: UrineReading? { state?.readings.first { $0.id == readingID } }
+    private var reading: UrineReading? { state?.reading(readingID) }
 
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             if let r = reading, let s = state {
                 Section {
+                    if r.isGuest {
+                        Label("Guest test: not part of your data", systemImage: "person.badge.clock")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.purple)
+                    }
                     LabeledContent("Taken", value: r.date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? r.taken_at)
                     LabeledContent("Read", value: r.status == "done" ? UrineReading.methodText(r.method) : r.status)
                     if let e = r.error, r.status != "done" { Text(e).font(.caption).foregroundStyle(.red) }
@@ -300,7 +356,12 @@ struct UrineReadingView: View {
                     }
                 } header: { Text("Pads") } footer: { Text("Tap a pad to correct it.") }
                 Section {
+                    Button(r.isGuest ? "Mine after all: move it to my readings" : "Someone else's: make it a guest test") {
+                        Task { await save(["id": r.id, "guest": !r.isGuest]) }
+                    }
                     Button("Delete reading", role: .destructive) { askDelete = true }
+                } footer: {
+                    if r.isGuest { Text("Kept until you delete it; nothing deletes guest results automatically.") }
                 }
             }
         }

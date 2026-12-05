@@ -32,6 +32,9 @@ struct LogView: View {
                                 .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                         }
                     }
+                    // last night: hours vs the target and what the smart wake did, from the wake-up until noon or
+                    // until opened (LastNight.swift, public.app_last_night); always on the Sleep screen
+                    LastNightSection()
                     // heart flags without a symptom tap: night HR jump, HR high at rest, Apple notifications, ECG
                     // findings; nothing shows when there's nothing (HeartFlags.swift, public.app_heart_flags)
                     HeartFlagsSection()

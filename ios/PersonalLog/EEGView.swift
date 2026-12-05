@@ -42,6 +42,7 @@ struct EEGView: View {
                 LazyVStack(spacing: 14) {
                     if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                     statusCard
+                    EEGGuestCard(guest: guestLive, changed: { await loadLive() })   // EEGGuestViews.swift
                     if streaming {
                         contactCard
                         signalCard
@@ -51,6 +52,7 @@ struct EEGView: View {
                     }
                     BrainCheckCard(streaming: streaming)
                     BehaviorTaskCard(streaming: streaming)
+                    NBackCard(streaming: streaming)          // NBackView.swift
                     BrainGamesLinkCard()
                     EEGMoreCard()
                     sessionsCard
@@ -83,6 +85,8 @@ struct EEGView: View {
     // MARK: data
 
     private var streaming: Bool { live["streaming"] as? Bool ?? false }
+    /// the guest span that is on (someone else wears the band), from app_eeg_live
+    private var guestLive: [String: Any]? { live["guest"] as? [String: Any] }
 
     private func loadLive() async {
         do {
@@ -149,6 +153,7 @@ struct EEGView: View {
         let last = live["last_session"] as? [String: Any]
         let state = live["state"] as? String
         return Card(title: streaming ? "Headband connected" : "Headband not connected") {
+            if guestLive != nil { GuestBadge(text: "Guest wearing it").padding(.bottom, 4) }
             // the receiver's note: "Battery ..." (a warning when it says charge) and "Mode: ..." lines, "; "-separated
             ForEach(((live["note"] as? String) ?? "").components(separatedBy: "; ")
                         .filter { $0.hasPrefix("Battery") || $0.hasPrefix("Mode") }, id: \.self) { n in
@@ -752,6 +757,18 @@ struct EEGSessionView: View {
     @State private var error: String?
     @State private var loaded = false
     @State private var source = "live"
+    @State private var sel: Date?   // a finger on any of the session's charts
+
+    /// The scrubbed epoch's sigma / alpha / beta shares.
+    private func bandLines(_ t: Date, _ pts: [(Int, Date, String, Double)]) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        for (name, color) in [("Sigma", Color.purple), ("Alpha", Color.green), ("Beta", Color.orange)] {
+            if let p = Scrub.at(pts.filter { $0.2 == name }, t, within: 20, by: { $0.1 }) {
+                out.append(ScrubLine(name: name, value: String(format: "%.1f %%", p.3), color: color))
+            }
+        }
+        return out
+    }
 
     struct Ep: Identifiable {
         let id: Int
@@ -907,19 +924,28 @@ struct EEGSessionView: View {
             if rows.isEmpty {
                 Muted(text: "No epochs in this session.")
             } else {
-                Chart {
-                    ForEach(rows, id: \.0) { r in
-                        RectangleMark(xStart: .value("Start", r.1), xEnd: .value("End", r.1.addingTimeInterval(30)),
-                                      y: .value("Stage", r.2))
-                            .foregroundStyle(EEGSessionView.levelColor(r.2))
+                let hit = Scrub.nearest(rows, at: sel.map { $0.addingTimeInterval(-15) }, by: { $0.1 })
+                ChartBox("Hypnogram") { big in
+                    Chart {
+                        ForEach(rows, id: \.0) { r in
+                            RectangleMark(xStart: .value("Start", r.1), xEnd: .value("End", r.1.addingTimeInterval(30)),
+                                          y: .value("Stage", r.2))
+                                .foregroundStyle(EEGSessionView.levelColor(r.2))
+                        }
+                        if let h = hit {
+                            ScrubRule(x: h.1.addingTimeInterval(15), title: Scrub.time(h.1),
+                                      lines: [ScrubLine(name: "", value: h.2, color: EEGSessionView.levelColor(h.2))])
+                        }
                     }
+                    .chartYScale(domain: EEGSessionView.levels)
+                    .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.hour().minute())
+                    } }
+                    .chartXSelection(value: $sel)
+                    .sensoryFeedback(.selection, trigger: hit?.1)
+                    .frame(height: big ? nil : 170)
                 }
-                .chartYScale(domain: EEGSessionView.levels)
-                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.hour().minute())
-                } }
-                .frame(height: 170)
             }
         }
     }
@@ -937,33 +963,47 @@ struct EEGSessionView: View {
             if clean.isEmpty {
                 Muted(text: "No clean epochs to chart.")
             } else {
-                SubHeader(text: "Delta (slow waves, deep sleep)")
-                Chart {
-                    ForEach(delta, id: \.0) { p in
-                        LineMark(x: .value("Time", p.1), y: .value("%", p.2))
-                            .foregroundStyle(Color.indigo)
+                let dHit = Scrub.nearest(delta, at: sel, by: { $0.1 })
+                let bHit = Scrub.nearest(pts, at: sel, by: { $0.1 })?.1
+                ChartBox("Band shares") { big in
+                    SubHeader(text: "Delta (slow waves, deep sleep)")
+                    Chart {
+                        ForEach(delta, id: \.0) { p in
+                            LineMark(x: .value("Time", p.1), y: .value("%", p.2))
+                                .foregroundStyle(Color.indigo)
+                        }
+                        if let h = dHit {
+                            ScrubRule(x: h.1, title: Scrub.time(h.1),
+                                      lines: [ScrubLine(name: "Delta", value: String(format: "%.1f %%", h.2), color: Color.indigo)])
+                        }
                     }
-                }
-                .chartYScale(domain: .automatic(includesZero: false))
-                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.hour().minute())
-                } }
-                .frame(height: 110)
-                SubHeader(text: "Sigma (spindles), alpha (relaxed, eyes closed), beta (alert)")
-                Chart {
-                    ForEach(pts, id: \.0) { p in
-                        LineMark(x: .value("Time", p.1), y: .value("%", p.3), series: .value("Band", p.2))
-                            .foregroundStyle(by: .value("Band", p.2))
+                    .chartYScale(domain: .automatic(includesZero: false))
+                    .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.hour().minute())
+                    } }
+                    .chartXSelection(value: $sel)
+                    .sensoryFeedback(.selection, trigger: dHit?.1)
+                    .frame(height: big ? nil : 110)
+                    SubHeader(text: "Sigma (spindles), alpha (relaxed, eyes closed), beta (alert)")
+                    Chart {
+                        ForEach(pts, id: \.0) { p in
+                            LineMark(x: .value("Time", p.1), y: .value("%", p.3), series: .value("Band", p.2))
+                                .foregroundStyle(by: .value("Band", p.2))
+                        }
+                        if let t = bHit {
+                            ScrubRule(x: t, title: Scrub.time(t), lines: bandLines(t, pts))
+                        }
                     }
+                    .chartForegroundStyleScale(domain: ["Sigma", "Alpha", "Beta"], range: [Color.purple, Color.green, Color.orange])
+                    .chartLegend(position: .bottom)
+                    .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.hour().minute())
+                    } }
+                    .chartXSelection(value: $sel)
+                    .frame(height: big ? nil : 150)
                 }
-                .chartForegroundStyleScale(domain: ["Sigma", "Alpha", "Beta"], range: [Color.purple, Color.green, Color.orange])
-                .chartLegend(position: .bottom)
-                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.hour().minute())
-                } }
-                .frame(height: 150)
             }
         }
     }
@@ -1001,6 +1041,9 @@ struct EEGLinkCard: View {
         let streaming = live["streaming"] as? Bool ?? false
         let last = live["last_session"] as? [String: Any]
         Card(title: "EEG headband") {
+            if let g = live["guest"] as? [String: Any] {
+                HStack(spacing: 6) { GuestBadge(); Muted(text: EEGGuest.line(g)) }.padding(.bottom, 4)
+            }
             NavigationLink {
                 EEGView()
             } label: {

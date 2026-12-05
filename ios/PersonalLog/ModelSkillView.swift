@@ -112,7 +112,7 @@ struct ModelSkillSeriesView: View {
         return out
     }
 
-    private func fmt(_ v: Double) -> String {
+    static func fmt(_ v: Double) -> String {
         abs(v) >= 100 ? String(format: "%.0f", v) : abs(v) >= 1 ? String(format: "%.2f", v) : String(format: "%.3f", v)
     }
 
@@ -125,26 +125,12 @@ struct ModelSkillSeriesView: View {
                 Text(scope.isEmpty ? metric : scope + " · " + metric).font(.subheadline).lineLimit(2)
                 Spacer()
                 if let last = pts.last {
-                    Text(fmt(last.v) + (last.lo != nil && last.hi != nil ? " (\(fmt(last.lo!)) to \(fmt(last.hi!)))" : ""))
+                    Text(Self.fmt(last.v) + (last.lo != nil && last.hi != nil ? " (\(Self.fmt(last.lo!)) to \(Self.fmt(last.hi!)))" : ""))
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
             if pts.count > 1 {
-                Chart {
-                    ForEach(pts) { p in
-                        if let lo = p.lo, let hi = p.hi {
-                            AreaMark(x: .value("Day", p.at), yStart: .value("Low", lo), yEnd: .value("High", hi))
-                                .foregroundStyle(Theme.accent.opacity(0.15))
-                        }
-                        LineMark(x: .value("Day", p.at), y: .value("Value", p.v))
-                            .foregroundStyle(Theme.accent)
-                        PointMark(x: .value("Day", p.at), y: .value("Value", p.v))
-                            .symbolSize(14).foregroundStyle(Theme.accent)
-                    }
-                }
-                .chartYScale(domain: .automatic(includesZero: false))
-                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
-                .frame(height: 90)
+                SkillSeriesChart(pts: pts)
             } else if let p = pts.first {
                 Text("One run so far, " + p.at.formatted(.dateTime.month(.abbreviated).day()))
                     .font(.caption2).foregroundStyle(.secondary)
@@ -162,5 +148,47 @@ struct ModelSkillSeriesView: View {
             self.error = error.localizedDescription
         }
         loaded = true
+    }
+}
+
+/// One series' small chart in the list: a finger reads a run's value (and interval) and date; the expand button opens
+/// it full screen.
+struct SkillSeriesChart: View {
+    let pts: [ModelSkillSeriesView.Pt]
+    @State private var sel: Date?
+
+    private func lines(_ p: ModelSkillSeriesView.Pt) -> [ScrubLine] {
+        var out = [ScrubLine(name: "", value: ModelSkillSeriesView.fmt(p.v))]
+        if let lo = p.lo, let hi = p.hi {
+            out.append(ScrubLine(name: "interval", value: ModelSkillSeriesView.fmt(lo) + " to " + ModelSkillSeriesView.fmt(hi),
+                                 color: Theme.accent.opacity(0.3)))
+        }
+        return out
+    }
+
+    var body: some View {
+        let hit = Scrub.nearest(pts, at: sel, by: { $0.at })
+        ChartBox("Model skill") { big in
+            Chart {
+                ForEach(pts) { p in
+                    if let lo = p.lo, let hi = p.hi {
+                        AreaMark(x: .value("Day", p.at), yStart: .value("Low", lo), yEnd: .value("High", hi))
+                            .foregroundStyle(Theme.accent.opacity(0.15))
+                    }
+                    LineMark(x: .value("Day", p.at), y: .value("Value", p.v))
+                        .foregroundStyle(Theme.accent)
+                    PointMark(x: .value("Day", p.at), y: .value("Value", p.v))
+                        .symbolSize(14).foregroundStyle(Theme.accent)
+                }
+                if let h = hit {
+                    ScrubRule(x: h.at, title: Scrub.day(h.at), lines: lines(h))
+                }
+            }
+            .chartYScale(domain: .automatic(includesZero: false))
+            .chartXAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
+            .chartXSelection(value: $sel)
+            .sensoryFeedback(.selection, trigger: hit?.at)
+            .frame(height: big ? nil : 90)
+        }
     }
 }

@@ -220,6 +220,8 @@ struct ECGDetailView: View {
     @State private var rec: ECGRecording?
     @State private var error: String?
     @State private var lead = "All"
+    @State private var rrSel: Double?     // a finger on the beat-to-beat chart (s along the strip)
+    @State private var beatSel: Double?   // a finger on the median beat (ms from the R wave)
     @State private var logging = false
     @State private var editing: LoggedEvent?
 
@@ -395,34 +397,70 @@ struct ECGDetailView: View {
         let pts: [(Double, Double, String)] = zip(zip(b.t, b.rr), b.label).compactMap { p, l in
             p.1.map { (p.0, $0, l) }
         }
+        let hit = Scrub.nearestX(pts, at: rrSel, by: { $0.0 })
         return Card(title: "Beat to beat", intro: "Each beat's RR interval (ms) along the strip.") {
-            Chart {
-                ForEach(Array(pts.enumerated()), id: \.offset) { _, p in
-                    LineMark(x: .value("s", p.0), y: .value("RR", p.1)).foregroundStyle(Theme.muted.opacity(0.5))
-                    PointMark(x: .value("s", p.0), y: .value("RR", p.1))
-                        .foregroundStyle(ECGStrip.color(p.2) ?? Theme.accent)
-                        .symbolSize(p.2 == "N" ? 14 : 40)
+            ChartBox("Beat to beat") { big in
+                Chart {
+                    ForEach(Array(pts.enumerated()), id: \.offset) { _, p in
+                        LineMark(x: .value("s", p.0), y: .value("RR", p.1)).foregroundStyle(Theme.muted.opacity(0.5))
+                        PointMark(x: .value("s", p.0), y: .value("RR", p.1))
+                            .foregroundStyle(ECGStrip.color(p.2) ?? Theme.accent)
+                            .symbolSize(p.2 == "N" ? 14 : 40)
+                    }
+                    if let h = hit {
+                        ScrubRule(x: h.0, title: String(format: "%.1f s into the strip", h.0),
+                                  lines: [ScrubLine(name: "RR", value: Self.rrText(h.1, h.2), color: ECGStrip.color(h.2) ?? Theme.accent)])
+                    }
                 }
+                .chartXAxisLabel("s")
+                .chartXSelection(value: $rrSel)
+                .sensoryFeedback(.selection, trigger: hit?.0)
+                .frame(height: big ? nil : 160)
             }
-            .chartXAxisLabel("s")
-            .frame(height: 160)
         }
+    }
+
+    /// "812 ms · 74 bpm" (and the beat's label when it isn't a normal beat).
+    static func rrText(_ rr: Double, _ label: String) -> String {
+        var t = String(format: "%.0f ms", rr)
+        t += " · " + String(format: "%.0f bpm", 60000 / max(rr, 1))
+        if label != "N" { t += " · " + label }
+        return t
+    }
+
+    /// Each lead's value at one template sample.
+    static func beatLines(_ series: [(String, [Double])], _ i: Int) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        for s in series where i >= 0 && i < s.1.count {
+            out.append(ScrubLine(name: "Lead " + s.0, value: String(format: "%.0f µV", s.1[i]), color: Theme.muted))
+        }
+        return out
     }
 
     private func medianBeatCard(_ t: ECGTemplate, _ a: ECGAnalysis) -> some View {
         let series: [(String, [Double])] = [("I", t.I), ("II", t.II), ("III", t.III)].compactMap { n, v in v.map { (n, $0) } }
+        // the scrub snaps to the template's samples
+        let hitI: Int? = beatSel.map { ms in Int((ms / 1000 * t.fs + Double(t.r_at)).rounded()) }
+        let hitMs: Double? = hitI.map { (Double($0) - Double(t.r_at)) / t.fs * 1000 }
         return Card(title: "Median beat", intro: "The typical beat (ms from the R wave).") {
-            Chart {
-                ForEach(series, id: \.0) { s in
-                    ForEach(Array(s.1.enumerated()), id: \.offset) { i, v in
-                        LineMark(x: .value("ms", (Double(i) - Double(t.r_at)) / t.fs * 1000), y: .value("uV", v),
-                                 series: .value("lead", s.0))
-                            .foregroundStyle(by: .value("lead", s.0))
+            ChartBox("Median beat") { big in
+                Chart {
+                    ForEach(series, id: \.0) { s in
+                        ForEach(Array(s.1.enumerated()), id: \.offset) { i, v in
+                            LineMark(x: .value("ms", (Double(i) - Double(t.r_at)) / t.fs * 1000), y: .value("uV", v),
+                                     series: .value("lead", s.0))
+                                .foregroundStyle(by: .value("lead", s.0))
+                        }
+                    }
+                    if let i = hitI, let ms = hitMs {
+                        ScrubRule(x: ms, title: String(format: "%+.0f ms from the R wave", ms), lines: Self.beatLines(series, i))
                     }
                 }
+                .chartXAxisLabel("ms")
+                .chartXSelection(value: $beatSel)
+                .sensoryFeedback(.selection, trigger: hitI)
+                .frame(height: big ? nil : 180)
             }
-            .chartXAxisLabel("ms")
-            .frame(height: 180)
         }
     }
 
@@ -607,8 +645,12 @@ struct SymptomLogSheet: View {
 struct ECGTrendSection: View {
     @EnvironmentObject var store: Store
     @State private var data: [String: Any] = [:]
+    @State private var sel: Date?   // a finger on the scans chart
 
     private struct Pt: Identifiable { let id: Int; let at: Date; let hr: Double; let dose: String }
+
+    private static let doseColors: [String: Color] = ["Before / within 1 h": .blue, "1 h+ after": .orange, "No dose": .green,
+                                                      "Not logged": .gray]
 
     private var points: [Pt] {
         (data["points"] as? [[String: Any]] ?? []).enumerated().compactMap { (i: Int, p: [String: Any]) -> Pt? in
@@ -636,18 +678,27 @@ struct ECGTrendSection: View {
                         Text("\(Int((share * 100).rounded())) % of \(n) Body Scans over 100 bpm (median \(fmt(data["median"])))")
                             .font(.subheadline.weight(.semibold))
                     }
+                    let pts = points
+                    let hit = Scrub.nearest(pts, at: sel, by: { $0.at })
                     Chart {
                         RuleMark(y: .value("100 bpm", 100)).foregroundStyle(Color.gray.opacity(0.6))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        ForEach(points) { p in
+                        ForEach(pts) { p in
                             PointMark(x: .value("Day", p.at), y: .value("bpm", p.hr))
                                 .foregroundStyle(by: .value("Dose", p.dose))
                                 .symbolSize(30)
+                        }
+                        if let h = hit {
+                            ScrubRule(x: h.at, title: Scrub.dayTime(h.at),
+                                      lines: [ScrubLine(name: h.dose, value: String(format: "%.0f bpm", h.hr),
+                                                        color: Self.doseColors[h.dose] ?? Color.gray)])
                         }
                     }
                     .chartForegroundStyleScale(domain: ["Before / within 1 h", "1 h+ after", "No dose", "Not logged"],
                                                range: [Color.blue, Color.orange, Color.green, Color.gray])
                     .chartLegend(position: .bottom)
+                    .chartXSelection(value: $sel)
+                    .sensoryFeedback(.selection, trigger: hit?.at)
                     .frame(height: 170)
                 }
                 .padding(.vertical, 4)

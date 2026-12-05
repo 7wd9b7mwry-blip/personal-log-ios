@@ -598,7 +598,12 @@ struct BehaviorTaskCard: View {
         .task { await load() }
         .fullScreenCover(isPresented: $running, onDismiss: { Task { await load() } }) {
             if let start {
-                BehaviorTaskRunView(start: start) { running = false }
+                OpticsGate(what: "behavior task", cancel: {
+                    running = false
+                    Task { _ = try? await API(creds: store.creds).rpc("app_eeg_task_cancel", json: ["p_id": EEGView.int(start["id"])]) }
+                }) {
+                    BehaviorTaskRunView(start: start) { running = false }
+                }
             }
         }
     }
@@ -1023,7 +1028,7 @@ struct BehaviorMeasureCard: View {
             if pts.isEmpty {
                 Muted(text: "No value yet.")
             } else {
-                BehaviorPointsChart(points: pts, title: measure.title)
+                BehaviorPointsChart(points: pts, title: measure.title, unit: measure.unit)
                 ForEach(BehaviorMeasureCard.lines(info, measure, summary), id: \.self) { line in
                     Muted(text: line).padding(.top, 3)
                 }
@@ -1111,26 +1116,49 @@ struct BehaviorMeasureCard: View {
 struct BehaviorPointsChart: View {
     let points: [BehaviorMeasureCard.Point]
     let title: String
+    var unit = ""
+    @State private var sel: Date?   // a finger on the chart
+
+    private func text(_ v: Double) -> String {
+        let n = abs(v) >= 100 ? String(format: "%.0f", v) : abs(v) >= 10 ? String(format: "%.1f", v) : String(format: "%.2f", v)
+        return unit.isEmpty ? n : n + " " + unit
+    }
+
+    private func lines(_ p: BehaviorMeasureCard.Point) -> [ScrubLine] {
+        var out = [ScrubLine(name: p.warmup ? "warm-up" : "", value: text(p.value), color: p.warmup ? Theme.muted : Theme.accent)]
+        if let lo = p.lo, let hi = p.hi {
+            out.append(ScrubLine(name: "interval", value: text(lo) + " to " + text(hi), color: Theme.accent.opacity(0.3)))
+        }
+        return out
+    }
 
     var body: some View {
-        Chart {
-            ForEach(points) { p in
-                if let lo = p.lo, let hi = p.hi {
-                    RuleMark(x: .value("Date", p.at), yStart: .value("Low", lo), yEnd: .value("High", hi))
-                        .foregroundStyle(Theme.accent.opacity(0.3))
+        let hit = Scrub.nearest(points, at: sel, by: { $0.at })
+        ChartBox(title) { big in
+            Chart {
+                ForEach(points) { p in
+                    if let lo = p.lo, let hi = p.hi {
+                        RuleMark(x: .value("Date", p.at), yStart: .value("Low", lo), yEnd: .value("High", hi))
+                            .foregroundStyle(Theme.accent.opacity(0.3))
+                    }
+                    PointMark(x: .value("Date", p.at), y: .value(title, p.value))
+                        .foregroundStyle(p.warmup ? Theme.muted : Theme.accent)
+                        .symbolSize(p.warmup ? 25 : 45)
                 }
-                PointMark(x: .value("Date", p.at), y: .value(title, p.value))
-                    .foregroundStyle(p.warmup ? Theme.muted : Theme.accent)
-                    .symbolSize(p.warmup ? 25 : 45)
+                if let h = hit {
+                    ScrubRule(x: h.at, title: Scrub.dayTime(h.at), lines: lines(h))
+                }
             }
-        }
-        .chartYScale(domain: .automatic(includesZero: false))
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                AxisGridLine()
-                AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+            .chartYScale(domain: .automatic(includesZero: false))
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                }
             }
+            .chartXSelection(value: $sel)
+            .sensoryFeedback(.selection, trigger: hit?.at)
+            .frame(height: big ? nil : 130)
         }
-        .frame(height: 130)
     }
 }

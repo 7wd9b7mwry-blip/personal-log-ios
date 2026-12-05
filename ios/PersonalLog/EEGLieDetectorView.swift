@@ -43,7 +43,9 @@ struct LieDetectorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .fullScreenCover(isPresented: $playing, onDismiss: { Task { await load() } }) {
-            LiePlayView(mode: mode, count: Int(count) ?? 14, friendGuess: friendGuess == "yes") { playing = false }
+            OpticsGate(what: "lie detector", cancel: { playing = false }) {
+                LiePlayView(mode: mode, count: Int(count) ?? 14, friendGuess: friendGuess == "yes") { playing = false }
+            }
         }
     }
 

@@ -291,6 +291,7 @@ struct TodayCurvesView: View {
 struct CaffeineCurveCard: View {
     let d: TodayCurves
     let caf: TodayCurves.Drug
+    @State private var sel: Date?   // a finger on the chart
 
     private var headline: String {
         var parts: [String] = []
@@ -303,33 +304,55 @@ struct CaffeineCurveCard: View {
         let pts = d.points(caf.values)
         let top = pts.map(\.v).max() ?? 0
         let thr = caf.threshold ?? 50
+        let hit = Scrub.nearest(pts, at: sel, by: { $0.t })
         Card(title: "Caffeine",
              intro: "Caffeine in your body from what you logged, halved every \(Fmt.num(caf.halfLife)) h: the same model as Tonight's sleep. The dashed line is \(Int(thr)) mg at bed, above which your nights had less deep sleep.") {
             Text(headline).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-            Chart {
-                ForEach(pts) { p in
-                    AreaMark(x: .value("Time", p.t), y: .value("mg", p.v))
-                        .foregroundStyle(Color.brown.opacity(0.2))
+            ChartBox("Caffeine") { big in
+                Chart {
+                    ForEach(pts) { p in
+                        AreaMark(x: .value("Time", p.t), y: .value("mg", p.v))
+                            .foregroundStyle(Color.brown.opacity(0.2))
+                    }
+                    ForEach(pts) { p in
+                        LineMark(x: .value("Time", p.t), y: .value("mg", p.v))
+                            .foregroundStyle(Color.brown)
+                    }
+                    if top >= thr / 2 {
+                        RuleMark(y: .value("At bed", thr))
+                            .foregroundStyle(Color.orange.opacity(0.6))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    }
+                    d.markers()
+                    if let hit {
+                        ScrubRule(x: hit.t, title: Scrub.time(hit.t),
+                                  lines: [ScrubLine(name: "Caffeine", value: "\(Int(hit.v.rounded())) mg", color: Color.brown)])
+                    }
                 }
-                ForEach(pts) { p in
-                    LineMark(x: .value("Time", p.t), y: .value("mg", p.v))
-                        .foregroundStyle(Color.brown)
-                }
-                if top >= thr / 2 {
-                    RuleMark(y: .value("At bed", thr))
-                        .foregroundStyle(Color.orange.opacity(0.6))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                }
-                d.markers()
+                .modifier(DayAxis(d: d))
+                .chartXSelection(value: $sel)
+                .sensoryFeedback(.selection, trigger: hit?.t)
+                .frame(height: big ? nil : 140)
             }
-            .modifier(DayAxis(d: d))
-            .frame(height: 140)
         }
     }
 }
 
 struct MedsCurveCard: View {
     let d: TodayCurves
+    @State private var sel: Date?   // a finger on the chart
+
+    /// Each medication at a time: the amount and its share of one dose's peak.
+    private func tipLines(_ t: Date) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        for m in d.meds where m.onePeak > 0 {
+            if let v = d.value(m.values, at: t) {
+                out.append(ScrubLine(name: m.short, value: m.text(v) + " (" + String(format: "%.0f", v / m.onePeak * 100) + " %)",
+                                     color: Theme.muted))
+            }
+        }
+        return out
+    }
 
     private func line(_ m: TodayCurves.Drug) -> String {
         var parts: [String] = []
@@ -355,29 +378,37 @@ struct MedsCurveCard: View {
     var body: some View {
         let pts = d.medPoints()
         let bands = d.medBands()
+        let hitT = Scrub.nearest(pts, at: sel, by: { $0.t })?.t
         Card(title: "Medications",
              intro: "How much of each is in your body, as a share of one usual dose's peak (100 %), from the logged doses and each drug's half-life and time to peak: the same model as the nightly at-bedtime and at-wake numbers. Shaded: the same doses across the published half-life range.") {
             ForEach(d.meds) { m in
                 Text(line(m)).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
             }
-            Chart {
-                ForEach(bands) { b in
-                    AreaMark(x: .value("Time", b.t), yStart: .value("Low", b.lo), yEnd: .value("High", b.hi))
-                        .foregroundStyle(by: .value("Drug", b.series))
-                        .opacity(0.18)
+            ChartBox("Medications") { big in
+                Chart {
+                    ForEach(bands) { b in
+                        AreaMark(x: .value("Time", b.t), yStart: .value("Low", b.lo), yEnd: .value("High", b.hi))
+                            .foregroundStyle(by: .value("Drug", b.series))
+                            .opacity(0.18)
+                    }
+                    ForEach(pts) { p in
+                        LineMark(x: .value("Time", p.t), y: .value("% of a dose's peak", p.v), series: .value("Drug", p.series))
+                            .foregroundStyle(by: .value("Drug", p.series))
+                    }
+                    RuleMark(y: .value("One dose's peak", 100))
+                        .foregroundStyle(Theme.muted.opacity(0.4))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    d.markers()
+                    if let t = hitT {
+                        ScrubRule(x: t, title: Scrub.time(t), lines: tipLines(t))
+                    }
                 }
-                ForEach(pts) { p in
-                    LineMark(x: .value("Time", p.t), y: .value("% of a dose's peak", p.v), series: .value("Drug", p.series))
-                        .foregroundStyle(by: .value("Drug", p.series))
-                }
-                RuleMark(y: .value("One dose's peak", 100))
-                    .foregroundStyle(Theme.muted.opacity(0.4))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                d.markers()
+                .modifier(DayAxis(d: d))
+                .chartXSelection(value: $sel)
+                .sensoryFeedback(.selection, trigger: hitT)
+                .chartLegend(position: .bottom)
+                .frame(height: big ? nil : 170)
             }
-            .modifier(DayAxis(d: d))
-            .chartLegend(position: .bottom)
-            .frame(height: 170)
             .padding(.top, 6)
             Text(sources).font(.system(size: 11)).foregroundStyle(Theme.muted).padding(.top, 6)
         }
@@ -386,6 +417,27 @@ struct MedsCurveCard: View {
 
 struct SleepPressureCard: View {
     let d: TodayCurves
+    @State private var sel: Date?   // a finger on the chart
+
+    /// The selection snapped to the 15-min grid.
+    private func snap(_ t: Date?) -> Date? {
+        guard let t, d.count > 0 else { return nil }
+        return d.time(min(max(d.index(t), 0), d.count - 1))
+    }
+
+    private func tipLines(_ t: Date) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        if let v = d.value(d.pressure, at: t) {
+            out.append(ScrubLine(name: "Pressure", value: String(format: "%.2f", v), color: Theme.accent))
+        }
+        if let v = d.value(d.pressureAwake, at: t) {
+            out.append(ScrubLine(name: "Staying up", value: String(format: "%.2f", v), color: Theme.accent.opacity(0.4)))
+        }
+        if let v = d.value(d.threshold, at: t) {
+            out.append(ScrubLine(name: "Threshold", value: String(format: "%.2f", v), color: Color.orange))
+        }
+        return out
+    }
 
     private var headline: String {
         guard let g = d.gate else { return "Sleep pressure stays under the threshold through the morning" }
@@ -414,47 +466,55 @@ struct SleepPressureCard: View {
         let aw = d.points(d.pressureAwake)
         let th = d.points(d.threshold)
         let gateY = d.gate.flatMap { d.value(d.pressureAwake, at: $0) }
+        let hitT = snap(sel)
         Card(title: "Sleep pressure",
              intro: "Sleep pressure (two-process model) builds while you're awake and drains while you sleep, from your Oura sleep and tonight's planned bed. The orange dashes are the body clock's sleep threshold: where pressure crosses it, sleep comes easiest. Faint dots: staying up.") {
             Text(headline).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-            Chart {
-                if let lo = d.onsetLo, let hi = d.onsetHi {
-                    RectangleMark(xStart: .value("From", d.start), xEnd: .value("To", d.end),
-                                  yStart: .value("Low", lo), yEnd: .value("High", hi))
-                        .foregroundStyle(Theme.accent.opacity(0.08))
+            ChartBox("Sleep pressure") { big in
+                Chart {
+                    if let lo = d.onsetLo, let hi = d.onsetHi {
+                        RectangleMark(xStart: .value("From", d.start), xEnd: .value("To", d.end),
+                                      yStart: .value("Low", lo), yEnd: .value("High", hi))
+                            .foregroundStyle(Theme.accent.opacity(0.08))
+                    }
+                    ForEach(th) { p in
+                        LineMark(x: .value("Time", p.t), y: .value("Level", p.v), series: .value("Line", "threshold"))
+                            .foregroundStyle(Color.orange)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    }
+                    ForEach(aw) { p in
+                        LineMark(x: .value("Time", p.t), y: .value("Level", p.v), series: .value("Line", "staying up"))
+                            .foregroundStyle(Theme.accent.opacity(0.4))
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
+                    }
+                    ForEach(s) { p in
+                        LineMark(x: .value("Time", p.t), y: .value("Level", p.v), series: .value("Line", "pressure"))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    if let g = d.gate, let y = gateY {
+                        PointMark(x: .value("Time", g), y: .value("Level", y))
+                            .foregroundStyle(Color.orange)
+                            .symbolSize(40)
+                    }
+                    if let m = d.dlmo, m >= d.start, m <= d.end {
+                        RuleMark(x: .value("Melatonin", m))
+                            .foregroundStyle(Color.purple.opacity(0.5))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                            .annotation(position: .bottom, alignment: .center) {
+                                Text("melatonin").font(.system(size: 10)).foregroundStyle(Theme.muted)
+                            }
+                    }
+                    d.markers()
+                    if let t = hitT {
+                        ScrubRule(x: t, title: Scrub.time(t), lines: tipLines(t))
+                    }
                 }
-                ForEach(th) { p in
-                    LineMark(x: .value("Time", p.t), y: .value("Level", p.v), series: .value("Line", "threshold"))
-                        .foregroundStyle(Color.orange)
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                }
-                ForEach(aw) { p in
-                    LineMark(x: .value("Time", p.t), y: .value("Level", p.v), series: .value("Line", "staying up"))
-                        .foregroundStyle(Theme.accent.opacity(0.4))
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
-                }
-                ForEach(s) { p in
-                    LineMark(x: .value("Time", p.t), y: .value("Level", p.v), series: .value("Line", "pressure"))
-                        .foregroundStyle(Theme.accent)
-                }
-                if let g = d.gate, let y = gateY {
-                    PointMark(x: .value("Time", g), y: .value("Level", y))
-                        .foregroundStyle(Color.orange)
-                        .symbolSize(40)
-                }
-                if let m = d.dlmo, m >= d.start, m <= d.end {
-                    RuleMark(x: .value("Melatonin", m))
-                        .foregroundStyle(Color.purple.opacity(0.5))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                        .annotation(position: .bottom, alignment: .center) {
-                            Text("melatonin").font(.system(size: 10)).foregroundStyle(Theme.muted)
-                        }
-                }
-                d.markers()
+                .modifier(DayAxis(d: d))
+                .chartXSelection(value: $sel)
+                .sensoryFeedback(.selection, trigger: hitT)
+                .chartYScale(domain: 0 ... 1)
+                .frame(height: big ? nil : 170)
             }
-            .modifier(DayAxis(d: d))
-            .chartYScale(domain: 0 ... 1)
-            .frame(height: 170)
             if let c = clockLine { Text(c).font(.system(size: 13)).foregroundStyle(Theme.sub).padding(.top, 6) }
             if let b = bandLine { Muted(text: b).padding(.top, 2) }
             Muted(text: "Checked on 101 past nights: pressure at bedtime predicted how fast you fell asleep, deep sleep and HRV no better than hours awake did, so read it as the day's shape. Daan, Beersma & Borbély 1984 (18.2 h build-up, 4.2 h drain).")
@@ -472,11 +532,31 @@ struct LoadPoint: Identifiable {
     let what: String
 }
 
-/// Workouts: Banister fitness-fatigue on cardio effort, the last 90 days.
+/// Workouts: Banister fitness-fatigue on cardio effort: the last 3 months shown, a year to scroll back through.
 struct TrainingLoadSection: View {
     @EnvironmentObject var store: Store
     @State private var days: [[String: Any]] = []
     @State private var loaded = false
+    @State private var span: ChartSpan = .quarter
+    @State private var sel: Date?      // a finger on either chart
+    @State private var picked: Date?   // the last day read (opens that day)
+
+    private static func whole(_ v: Double) -> String { String(Int(v.rounded())) }
+
+    /// The scrubbed day on the load chart: its load, fitness and fatigue.
+    private func loadLines(_ day: Date, _ loadPts: [LoadPoint], _ fit: [LoadPoint], _ fat: [LoadPoint]) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        if let p = Scrub.at(loadPts, day, within: 43200, by: { $0.day }) {
+            out.append(ScrubLine(name: "Load", value: Self.whole(p.v), color: Color.gray))
+        }
+        if let p = Scrub.at(fit, day, within: 43200, by: { $0.day }) {
+            out.append(ScrubLine(name: "Fitness", value: Self.whole(p.v), color: Color.blue))
+        }
+        if let p = Scrub.at(fat, day, within: 43200, by: { $0.day }) {
+            out.append(ScrubLine(name: "Fatigue", value: Self.whole(p.v), color: Color.orange))
+        }
+        return out
+    }
 
     private func series(_ key: String, _ what: String) -> [LoadPoint] {
         var out: [LoadPoint] = []
@@ -503,52 +583,76 @@ struct TrainingLoadSection: View {
         let fit = series("fitness", "Fitness (42 d)")
         let fat = series("fatigue", "Fatigue (7 d)")
         let form = series("form", "Form")
+        let opts = ChartSpan.options(fit.map(\.day))
+        let last = fit.last?.day
+        let hit = Scrub.nearest(fit, at: sel, by: { $0.day })
         Section {
             if fit.isEmpty {
                 Text(loaded ? "No cardio effort yet." : "Loading…").font(.footnote).foregroundStyle(.secondary)
             } else {
                 Text(headline).font(.subheadline)
-                Chart {
-                    ForEach(loadPts) { p in
-                        BarMark(x: .value("Day", p.day, unit: .day), y: .value("Load", p.v))
-                            .foregroundStyle(Color.gray.opacity(0.3))
+                ChartBox("Training load", span: $span, options: opts) { big in
+                    Chart {
+                        ForEach(loadPts) { p in
+                            BarMark(x: .value("Day", p.day, unit: .day), y: .value("Load", p.v))
+                                .foregroundStyle(Color.gray.opacity(0.3))
+                        }
+                        ForEach(fit) { p in
+                            LineMark(x: .value("Day", p.day), y: .value("Load", p.v), series: .value("Line", p.what))
+                                .foregroundStyle(by: .value("Line", p.what))
+                        }
+                        ForEach(fat) { p in
+                            LineMark(x: .value("Day", p.day), y: .value("Load", p.v), series: .value("Line", p.what))
+                                .foregroundStyle(by: .value("Line", p.what))
+                        }
+                        if let h = hit {
+                            ScrubRule(x: h.day, title: Scrub.day(h.day), lines: loadLines(h.day, loadPts, fit, fat))
+                        }
                     }
-                    ForEach(fit) { p in
-                        LineMark(x: .value("Day", p.day), y: .value("Load", p.v), series: .value("Line", p.what))
-                            .foregroundStyle(by: .value("Line", p.what))
+                    .chartForegroundStyleScale(domain: ["Fitness (42 d)", "Fatigue (7 d)"], range: [Color.blue, Color.orange])
+                    .chartLegend(position: .bottom)
+                    .chartXSelection(value: $sel)
+                    .sensoryFeedback(.selection, trigger: hit?.day)
+                    .chartWindow($span, options: opts, last: last)
+                    .frame(height: big ? nil : 170)
+                    Chart {
+                        ForEach(form) { p in
+                            AreaMark(x: .value("Day", p.day), y: .value("Form", p.v))
+                                .foregroundStyle(Color.green.opacity(0.25))
+                        }
+                        ForEach(form) { p in
+                            LineMark(x: .value("Day", p.day), y: .value("Form", p.v))
+                                .foregroundStyle(Color.green)
+                        }
+                        RuleMark(y: .value("Zero", 0)).foregroundStyle(Theme.muted.opacity(0.5))
+                        if let h = Scrub.nearest(form, at: sel, by: { $0.day }) {
+                            ScrubRule(x: h.day, title: Scrub.day(h.day),
+                                      lines: [ScrubLine(name: "Form", value: String(format: "%+.0f", h.v), color: Color.green)])
+                        }
                     }
-                    ForEach(fat) { p in
-                        LineMark(x: .value("Day", p.day), y: .value("Load", p.v), series: .value("Line", p.what))
-                            .foregroundStyle(by: .value("Line", p.what))
-                    }
+                    .chartYAxisLabel("Form")
+                    .chartXSelection(value: $sel)
+                    .chartWindow($span, options: opts, last: last)
+                    .frame(height: big ? 140 : 80)
                 }
-                .chartForegroundStyleScale(domain: ["Fitness (42 d)", "Fatigue (7 d)"], range: [Color.blue, Color.orange])
-                .chartLegend(position: .bottom)
-                .frame(height: 170)
-                Chart {
-                    ForEach(form) { p in
-                        AreaMark(x: .value("Day", p.day), y: .value("Form", p.v))
-                            .foregroundStyle(Color.green.opacity(0.25))
-                    }
-                    ForEach(form) { p in
-                        LineMark(x: .value("Day", p.day), y: .value("Form", p.v))
-                            .foregroundStyle(Color.green)
-                    }
-                    RuleMark(y: .value("Zero", 0)).foregroundStyle(Theme.muted.opacity(0.5))
+                if let t = picked {
+                    PickedDayLink(day: t, text: Scrub.day(t))
                 }
-                .chartYAxisLabel("Form")
-                .frame(height: 80)
             }
         } header: {
             Text("Training load")
         } footer: {
             Text("Cardio effort (TRIMP from heart rate: lifts, walks, workouts) as gray bars. Banister model: fitness = the 42-day weighted load, fatigue = the 7-day, form = fitness minus fatigue. On your first 101 nights neither predicted the next night's HRV, lowest heart rate or readiness (all within chance), so it tracks load, not recovery.")
         }
+        .onChange(of: sel) { _, t in
+            if let n = Scrub.nearest(fit, at: t, by: { $0.day }) { picked = n.day }
+        }
         .task { await load() }
     }
 
     private func load() async {
-        if let d = try? await API(creds: store.creds).rpc("app_training_load", json: ["p_days": 90]),
+        // a year: 3 months shown (as before), the rest a scroll back
+        if let d = try? await API(creds: store.creds).rpc("app_training_load", json: ["p_days": 365]),
            let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
             days = j["days"] as? [[String: Any]] ?? []
         }
@@ -599,6 +703,19 @@ struct BodyClockCard: View {
     let rows: [[String: Any]]
     let skill: [String: Any]
     let loaded: Bool
+    @State private var span: ChartSpan = .all
+    @State private var sel: Date?   // a finger on the chart
+
+    /// The scrubbed night: each series' clock time that night.
+    private func tipLines(_ day: Date, _ all: [[ClockPoint]]) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        for (i, pts) in all.enumerated() {
+            if let p = Scrub.at(pts, day, within: 43200, by: { $0.day }) {
+                out.append(ScrubLine(name: Self.names[i], value: ModelChart.clock(p.h), color: Self.colors[i]))
+            }
+        }
+        return out
+    }
 
     static let names = ["Melatonin onset (model)", "Temperature low (model)", "Sleep midpoint", "Heart-rate low (measured)"]
     static let colors: [Color] = [Color.purple, Theme.accent, Color.gray, Color.red]
@@ -649,47 +766,58 @@ struct BodyClockCard: View {
         let cbt = points("cbtmin_h", Self.names[1])
         let mid = points("mid_h", Self.names[2])
         let hr = points("hr_low_h", Self.names[3])
+        let dates = (dlmo + cbt + mid + hr).map(\.day)
+        let opts = ChartSpan.options(dates)
+        let hitDay = Scrub.nearest(dates, at: sel, by: { $0 })
         Card(title: "Body clock",
              intro: "A light-driven body-clock model (Forger, Jewett & Kronauer 1999) from the light you probably saw (room sensors, phone in bed, daylight when away) gives melatonin onset and the body-temperature low each night. Your heart-rate low point and sleep midpoint are the measured checks.") {
             if dlmo.isEmpty {
                 Muted(text: loaded ? "No body-clock nights yet." : "Loading…")
             } else {
                 Text(headline).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                Chart {
-                    ForEach(dlmo) { p in
-                        LineMark(x: .value("Night", p.day), y: .value("Clock", p.h), series: .value("Series", p.what))
-                            .foregroundStyle(by: .value("Series", p.what))
+                ChartBox("Body clock", span: $span, options: opts) { big in
+                    Chart {
+                        ForEach(dlmo) { p in
+                            LineMark(x: .value("Night", p.day), y: .value("Clock", p.h), series: .value("Series", p.what))
+                                .foregroundStyle(by: .value("Series", p.what))
+                        }
+                        ForEach(cbt) { p in
+                            LineMark(x: .value("Night", p.day), y: .value("Clock", p.h), series: .value("Series", p.what))
+                                .foregroundStyle(by: .value("Series", p.what))
+                        }
+                        ForEach(mid) { p in
+                            PointMark(x: .value("Night", p.day), y: .value("Clock", p.h))
+                                .foregroundStyle(by: .value("Series", p.what))
+                                .symbolSize(12)
+                        }
+                        ForEach(hr) { p in
+                            PointMark(x: .value("Night", p.day), y: .value("Clock", p.h))
+                                .foregroundStyle(by: .value("Series", p.what))
+                                .symbolSize(12)
+                        }
+                        if let d = hitDay {
+                            ScrubRule(x: d, title: Scrub.day(d), lines: tipLines(d, [dlmo, cbt, mid, hr]))
+                        }
                     }
-                    ForEach(cbt) { p in
-                        LineMark(x: .value("Night", p.day), y: .value("Clock", p.h), series: .value("Series", p.what))
-                            .foregroundStyle(by: .value("Series", p.what))
+                    .chartForegroundStyleScale(domain: Self.names, range: Self.colors)
+                    .chartYAxis {
+                        AxisMarks(values: [-4.0, 0.0, 4.0, 8.0]) { v in
+                            AxisGridLine()
+                            AxisValueLabel { Text(ModelChart.clock(v.as(Double.self) ?? 0)) }
+                        }
                     }
-                    ForEach(mid) { p in
-                        PointMark(x: .value("Night", p.day), y: .value("Clock", p.h))
-                            .foregroundStyle(by: .value("Series", p.what))
-                            .symbolSize(12)
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                            AxisGridLine()
+                            AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                        }
                     }
-                    ForEach(hr) { p in
-                        PointMark(x: .value("Night", p.day), y: .value("Clock", p.h))
-                            .foregroundStyle(by: .value("Series", p.what))
-                            .symbolSize(12)
-                    }
+                    .chartLegend(position: .bottom)
+                    .chartXSelection(value: $sel)
+                    .sensoryFeedback(.selection, trigger: hitDay)
+                    .chartWindow($span, options: opts, last: dates.max())
+                    .frame(height: big ? nil : 200)
                 }
-                .chartForegroundStyleScale(domain: Self.names, range: Self.colors)
-                .chartYAxis {
-                    AxisMarks(values: [-4.0, 0.0, 4.0, 8.0]) { v in
-                        AxisGridLine()
-                        AxisValueLabel { Text(ModelChart.clock(v.as(Double.self) ?? 0)) }
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                    }
-                }
-                .chartLegend(position: .bottom)
-                .frame(height: 200)
                 if !skillText.isEmpty { Muted(text: skillText).padding(.top, 6) }
             }
         }
@@ -700,6 +828,8 @@ struct BedroomCard: View {
     let rows: [[String: Any]]
     let skill: [String: Any]
     let loaded: Bool
+    @State private var span: ChartSpan = .all
+    @State private var sel: Date?   // a finger on the chart
 
     private func points(_ key: String) -> [TimePoint] {
         var out: [TimePoint] = []
@@ -765,6 +895,15 @@ struct BedroomCard: View {
         return s + "."
     }
 
+    /// The scrubbed night: the research cost and the fitted one, in sleep-efficiency points.
+    private func bedroomLines(_ h: TimePoint, _ fitted: [TimePoint]) -> [ScrubLine] {
+        var out = [ScrubLine(name: "Research", value: String(format: "%.1f pts", h.v), color: Color.teal)]
+        if let f = Scrub.at(fitted, h.t, within: 43200, by: { $0.t }) {
+            out.append(ScrubLine(name: "Fitted", value: String(format: "%.1f pts", f.v), color: Theme.accent))
+        }
+        return out
+    }
+
     private var skillText: String? {
         let f = skill["efficiency"] as? [String: Any] ?? [:]
         let r = skill["efficiency_research"] as? [String: Any] ?? [:]
@@ -779,29 +918,39 @@ struct BedroomCard: View {
     var body: some View {
         let research = points("research")
         let fitted = points("fitted")
+        let opts = ChartSpan.options(research.map(\.t))
+        let hit = Scrub.nearest(research, at: sel, by: { $0.t })
         Card(title: "Bedroom",
              intro: "What the bedroom cost each night in points of sleep efficiency, from temperature, humidity, CO2, light, noise and particles with research dose-response weights (bars); the line uses weights moved by your own nights.") {
             if research.isEmpty {
                 Muted(text: loaded ? "No bedroom nights yet." : "Loading…")
             } else {
                 if let l = lastNight { Text(l).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text) }
-                Chart {
-                    ForEach(research) { p in
-                        BarMark(x: .value("Night", p.t, unit: .day), y: .value("Efficiency points", p.v))
-                            .foregroundStyle(Color.teal.opacity(0.55))
+                ChartBox("Bedroom", span: $span, options: opts) { big in
+                    Chart {
+                        ForEach(research) { p in
+                            BarMark(x: .value("Night", p.t, unit: .day), y: .value("Efficiency points", p.v))
+                                .foregroundStyle(Color.teal.opacity(0.55))
+                        }
+                        ForEach(fitted) { p in
+                            LineMark(x: .value("Night", p.t), y: .value("Efficiency points", p.v))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        if let h = hit {
+                            ScrubRule(x: h.t, title: "Night of " + Scrub.day(h.t), lines: bedroomLines(h, fitted))
+                        }
                     }
-                    ForEach(fitted) { p in
-                        LineMark(x: .value("Night", p.t), y: .value("Efficiency points", p.v))
-                            .foregroundStyle(Theme.accent)
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                            AxisGridLine()
+                            AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+                        }
                     }
+                    .chartXSelection(value: $sel)
+                    .sensoryFeedback(.selection, trigger: hit?.t)
+                    .chartWindow($span, options: opts, last: research.last?.t)
+                    .frame(height: big ? nil : 150)
                 }
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel(format: .dateTime.month(.abbreviated).day())
-                    }
-                }
-                .frame(height: 150)
                 .padding(.top, 6)
                 if let t = skillText { Muted(text: t).padding(.top, 6) }
             }
@@ -811,7 +960,9 @@ struct BedroomCard: View {
 
 // MARK: - Energy and weight (Food)
 
-/// Food > Burn and weight trend: the TDEE model over 120 days.
+/// Food > Burn and weight trend: the TDEE model, the last 120 days shown (as before) and a year to scroll back
+/// through; a finger on any chart reads that day on all of them (burn +- SD, logged intake, the difference, weight
+/// trend vs the scale), and the last day read opens that day.
 struct EnergyTrendView: View {
     @EnvironmentObject var store: Store
     @State private var rows: [[String: Any]] = []
@@ -819,8 +970,89 @@ struct EnergyTrendView: View {
     @State private var density: String?
     @State private var error: String?
     @State private var loaded = false
+    @State private var span: ChartSpan = .fourMonths
+    @State private var sel: Date?       // a finger on any of the charts
+    @State private var picked: Date?    // the last day read
+    @State private var netMode = "daily"   // the balance card: each day, or the running total over the range
 
     private static let lb = 2.20462
+    private static let spans: [ChartSpan] = [.month, .quarter, .fourMonths, .year, .all]
+
+    /// One day of the model with everything the charts show (weights in lb).
+    private struct EDay {
+        let t: Date
+        let burn: Double?
+        let sd: Double?
+        let intake: Double?
+        let trend: Double?
+        let scale: Double?
+    }
+
+    /// Logged intake minus the typical burn on one day, and the running total from the range's first day.
+    private struct Net: Identifiable {
+        let id: Int
+        let t: Date
+        let v: Double
+        let total: Double
+    }
+
+    private func eDays() -> [EDay] {
+        var out: [EDay] = []
+        for r in rows {
+            guard let d = ModelChart.day(r["day"]) else { continue }
+            out.append(EDay(t: d, burn: ModelChart.num(r["baseline"]), sd: ModelChart.num(r["sd"]),
+                            intake: ModelChart.num(r["intake"]),
+                            trend: ModelChart.num(r["trend_kg"]).map { $0 * Self.lb },
+                            scale: ModelChart.num(r["weight_kg"]).map { $0 * Self.lb }))
+        }
+        return out
+    }
+
+    /// Days with both a logged intake and a burn estimate, from `since` on (today left out: it's still being logged).
+    private func nets(_ all: [EDay], since: Date?) -> [Net] {
+        var out: [Net] = []
+        var total = 0.0
+        let today = LogDay.today()
+        for e in all {
+            if let since, e.t < since { continue }
+            guard e.t < today, let b = e.burn, let n = e.intake else { continue }
+            total += n - b
+            out.append(Net(id: out.count, t: e.t, v: n - b, total: total))
+        }
+        return out
+    }
+
+    private static func kcal(_ v: Double) -> String { Int(v.rounded()).formatted() + " kcal" }
+
+    private static func signedKcal(_ v: Double) -> String {
+        (v >= 0 ? "+" : "−") + Int(abs(v).rounded()).formatted() + " kcal"
+    }
+
+    /// kcal per lb of weight change, as the model counts it (Labs > Food: energy density).
+    private var kcalPerLb: Double { (density == "forbes" ? 5600.0 : 7700.0) / Self.lb }
+
+    private func weightLines(_ e: EDay) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        if let t = e.trend { out.append(ScrubLine(name: "Trend", value: String(format: "%.1f lb", t), color: Theme.accent)) }
+        if let w = e.scale { out.append(ScrubLine(name: "Scale", value: String(format: "%.1f lb", w), color: Color.gray)) }
+        return out
+    }
+
+    private func burnLines(_ e: EDay) -> [ScrubLine] {
+        var out: [ScrubLine] = []
+        if let b = e.burn {
+            out.append(ScrubLine(name: "Burn", value: Self.kcal(b) + (e.sd.map { " ± " + Int($0.rounded()).formatted() } ?? ""),
+                                 color: Theme.accent))
+        }
+        if let n = e.intake {
+            out.append(ScrubLine(name: "Logged", value: Self.kcal(n), color: Color.orange))
+            if let b = e.burn {
+                out.append(ScrubLine(name: n - b >= 0 ? "Surplus" : "Deficit", value: Self.signedKcal(n - b),
+                                     color: n - b >= 0 ? Theme.warn : Theme.good))
+            }
+        }
+        return out
+    }
 
     private func points(_ key: String, scale: Double = 1) -> [TimePoint] {
         var out: [TimePoint] = []
@@ -911,6 +1143,13 @@ struct EnergyTrendView: View {
         let base = points("baseline")
         let intake = points("intake")
         let bands = band()
+        let all = eDays()
+        let opts = ChartSpan.options(all.map(\.t), from: Self.spans)
+        let last = all.last?.t
+        let hit = Scrub.nearest(all, at: sel, by: { $0.t })
+        // the balance card's running total starts at the range's first day (All: the first day loaded)
+        let since: Date? = span.shown(opts).days.flatMap { d in last.map { $0.addingTimeInterval(-d * 86400) } }
+        let net = nets(all, since: netMode == "running" ? since : nil)
         ZStack {
             Theme.page.ignoresSafeArea()
             ScrollView {
@@ -924,19 +1163,27 @@ struct EnergyTrendView: View {
                             Muted(text: loaded ? "No weight trend yet." : "Loading…")
                         } else {
                             Text(weightLine).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                            Chart {
-                                ForEach(scale) { p in
-                                    PointMark(x: .value("Day", p.t), y: .value("lb", p.v))
-                                        .foregroundStyle(Color.gray.opacity(0.6))
-                                        .symbolSize(14)
+                            ChartBox("Weight", span: $span, options: opts) { big in
+                                Chart {
+                                    ForEach(scale) { p in
+                                        PointMark(x: .value("Day", p.t), y: .value("lb", p.v))
+                                            .foregroundStyle(Color.gray.opacity(0.6))
+                                            .symbolSize(14)
+                                    }
+                                    ForEach(trend) { p in
+                                        LineMark(x: .value("Day", p.t), y: .value("lb", p.v))
+                                            .foregroundStyle(Theme.accent)
+                                    }
+                                    if let h = hit {
+                                        ScrubRule(x: h.t, title: Scrub.day(h.t), lines: weightLines(h))
+                                    }
                                 }
-                                ForEach(trend) { p in
-                                    LineMark(x: .value("Day", p.t), y: .value("lb", p.v))
-                                        .foregroundStyle(Theme.accent)
-                                }
+                                .chartYScale(domain: Self.domain(trend.map(\.v) + scale.map(\.v), pad: 1))
+                                .chartXSelection(value: $sel)
+                                .sensoryFeedback(.selection, trigger: hit?.t)
+                                .chartWindow($span, options: opts, last: last)
+                                .frame(height: big ? nil : 170)
                             }
-                            .chartYScale(domain: Self.domain(trend.map(\.v) + scale.map(\.v), pad: 1))
-                            .frame(height: 170)
                         }
                     }
                     Card(title: "Energy burn",
@@ -945,39 +1192,119 @@ struct EnergyTrendView: View {
                             Muted(text: loaded ? "No burn estimate yet." : "Loading…")
                         } else {
                             Text(burnLine).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                            Chart {
-                                ForEach(bands) { b in
-                                    AreaMark(x: .value("Day", b.t), yStart: .value("Low", b.lo), yEnd: .value("High", b.hi))
-                                        .foregroundStyle(Theme.accent.opacity(0.12))
+                            ChartBox("Energy burn", span: $span, options: opts) { big in
+                                Chart {
+                                    ForEach(bands) { b in
+                                        AreaMark(x: .value("Day", b.t), yStart: .value("Low", b.lo), yEnd: .value("High", b.hi))
+                                            .foregroundStyle(Theme.accent.opacity(0.12))
+                                    }
+                                    ForEach(base) { p in
+                                        LineMark(x: .value("Day", p.t), y: .value("kcal", p.v))
+                                            .foregroundStyle(Theme.accent)
+                                    }
+                                    ForEach(intake) { p in
+                                        PointMark(x: .value("Day", p.t), y: .value("kcal", p.v))
+                                            .foregroundStyle(Color.orange.opacity(0.7))
+                                            .symbolSize(12)
+                                    }
+                                    if let h = hit {
+                                        ScrubRule(x: h.t, title: Scrub.day(h.t), lines: burnLines(h))
+                                    }
                                 }
-                                ForEach(base) { p in
-                                    LineMark(x: .value("Day", p.t), y: .value("kcal", p.v))
-                                        .foregroundStyle(Theme.accent)
-                                }
-                                ForEach(intake) { p in
-                                    PointMark(x: .value("Day", p.t), y: .value("kcal", p.v))
-                                        .foregroundStyle(Color.orange.opacity(0.7))
-                                        .symbolSize(12)
-                                }
+                                .chartYScale(domain: burnDomain(base, intake, bands))
+                                .chartXSelection(value: $sel)
+                                .chartWindow($span, options: opts, last: last)
+                                .frame(height: big ? nil : 170)
                             }
-                            .chartYScale(domain: burnDomain(base, intake, bands))
-                            .frame(height: 170)
+                            if let t = picked, let e = all.first(where: { $0.t == t }) {
+                                PickedDayLink(day: t, text: Scrub.day(t) + (e.intake.map { " · logged " + Self.kcal($0) } ?? ""))
+                            }
                             if let s = skillLine { Muted(text: s).padding(.top, 6) }
                         }
+                    }
+                    if !base.isEmpty {
+                        balanceCard(net, opts: opts, all: all)
                     }
                 }
                 .reportPage(pdf: "Burn and weight")
             }
             .refreshable { await load() }
         }
+        .onChange(of: sel) { _, t in
+            if let n = Scrub.nearest(all, at: t, by: { $0.t }) { picked = n.t }
+        }
         .navigationTitle("Burn and weight")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
     }
 
+    /// Logged intake minus the typical burn: each day (green under, amber over), or the running total over the range,
+    /// set against what the weight trend did over the same days.
+    @ViewBuilder
+    private func balanceCard(_ net: [Net], opts: [ChartSpan], all: [EDay]) -> some View {
+        let netHit = Scrub.nearest(net, at: sel, by: { $0.t })
+        let running = netMode == "running"
+        Card(title: "Surplus and deficit",
+             intro: "Logged intake minus the model's typical burn, on days with food logged (today left out). A day with food missing from the log reads as a deficit.") {
+            PickerRow(label: "Show", selection: $netMode, options: [("daily", "Each day"), ("running", "Running total over the range")])
+            if net.isEmpty {
+                Muted(text: "No days with both a logged intake and a burn estimate in this range.")
+            } else {
+                ChartBox("Surplus and deficit", span: $span, options: opts) { big in
+                    Chart {
+                        if running {
+                            ForEach(net) { p in
+                                AreaMark(x: .value("Day", p.t), y: .value("kcal", p.total))
+                                    .foregroundStyle(Theme.accent.opacity(0.12))
+                                LineMark(x: .value("Day", p.t), y: .value("kcal", p.total))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        } else {
+                            ForEach(net) { p in
+                                BarMark(x: .value("Day", p.t, unit: .day), y: .value("kcal", p.v))
+                                    .foregroundStyle(p.v >= 0 ? Color.orange.opacity(0.7) : Theme.good.opacity(0.7))
+                            }
+                        }
+                        RuleMark(y: .value("Zero", 0)).foregroundStyle(Theme.muted.opacity(0.5))
+                        if let h = netHit {
+                            ScrubRule(x: h.t, title: Scrub.day(h.t), lines: netLines(h, running: running))
+                        }
+                    }
+                    .chartXSelection(value: $sel)
+                    .chartWindow($span, options: running ? [] : opts, last: net.last?.t)
+                    .frame(height: big ? nil : 150)
+                }
+                Muted(text: balanceText(net, running: running, all: all)).padding(.top, 6)
+            }
+        }
+    }
+
+    private func netLines(_ h: Net, running: Bool) -> [ScrubLine] {
+        let day = ScrubLine(name: h.v >= 0 ? "Surplus" : "Deficit", value: Self.signedKcal(h.v),
+                            color: h.v >= 0 ? Theme.warn : Theme.good)
+        if !running { return [day] }
+        return [ScrubLine(name: "Running total", value: Self.signedKcal(h.total), color: Theme.accent), day]
+    }
+
+    /// The range's sum in kcal and lb, against the weight trend's change over the same days.
+    private func balanceText(_ net: [Net], running: Bool, all: [EDay]) -> String {
+        guard let first = net.first, let lastNet = net.last else { return "" }
+        let sum = lastNet.total
+        var s = "Since " + Scrub.day(first.t)
+        if !running { s += " (all loaded)" }
+        s += ": " + Self.signedKcal(sum)
+        s += " over \(net.count) logged days, ≈ " + String(format: "%+.1f lb", sum / kcalPerLb)
+        let inRange = all.filter { $0.t >= first.t && $0.trend != nil }
+        if let a = inRange.first?.trend, let b = inRange.last?.trend {
+            s += "; the weight trend moved " + String(format: "%+.1f lb", b - a)
+        }
+        return s + "."
+    }
+
     private func load() async {
         do {
-            let raw = try await API(creds: store.creds).rpc("app_energy_trend", json: ["p_days": 120])
+            // a year: the last 120 days shown (as before), the rest a scroll back (the RPC takes up to 730)
+            let raw = try await API(creds: store.creds).rpc("app_energy_trend", json: ["p_days": 365])
             let j = (try JSONSerialization.jsonObject(with: raw) as? [String: Any]) ?? [:]
             rows = j["days"] as? [[String: Any]] ?? []
             err = j["error"] as? [String: Any] ?? [:]

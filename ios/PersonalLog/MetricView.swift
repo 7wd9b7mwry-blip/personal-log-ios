@@ -13,6 +13,7 @@ struct MetricView: View {
     @State private var allDrivers = false
     @State private var allRelated = false
     @State private var touched: Date?   // where a finger is on the chart
+    @State private var picked: DayValue?   // the last day read off the chart (stays after the finger lifts)
     @State private var weighIns: WeighIns?
     @State private var allWeighIns = false
 
@@ -224,35 +225,44 @@ struct MetricView: View {
             // the trend over the shown days (measured ones only), x in days since the first
             let origin = shown.first?.day ?? Date()
             let trend = TrendFit.fit(shown.filter { !$0.filled }.map { ($0.day.timeIntervalSince(origin) / 86400, $0.value) })
-            Chart {
-                ForEach(shown) { d in
-                    LineMark(x: .value("Day", d.day), y: .value(label, d.value * f), series: .value("Series", "value"))
-                        .interpolationMethod(.monotone).foregroundStyle(Theme.accent)
-                    if range <= 90 {
-                        PointMark(x: .value("Day", d.day), y: .value(label, d.value * f)).symbolSize(12)
-                            .foregroundStyle(d.filled ? Color.gray : Theme.accent)
-                    }
-                }
-                if let trend {
-                    ForEach(Array(trend.points.enumerated()), id: \.offset) { _, p in
-                        LineMark(x: .value("Day", origin.addingTimeInterval(p.x * 86400)), y: .value(label, p.y * f),
-                                 series: .value("Series", "trend"))
-                            .foregroundStyle(trend.color).lineStyle(trend.stroke)
-                    }
-                }
-                if let hit {
-                    RuleMark(x: .value("Day", hit.day)).foregroundStyle(Theme.muted.opacity(0.5))
-                    PointMark(x: .value("Day", hit.day), y: .value(label, hit.value * f)).symbolSize(70).foregroundStyle(Theme.accent)
-                        .annotation(position: .top, spacing: 6, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                            ChartTip(value: Units.format(hit.value, m?.unit, weightUnit: r.weightUnit),
-                                     detail: hit.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()) + (hit.filled ? " · filled" : ""))
+            ChartBox(m?.name ?? "Metric") { big in
+                Chart {
+                    ForEach(shown) { d in
+                        LineMark(x: .value("Day", d.day), y: .value(label, d.value * f), series: .value("Series", "value"))
+                            .interpolationMethod(.monotone).foregroundStyle(Theme.accent)
+                        if range <= 90 {
+                            PointMark(x: .value("Day", d.day), y: .value(label, d.value * f)).symbolSize(12)
+                                .foregroundStyle(d.filled ? Color.gray : Theme.accent)
                         }
+                    }
+                    if let trend {
+                        ForEach(Array(trend.points.enumerated()), id: \.offset) { _, p in
+                            LineMark(x: .value("Day", origin.addingTimeInterval(p.x * 86400)), y: .value(label, p.y * f),
+                                     series: .value("Series", "trend"))
+                                .foregroundStyle(trend.color).lineStyle(trend.stroke)
+                        }
+                    }
+                    if let hit {
+                        PointMark(x: .value("Day", hit.day), y: .value(label, hit.value * f)).symbolSize(70).foregroundStyle(Theme.accent)
+                        ScrubRule(x: hit.day, title: Scrub.utcDay(hit.day),
+                                  lines: [ScrubLine(name: m?.name ?? "", value: Units.format(hit.value, m?.unit, weightUnit: r.weightUnit)
+                                                    + (hit.filled ? " · filled" : ""))])
+                    }
                 }
+                .chartXSelection(value: $touched)
+                .sensoryFeedback(.selection, trigger: hit?.day)
+                .onChange(of: touched) { _, t in
+                    if let n = Scrub.nearest(shown, at: t, by: { $0.day }) { picked = n }
+                }
+                .chartYScale(domain: .automatic(includesZero: false))
+                .chartYAxisLabel(label)
+                .frame(height: big ? nil : 200)
             }
-            .chartXSelection(value: $touched)
-            .chartYScale(domain: .automatic(includesZero: false))
-            .chartYAxisLabel(label)
-            .frame(height: 200)
+            // tap through: the last day read opens that day's replay
+            if let p = picked {
+                PickedDayLink(day: Scrub.localDay(utc: p.day),
+                              text: Scrub.utcDay(p.day) + " · " + Units.format(p.value, m?.unit, weightUnit: r.weightUnit))
+            }
             if let trend {
                 let k = range <= 30 ? 1.0 : range <= 90 ? 7.0 : 30.0
                 let per = range <= 30 ? "a day" : range <= 90 ? "a week" : "a month"
