@@ -65,6 +65,7 @@ struct SettingsView: View {
                 Button("Send settings to the watch") { watch.sync(store.creds) }
                 if let w = watch.watchSettings { LabeledContent("Settings", value: w) }
                 Button("Start habit watch on the watch") { watch.startOnWatch() }.disabled(!watch.installed)
+                if let k = watch.keeperStatus { LabeledContent("Habit watch", value: k) }
                 Button("Send Apple Watch ECGs now") { watch.sync(store.creds) }
                 Button(healthSyncing ? "Syncing Apple Health…" : "Sync Apple Health now") {
                     healthSyncing = true

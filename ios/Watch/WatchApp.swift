@@ -8,9 +8,9 @@ final class AppDelegate: NSObject, WKApplicationDelegate {
         MainActor.assumeIsolated { SessionKeeper.shared.setup() }
     }
 
-    /// The iPhone app's "Start on watch" (HKHealthStore.startWatchApp) lands here.
+    /// The iPhone app's "Start on watch" (HKHealthStore.startWatchApp) lands here, also with the app already running.
     func handle(_ workoutConfiguration: HKWorkoutConfiguration) {
-        Task { @MainActor in await Monitor.shared.start(via: "phone") }
+        Task { @MainActor in await Monitor.shared.startFromPhone() }
     }
 
     /// Relaunched with a session still live (the app ended mid-session): take it back (Monitor.recovered), so it is
@@ -114,9 +114,9 @@ struct HomeView: View {
                     NavigationLink { VibesView() } label: { Label("Vibes", systemImage: "water.waves") }
                 }
                 Section {
-                    if mon.running {
-                        Button { mon.stop() } label: { Label("Stop habit watch", systemImage: "stop.circle") }
-                    }
+                    // pauses only the habit buzzes (2026-12-05: "I click stop for habits but I intend for Bluetooth
+                    // etc to still work"); stopping all logging is at the bottom of Settings (StopLoggingRow)
+                    if mon.running || mon.buzzesPaused { BuzzPauseRow() }
                     LabeledContent("Status", value: mon.status)
                     if let hr = mon.heartRate { LabeledContent("Heart rate", value: "\(hr)") }
                     if mon.running {
@@ -164,7 +164,8 @@ struct HomeView: View {
                     BMSession.shared.poll()
                     // it stopped by itself (not by hand): any open starts it again. After a short wait, so a
                     // session watchOS hands back on relaunch (handleActiveWorkoutRecovery) is taken first.
-                    if !mon.running && SessionKeeper.shared.wanted {
+                    // (not over another app's workout: starting ours would end it; Start does that by hand)
+                    if !mon.running && SessionKeeper.shared.wanted && !mon.yieldingToWorkout {
                         Task {
                             try? await Task.sleep(for: .seconds(2))
                             if !mon.running && SessionKeeper.shared.wanted { await mon.start(via: "resume") }
@@ -213,8 +214,100 @@ struct WatchSettingsView: View {
                     if let e = up.pollError { Text("Server: \(e)").font(.footnote).foregroundStyle(.red) }
                 }
             }
+            if mon.running {
+                Section { StopLoggingRow() }
+            }
         }
         .navigationTitle("Settings")
+    }
+}
+
+/// The home screen's habit control: pause only the habit buzzes (1 h / 3 h / until 5 AM) or resume them. Heart rate,
+/// motion, beacons / rooms, chores and BM capture keep logging, and episodes are still recorded (paused: true).
+struct BuzzPauseRow: View {
+    @ObservedObject var mon = Monitor.shared
+    @State private var asking = false
+
+    private var untilText: String {
+        guard let u = mon.buzzPausedUntil else { return "" }
+        let t = u.formatted(date: .omitted, time: .shortened)
+        return Calendar.current.isDateInToday(u) ? t : "tmrw " + t
+    }
+
+    var body: some View {
+        Button { asking = true } label: { rowLabel }
+            .confirmationDialog(mon.buzzesPaused ? "Buzzes paused until \(untilText)" : "Pause habit buzzes?",
+                                isPresented: $asking, titleVisibility: .visible) {
+                choices
+            } message: {
+                Text("Heart rate, rooms, chores and BM keep logging; habits are still recorded, just no buzz.")
+            }
+    }
+
+    @ViewBuilder private var rowLabel: some View {
+        if mon.buzzesPaused {
+            VStack(alignment: .leading, spacing: 1) {
+                Label("Buzzes paused", systemImage: "bell.slash.fill").foregroundStyle(.orange)
+                Text("until \(untilText) · tap to resume").font(.caption2).foregroundStyle(.secondary)
+            }
+        } else {
+            Label("Pause habit buzzes", systemImage: "bell.slash")
+        }
+    }
+
+    @ViewBuilder private var choices: some View {
+        if mon.buzzesPaused {
+            Button("Resume buzzes now") { mon.resumeBuzzes(via: "home") }
+        }
+        Button("1 hour") { pause(hours: 1, choice: "1h") }
+        Button("3 hours") { pause(hours: 3, choice: "3h") }
+        Button("Until 5 AM") {
+            mon.pauseBuzzes(until: SessionKeeper.nextMorning(after: Date()), choice: "5am", via: "home")
+        }
+        Button("Cancel", role: .cancel) {}
+    }
+
+    private func pause(hours: Double, choice: String) {
+        mon.pauseBuzzes(until: Date().addingTimeInterval(hours * 3600), choice: choice, via: "home")
+    }
+}
+
+/// Settings, last row: stop ALL logging (the workout session ends: no heart rate, motion, beacons, habits or chore
+/// buzzes). Asked first; only this records session_end why 'user' with confirmed, which the watch and the phone's
+/// keeper leave off until 5 AM. A dialog answered more than 30 s after it opened (left up, then brushed) asks again.
+struct StopLoggingRow: View {
+    @ObservedObject var mon = Monitor.shared
+    @State private var asking = false
+    @State private var askedAt = Date.distantPast
+
+    var body: some View {
+        Button(role: .destructive) { ask() } label: { Label("Stop all logging", systemImage: "stop.circle") }
+            .confirmationDialog("Stop all logging until 5 AM?", isPresented: $asking, titleVisibility: .visible) {
+                Button("Stop until 5 AM", role: .destructive) { confirmStop() }
+                Button("Only pause buzzes") {
+                    mon.pauseBuzzes(until: SessionKeeper.nextMorning(after: Date()), choice: "5am", via: "settings")
+                }
+                Button("Keep logging", role: .cancel) {}
+            } message: {
+                Text("No heart rate, rooms / Bluetooth, habits or chore buzzes until then.")
+            }
+    }
+
+    private func ask() {
+        askedAt = Date()
+        asking = true
+    }
+
+    private func confirmStop() {
+        let waited = Date().timeIntervalSince(askedAt)
+        guard waited < 30 else {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                ask()
+            }
+            return
+        }
+        mon.stop("user", detail: ["confirmed": true, "confirm_s": Int(waited.rounded()), "via": "settings"])
     }
 }
 
@@ -261,7 +354,7 @@ struct ClockRow: View {
                     .font(.caption2)
                 }
                 Text(statusLine(room: f?.room)).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
-                    .foregroundStyle(mon.running ? Color.green : Color.secondary)
+                    .foregroundStyle(mon.running ? (mon.buzzesPaused ? Color.orange : Color.green) : Color.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -312,9 +405,13 @@ struct ClockRow: View {
 
     private func statusLine(room: String?) -> String {
         var parts = room.map { [$0] } ?? []
-        parts.append(mon.running ? "Watching" : "Habit watch off")
+        if mon.running, mon.buzzesPaused, let u = mon.buzzPausedUntil {
+            parts.append("Buzzes paused till " + u.formatted(date: .omitted, time: .shortened))
+        } else {
+            parts.append(mon.running ? "Watching" : "Habit watch off")
+        }
         if let hr = mon.heartRate, mon.running { parts.append("\(hr) bpm") }
-        if mon.running, let q = mon.quietReason { parts.append("quiet: " + q) }
+        if mon.running, !mon.buzzesPaused, let q = mon.quietReason { parts.append("quiet: " + q) }
         if let p = vibes.playing { parts.append(p.label) }
         return parts.joined(separator: " · ")
     }

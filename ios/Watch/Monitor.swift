@@ -24,6 +24,11 @@ final class Monitor: NSObject, ObservableObject {
     /// How a habit buzz feels: light taps went unnoticed (2026-11-30: 40 alerts an hour, none felt), the old haptics
     /// were "too noisy". Firm is the default; the watch's Silent Mode takes the sound off any of them.
     @Published var buzzStrength: BuzzStrength { didSet { defaults.set(buzzStrength.rawValue, forKey: "buzzStrength") } }
+    /// Habit buzzes paused by hand until then (2026-12-05: "I click stop for habits but I intend for Bluetooth etc to
+    /// still work"). Only the buzzes stop: the session, the minute rows (heart rate, motion), beacons, chores and BM
+    /// capture carry on, and episodes are still detected and recorded (paused: true; their alerts as alert_quiet why
+    /// 'paused', never a trial's silent arm). Kept across restarts of the session.
+    @Published private(set) var buzzPausedUntil: Date?
 
     private let defaults = UserDefaults.standard
     private let health = HKHealthStore()
@@ -62,6 +67,19 @@ final class Monitor: NSObject, ObservableObject {
     /// Habit buzzes in the last hour, for the shared budget's habit_per_hour (Uploader.budget)
     private var buzzTimes: [Date] = []
     private var runningSince = Date()
+    /// a start in progress (the phone's handle and a resume on open both landing at once made two sessions, the second
+    /// ending the first)
+    private var starting = false
+    private var autoRestarts: [Date] = []
+    /// how and when the last session ended (in memory)
+    private(set) var lastEnd: (why: String, at: Date)?
+    /// another app's workout took the session in the last 90 min: an open of this app doesn't start ours over it
+    var yieldingToWorkout: Bool {
+        guard let e = lastEnd, e.why == "another_workout" else { return false }
+        return Date().timeIntervalSince(e.at) < 5400
+    }
+    /// the last HKWorkoutSession error, so an end that follows it is recorded with its reason
+    private var lastSessionError: (at: Date, why: String, code: Int, text: String)?
     private var seq = 0
     // the current minute's sums
     private var minuteStart = Date()
@@ -80,6 +98,7 @@ final class Monitor: NSObject, ObservableObject {
         smartVibesOn = defaults.object(forKey: "smartVibes") as? Bool ?? true
         buzzStrength = BuzzStrength(rawValue: defaults.string(forKey: "buzzStrength") ?? "") ?? .firm
         smart = (try? JSONDecoder().decode(SmartVibes.self, from: defaults.data(forKey: "smart") ?? Data())) ?? SmartVibes()
+        buzzPausedUntil = defaults.object(forKey: "buzzPausedUntil") as? Date
         super.init()
         detector.negatives = negatives
         response.enabled = vibrate
@@ -92,17 +111,31 @@ final class Monitor: NSObject, ObservableObject {
 
     // MARK: session
 
-    /// via: how it was started (hand, phone, resume, reminder, control, bm), recorded with session_start.
+    /// via: how it was started (hand, phone, resume, reminder, control, bm, auto), recorded with session_start.
+    /// A start that fails is recorded too ('session_start_failed': the step and the error), since 2026-12-04 the
+    /// phone's startWatchApp (ok) at 14:58 left no trace of why no session followed.
     func start(via: String = "hand") async {
-        guard !running else { return }
-        let share: Set<HKSampleType> = [HKObjectType.workoutType()]
-        let read: Set<HKObjectType> = [HKQuantityType(.heartRate)]
+        guard !running, !starting else {
+            if via == "phone" || via == "auto" { record("start_skipped", ["via": via, "running": running, "starting": starting]) }
+            return
+        }
+        starting = true
+        defer { starting = false }
+        var step = "authorize"
+        var made: HKWorkoutSession?
         do {
-            try await health.requestAuthorization(toShare: share, read: read)
+            // already allowed: no request (a launch in the background by the phone can't show its sheet)
+            if health.authorizationStatus(for: HKObjectType.workoutType()) != .sharingAuthorized {
+                let share: Set<HKSampleType> = [HKObjectType.workoutType()]
+                let read: Set<HKObjectType> = [HKQuantityType(.heartRate)]
+                try await health.requestAuthorization(toShare: share, read: read)
+            }
+            step = "create"
             let conf = HKWorkoutConfiguration()
             conf.activityType = sessionActivityType
             conf.locationType = .indoor
             let s = try HKWorkoutSession(healthStore: health, configuration: conf)
+            made = s
             let b = s.associatedWorkoutBuilder()
             b.dataSource = HKLiveWorkoutDataSource(healthStore: health, workoutConfiguration: conf)
             let energy = applyEnergyLab(b, type: conf.activityType)
@@ -110,6 +143,7 @@ final class Monitor: NSObject, ObservableObject {
             b.delegate = self
             session = s
             builder = b
+            step = "begin"
             s.startActivity(with: Date())
             try await b.beginCollection(at: Date())
             startMotion()
@@ -119,14 +153,34 @@ final class Monitor: NSObject, ObservableObject {
             runningSince = Date()
             if let lost = SessionKeeper.shared.takeLost() { record("session_lost", lost) }   // the last run died
             SessionKeeper.shared.started()
-            record("session_start", ["battery": battery, "energy": energy, "via": via, "chore_buzz": ChoreAlerts.shared.buzz])
+            var sf: [String: Any] = ["battery": battery, "energy": energy, "via": via, "chore_buzz": ChoreAlerts.shared.buzz]
+            if let u = buzzPausedUntil, buzzesPaused { sf["buzz_paused_until"] = Uploader.iso(u) }
+            record("session_start", sf)
+            expireBuzzPause()
             if let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
                 record("alive", f)
             }
             Uploader.shared.flush()
         } catch {
+            let ns = error as NSError
+            made?.end()   // started but not collecting: not left running unwatched (its callbacks no longer match)
+            session = nil
+            builder = nil
             status = "Couldn't start: \(error.localizedDescription)"
+            record("session_start_failed", ["via": via, "step": step, "domain": ns.domain, "code": ns.code,
+                                            "error": String(ns.localizedDescription.prefix(200)), "battery": battery,
+                                            "app_state": WKApplication.shared().applicationState.rawValue])
+            Uploader.shared.flush()
         }
+    }
+
+    /// The iPhone's startWatchApp landed (AppDelegate.handle): logged, so a phone_start ok with no session after it
+    /// says whether the watch side was reached at all. A start from the phone also overrides a stop by hand.
+    func startFromPhone() async {
+        record("phone_handle", ["running": running, "starting": starting,
+                                "app_state": WKApplication.shared().applicationState.rawValue])
+        if running { Uploader.shared.flush(); return }
+        await start(via: "phone")
     }
 
     /// Labs 'watch_session_energy' (the poll's labs.session_no_energy), #48. The flat ~4.1 kcal/min floor (apple_health
@@ -162,7 +216,7 @@ final class Monitor: NSObject, ObservableObject {
     /// started meanwhile wins and the recovered one is ended and discarded.
     func recovered(_ s: HKWorkoutSession) {
         let b = s.associatedWorkoutBuilder()
-        if running {
+        if running || starting {
             s.end()
             Task { try? await b.endCollection(at: Date()); b.discardWorkout() }
             record("session_recovered", ["kept": false])
@@ -188,7 +242,49 @@ final class Monitor: NSObject, ObservableObject {
         Uploader.shared.flush()
     }
 
-    func stop(_ why: String = "user") {
+    // MARK: habit buzz pause
+
+    /// Paused now (a pause whose time has passed is over; expireBuzzPause records its end on the next minute).
+    var buzzesPaused: Bool { buzzPausedUntil.map { Date() < $0 } ?? false }
+
+    /// Pause the habit buzzes until `until` (choice: "1h" / "3h" / "5am"; via: home / settings). Recorded as
+    /// 'habit_pause' (until, via, choice, running); a new pause replaces the one before.
+    func pauseBuzzes(until: Date, choice: String, via: String) {
+        buzzPausedUntil = until
+        defaults.set(until, forKey: "buzzPausedUntil")
+        record("habit_pause", ["until": Uploader.iso(until), "choice": choice, "via": via, "running": running,
+                               "min": Int((until.timeIntervalSinceNow / 60).rounded())])
+        lastAlert = nil
+        crPrompt = nil
+        WKInterfaceDevice.current().play(.click)
+        Uploader.shared.flush()
+    }
+
+    /// Buzzes back on (via: home / settings by hand, "expired" when the pause ran out, "start" for a pause cleared by a
+    /// new session that found it over). Recorded as 'habit_resume'.
+    func resumeBuzzes(via: String) {
+        guard let until = buzzPausedUntil else { return }
+        buzzPausedUntil = nil
+        defaults.removeObject(forKey: "buzzPausedUntil")
+        record("habit_resume", ["via": via, "until": Uploader.iso(until), "early": Date() < until])
+        if via != "expired" { WKInterfaceDevice.current().play(.click) }
+        Uploader.shared.flush()
+    }
+
+    /// Every minute: a pause whose time has passed ends (recorded once).
+    private func expireBuzzPause() {
+        if let u = buzzPausedUntil, Date() >= u { resumeBuzzes(via: "expired") }
+    }
+
+    /// Ends the session: every log stops (minutes, beacons, habits). why: "user" only from the confirmed "Stop all
+    /// logging" (Settings, "Stop all logging until 5 AM?", detail confirmed: true; the home screen only pauses the
+    /// habit buzzes since 2026-12-05), "bm_capture_done" when a bowel-movement capture ends the session it started; otherwise how it
+    /// ended: "another_workout" (another app's workout took over: HKError 8), "system_user_exit" (ended from the
+    /// system's workout UI: HKError 9), "system_ended" / "system_stopped" (the state changed without an error),
+    /// "failed" (any other error; its domain / code in the record). 2026-12-04: a one-tap Stop 8 s after a buzz
+    /// logged 'user' and kept it off all evening, so every reason but those two comes back by itself (restartSoon,
+    /// the reminders, the phone's keeper).
+    func stop(_ why: String, detail: [String: Any] = [:]) {
         guard running else { return }
         closeHabitBout()
         motion.stopDeviceMotionUpdates()
@@ -200,12 +296,37 @@ final class Monitor: NSObject, ObservableObject {
         session = nil
         builder = nil
         running = false
-        status = "Off"
+        let byUser = why == "user" || why == "bm_capture_done"
+        lastEnd = (why, Date())
+        status = byUser ? "Off" : "Stopped (\(why))"
         flushMinute()
         // by hand: no "habit watch is off" reminders until tomorrow; otherwise they go off (SessionKeeper)
-        SessionKeeper.shared.stopped(byUser: why == "user" || why == "bm_capture_done")
-        record("session_end", ["why": why, "battery": battery, "ran_min": Int(Date().timeIntervalSince(runningSince) / 60)])
+        SessionKeeper.shared.stopped(byUser: byUser)
+        var f: [String: Any] = ["why": why, "battery": battery, "ran_min": Int(Date().timeIntervalSince(runningSince) / 60),
+                                "app_state": WKApplication.shared().applicationState.rawValue]
+        for (k, v) in detail { f[k] = v }
+        record("session_end", f)
         Uploader.shared.flush()
+        // not by hand: back on by itself, except over another app's workout (starting ours would end it; the
+        // reminders and the phone, on that workout reaching Health, bring it back) or the system's own end button
+        if !byUser && why != "another_workout" && why != "system_user_exit" { restartSoon(after: why) }
+    }
+
+    /// A few seconds after an end that wasn't by hand: start again (works while the app is in front or still has its
+    /// background time; otherwise the failure is recorded and the reminders / the phone take over). At most 3 in 30
+    /// min, so a session that keeps failing doesn't loop.
+    private func restartSoon(after why: String) {
+        autoRestarts.removeAll { Date().timeIntervalSince($0) > 1800 }
+        guard autoRestarts.count < 3 else {
+            record("auto_restart_skipped", ["after": why, "recent": autoRestarts.count])
+            return
+        }
+        autoRestarts.append(Date())
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !self.running, SessionKeeper.shared.wanted else { return }
+            await self.start(via: "auto")
+        }
     }
 
     private var battery: Int {
@@ -270,6 +391,7 @@ final class Monitor: NSObject, ObservableObject {
                 }
                 var f: [String: Any] = ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence]
                 if let w = lastWindow { f["features"] = w }
+                if buzzesPaused { f["paused"] = true }   // buzzes paused by hand: no buzz, not a trial's silent arm
                 mrt = drawMrt()
                 if let m = mrt {
                     f["mrt"] = m.id; f["mrt_p"] = m.p; f["mrt_arm"] = m.arm; f["mrt_avail"] = m.arm == "unavailable" ? 0 : 1
@@ -296,9 +418,11 @@ final class Monitor: NSObject, ObservableObject {
         if Date().timeIntervalSince(minuteStart) >= 60 { flushMinute() }
     }
 
-    /// Why habit buzzes are quiet now: asleep (the smart-vibes rule), or in bed / the bathroom (Home Assistant, polled
-    /// every minute; a poll older than 3 min doesn't count). nil: buzz.
+    /// Why habit buzzes are quiet now: paused by hand ("paused", first: the MRT logs it as unavailable and the week
+    /// trial leaves it out), asleep (the smart-vibes rule), or in bed / the bathroom (Home Assistant, polled every
+    /// minute; a poll older than 3 min doesn't count). nil: buzz.
     var quietReason: String? {
+        if buzzesPaused { return "paused" }
         if smart.asleep { return "asleep" }
         if let q = Uploader.shared.serverQuiet, Date().timeIntervalSince(q.at) < 180 { return q.reason }
         return nil
@@ -504,6 +628,62 @@ final class Monitor: NSObject, ObservableObject {
         vibratingUntil = max(vibratingUntil, t + ms)
     }
 
+    // MARK: session state
+
+    fileprivate func sessionChanged(_ s: HKWorkoutSession, to: HKWorkoutSessionState, from: HKWorkoutSessionState) {
+        let current = s === session
+        record("session_state", ["from": Self.stateName(from), "to": Self.stateName(to), "current": current,
+                                 "running": running, "app_state": WKApplication.shared().applicationState.rawValue])
+        guard current, running else { return }
+        if to == .paused && from == .running {   // nothing here pauses it: carry on
+            s.resume()
+            return
+        }
+        guard to == .ended || to == .stopped else { return }
+        // an error that explains the end can come just after it: wait a moment so its reason is the one recorded
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard s === self.session, self.running else { return }
+            if let e = self.lastSessionError, Date().timeIntervalSince(e.at) < 5 {
+                self.stop(e.why, detail: ["code": e.code, "error": e.text, "state_from": Self.stateName(from)])
+            } else {
+                self.stop("system_" + Self.stateName(to), detail: ["state_from": Self.stateName(from)])
+            }
+        }
+    }
+
+    fileprivate func sessionFailed(_ s: HKWorkoutSession, _ e: NSError) {
+        let why = Self.failReason(e)
+        let text = String(e.localizedDescription.prefix(200))
+        lastSessionError = (Date(), why, e.code, text)
+        let current = s === session
+        record("session_error", ["why": why, "domain": e.domain, "code": e.code, "error": text, "current": current,
+                                 "state": Self.stateName(s.state)])
+        guard current, running else { return }
+        // an error with the session still running (a failed pause / resume) doesn't end it
+        guard s.state != .running else { return }
+        stop(why, detail: ["code": e.code, "error": text])
+    }
+
+    static func failReason(_ e: NSError) -> String {
+        guard e.domain == HKErrorDomain else { return "failed" }
+        if e.code == HKError.Code.errorAnotherWorkoutSessionStarted.rawValue { return "another_workout" }   // 8
+        if e.code == HKError.Code.errorUserExitedWorkoutSession.rawValue { return "system_user_exit" }   // 9
+        return "failed"
+    }
+
+    static func stateName(_ s: HKWorkoutSessionState) -> String {
+        switch s {
+        case .notStarted: return "not_started"
+        case .prepared: return "prepared"
+        case .running: return "running"
+        case .paused: return "paused"
+        case .stopped: return "stopped"
+        case .ended: return "ended"
+        @unknown default: return "s\(s.rawValue)"
+        }
+    }
+
     // MARK: logging
 
     func log(_ kind: String, _ fields: [String: Any]) { record(kind, fields) }
@@ -524,6 +704,7 @@ final class Monitor: NSObject, ObservableObject {
         let b = Beacons.shared.take()
         if !b.isEmpty { m["beacons"] = b }
         Uploader.shared.add(minute: m)
+        expireBuzzPause()
         if running { smartMinute(hr: hr, motion: mMotion / mN) }
         if let b = habitBout, Date().timeIntervalSince(b.last) > 75, detector.state == .idle { closeHabitBout() }
         if running, let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
@@ -542,15 +723,15 @@ final class Monitor: NSObject, ObservableObject {
 }
 
 extension Monitor: HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
+    // Every state change and error is recorded ('session_state', 'session_error'), and only the current session's
+    // end stops the habit watch: a late callback from an ended one used to stop the one that replaced it.
     nonisolated func workoutSession(_ s: HKWorkoutSession, didChangeTo to: HKWorkoutSessionState,
                                     from: HKWorkoutSessionState, date: Date) {
-        if to == .ended || to == .stopped {
-            Task { @MainActor in if self.running { self.stop("system: session \(to.rawValue)") } }
-        }
+        Task { @MainActor in self.sessionChanged(s, to: to, from: from) }
     }
 
     nonisolated func workoutSession(_ s: HKWorkoutSession, didFailWithError error: Error) {
-        Task { @MainActor in self.stop("failed: \(error.localizedDescription)") }
+        Task { @MainActor in self.sessionFailed(s, error as NSError) }
     }
 
     nonisolated func workoutBuilderDidCollectEvent(_ b: HKLiveWorkoutBuilder) {}

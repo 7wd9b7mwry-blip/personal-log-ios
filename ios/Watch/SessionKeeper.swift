@@ -11,7 +11,10 @@ import os
 ///   button) are pushed forward every minute to 15 min, 1 h and 3 h ahead (night hours moved to 8 AM). If the app
 ///   dies they go off; a stop by hand removes them.
 /// - wanted: started and not stopped by hand (a stop by hand counts until 5 AM the next day). Any open of the app while
-///   it's wanted and not running starts it (a notification tap, a complication, the Start control).
+///   it's wanted and not running starts it (a notification tap, a complication, the Start control). Since 2026-12-05
+///   a stop by hand is only the confirmed Stop (Monitor.stop "user"; a stray one-tap Stop kept it off the 12-04
+///   evening), and since 2026-12-05 that Stop ("Stop all logging") sits at the bottom of Settings: the home screen
+///   only pauses the habit buzzes (Monitor.pauseBuzzes; the session keeps running); any other end restarts a few seconds later (Monitor.restartSoon) unless another app's workout took over.
 /// - why it stopped: every minute the last-alive mark (battery, charging, memory, CPU) is kept; the next start after
 ///   an end without a session_end records 'session_lost' with it, and an 'alive' record every 15 min carries memory
 ///   and CPU, to tell a memory or CPU kill from the rest.

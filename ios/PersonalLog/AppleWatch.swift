@@ -1,6 +1,7 @@
 import Foundation
 import HealthKit
 import UIKit
+import UserNotifications
 import WatchConnectivity
 
 /// The Apple Watch side of the app: sends the database settings to the watch app (it posts its habit detections
@@ -71,6 +72,7 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
             let (ok, err) = await startWatch()
             message = ok ? "Starting on the watch" : (err ?? "Couldn't start")
             if ok { UserDefaults.standard.set(Date(), forKey: "keeperTry") }
+            if ok && creds.isComplete { await verifyStarted(API(creds: creds)) }
         }
     }
 
@@ -83,44 +85,123 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    // MARK: keeping the habit watch running (2026-12-02)
+    // MARK: keeping the habit watch running (2026-12-02, 2026-12-05)
 
     /// The habit watch stopped by itself three times in its first days and once stayed off 20 h, ~8 of them worn.
-    /// On every foreground, background refresh and Health's (hourly) heart rate delivery: when the database has no
-    /// minute from it in 10 min, it wasn't stopped by hand today (public.app_applewatch_keeper), it's 8 AM-11 PM and
-    /// the watch is on the wrist (a heart rate from it in the last 15 min, when Health is readable: not while the phone
-    /// is locked, then it tries anyway), start it from here (startWatchApp; at most every 20 min). Each try is logged
-    /// (applewatch.record 'phone_start' with ok / error / background), so the data says whether iOS lets it work from
-    /// the background.
+    /// On every foreground, background refresh, Health's (hourly) heart rate delivery and a workout reaching Health:
+    /// when the database has no minute from it in 10 min, it wasn't stopped by hand today (a confirmed Stop on the
+    /// watch: public.app_applewatch_keeper), another app's workout isn't holding it, it's 8 AM-11 PM and the watch is on
+    /// the wrist (a heart rate from it in the last 15 min, when Health is readable: not while the phone is locked, then
+    /// it tries anyway), start it from here (startWatchApp). Each try is logged (applewatch.record 'phone_start' with
+    /// ok / error / background / reason).
+    /// iOS refuses startWatchApp with the app in the background ("Cannot start watch app when phone app is in
+    /// background", every background try so far), so then a notification asks for a tap ("Watch logging stopped"),
+    /// which opens the app and tries in front (at most every 45 min). In front, the try is checked 90 s later.
     private var keeping = false
     private var observingHr = false
+    private var observingWorkouts = false
+    /// the session's state from the database (applewatch.session_health), shown in Settings
+    @Published private(set) var keeperStatus: String?
+    nonisolated static let downNotification = "watch-session-down"
 
-    func keepRunning(_ c: Credentials, background: Bool) async {
+    func keepRunning(_ c: Credentials, background: Bool, reason: String? = nil) async {
         let s = WCSession.default
         guard !keeping, c.isComplete, WCSession.isSupported(), s.activationState == .activated, s.isPaired,
               s.isWatchAppInstalled else { return }
         let h = Calendar.current.component(.hour, from: Date())
         guard h >= 8 && h < 23 else { return }
-        if let last = UserDefaults.standard.object(forKey: "keeperTry") as? Date, Date().timeIntervalSince(last) < 20 * 60 { return }
+        // in front: every 3 min at most, and a refused background try doesn't hold the next open back; else 20 min
+        let d = UserDefaults.standard
+        let lastFront = d.object(forKey: "keeperTry") as? Date ?? .distantPast
+        let lastBack = d.object(forKey: "keeperTryBg") as? Date ?? .distantPast
+        let sinceTry = Date().timeIntervalSince(background ? max(lastFront, lastBack) : lastFront)
+        let minGap: TimeInterval = background ? 20 * 60 : 3 * 60
+        if sinceTry < minGap { return }
         keeping = true
         defer { keeping = false }
         let api = API(creds: c)
-        guard let d = try? await api.rpc("app_applewatch_keeper"),
-              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
-        if j["running"] as? Bool == true || j["user_stopped"] as? Bool == true { return }
+        guard let j = await keeperState(api) else { return }
+        if j["running"] as? Bool == true {
+            clearDownNotification()
+            return
+        }
+        if j["user_stopped"] as? Bool == true { return }
+        if j["yield"] as? Bool == true && reason != "workout_ended" { return }   // another app's workout has it
         var attempt: [String: Any] = ["background": background]
+        if let reason { attempt["reason"] = reason }
         if UIApplication.shared.isProtectedDataAvailable {
             guard let hr = await lastWatchHeartRate(), Date().timeIntervalSince(hr) < 15 * 60 else { return }   // not worn
             attempt["hr_age_s"] = Int(Date().timeIntervalSince(hr))
         } else {
             attempt["locked"] = true
         }
-        UserDefaults.standard.set(Date(), forKey: "keeperTry")
+        d.set(Date(), forKey: background ? "keeperTryBg" : "keeperTry")
         let (ok, err) = await startWatch()
         attempt["ok"] = ok
         if let err { attempt["error"] = err }
         if !background { message = ok ? "The habit watch had stopped: started it on the watch" : nil }
+        // worn (or the database says down while worn) and refused: ask for a tap
+        let dbHealth = j["health"] as? [String: Any]
+        if !ok && (attempt["hr_age_s"] != nil || dbHealth?["state"] as? String == "down_worn") {
+            attempt["notified"] = await notifyDown(dbHealth, afterWorkout: reason == "workout_ended")
+        }
         _ = try? await api.rpc("app_applewatch_keeper", json: ["p_attempt": attempt])
+        if ok && !background { await verifyStarted(api) }
+    }
+
+    /// The keeper's answer; its health detail goes to keeperStatus.
+    private func keeperState(_ api: API) async -> [String: Any]? {
+        guard let d = try? await api.rpc("app_applewatch_keeper"),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+        keeperStatus = (j["health"] as? [String: Any])?["detail"] as? String
+        return j
+    }
+
+    /// 90 s after a start from here: did a minute arrive? 2026-12-04 14:58 an ok start left no session and nothing
+    /// said so. Logged as a 'phone_start' with verify (and shown under the button).
+    private func verifyStarted(_ api: API) async {
+        try? await Task.sleep(for: .seconds(90))
+        guard let j = await keeperState(api) else { return }
+        let running = j["running"] as? Bool == true
+        if running {
+            clearDownNotification()
+        } else {
+            message = "The watch didn't start logging: open Habits on the watch and tap Start habit watch"
+        }
+        _ = try? await api.rpc("app_applewatch_keeper", json: ["p_attempt": ["verify": true, "running": running]])
+    }
+
+    /// "Watch logging stopped: tap to restart" (one at a time, at most every 45 min). The tap opens the app, whose
+    /// foreground keeper starts the watch app.
+    private func notifyDown(_ state: [String: Any]?, afterWorkout: Bool) async -> Bool {
+        let d = UserDefaults.standard
+        if let last = d.object(forKey: "keeperNotified") as? Date, Date().timeIntervalSince(last) < 45 * 60 { return false }
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = afterWorkout ? "Workout over: watch logging is off" : "Watch logging stopped"
+        content.body = (state?["detail"] as? String).map { "Tap to restart the habit watch (\($0))." }
+            ?? "Tap to restart the habit watch."
+        content.sound = .default
+        do {
+            try await center.add(UNNotificationRequest(identifier: Self.downNotification, content: content, trigger: nil))
+        } catch {
+            return false
+        }
+        d.set(Date(), forKey: "keeperNotified")
+        return true
+    }
+
+    private func clearDownNotification() {
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [Self.downNotification])
+        center.removePendingNotificationRequests(withIdentifiers: [Self.downNotification])
+    }
+
+    /// Once, in front: permission for the "Watch logging stopped" notification.
+    func askNotifications() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     /// The newest heart rate sample from an Apple Watch (in the last hour).
@@ -131,6 +212,20 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
                                   sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)]) { _, s, _ in
                 let w = (s ?? []).first { ($0.sourceRevision.productType ?? "").hasPrefix("Watch") || $0.device?.model == "Watch" }
                 cont.resume(returning: w?.endDate)
+            }
+            health.execute(q)
+        }
+    }
+
+    /// The end of the newest workout in Health that ended in the last 15 min (another app's: the habit watch's own
+    /// sessions are discarded, never saved).
+    private func recentWorkoutEnd() async -> Date? {
+        await withCheckedContinuation { cont in
+            let pred = HKQuery.predicateForSamples(withStart: Date().addingTimeInterval(-6 * 3600), end: nil)
+            let q = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: pred, limit: 1,
+                                  sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)]) { _, s, _ in
+                let end = s?.first?.endDate
+                cont.resume(returning: end.flatMap { Date().timeIntervalSince($0) < 15 * 60 ? $0 : nil })
             }
             health.execute(q)
         }
@@ -152,6 +247,28 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
         }
         health.execute(q)
         health.enableBackgroundDelivery(for: t, frequency: .hourly) { _, _ in }
+        observeWorkouts()
+    }
+
+    /// Another app's workout (Workout, Hevy) ends the habit watch's session; when it reaches Health (delivered right
+    /// away), the keeper runs with reason workout_ended, which passes the hold the database keeps for 90 min after
+    /// such an end. Only for a workout that ended in the last 15 min (the query also fires at launch).
+    private func observeWorkouts() {
+        guard !observingWorkouts else { return }
+        observingWorkouts = true
+        let t = HKObjectType.workoutType()
+        let q = HKObserverQuery(sampleType: t, predicate: nil) { _, done, error in
+            Task { @MainActor in
+                if error == nil, await AppleWatch.shared.recentWorkoutEnd() != nil {
+                    await AppleWatch.shared.keepRunning(Credentials.load(),
+                                                        background: UIApplication.shared.applicationState != .active,
+                                                        reason: "workout_ended")
+                }
+                done()
+            }
+        }
+        health.execute(q)
+        health.enableBackgroundDelivery(for: t, frequency: .immediate) { _, _ in }
     }
 
     // MARK: ECG

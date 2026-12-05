@@ -27,6 +27,7 @@ struct PersonalLogApp: App {
             if p == .active {
                 store.askForHealth()
                 AppleWatch.shared.sync(store.creds)   // the watch app's database settings, new watch ECGs
+                AppleWatch.shared.askNotifications()   // "Watch logging stopped: tap to restart" (asked once by iOS)
                 Task { await AppleWatch.shared.keepRunning(store.creds, background: false) }   // habit watch stopped?
                 Task { await HealthSync.shared.sync(store.creds) }   // Apple Health, in place of Health Auto Export
                 LocationSync.shared.resume(store.creds)   // location, in place of Overland

@@ -16,6 +16,7 @@ import QuartzCore
 ///   Telekinesis    a ball rises with focus or a lantern glows with relaxation (the live scores, 1.5 s)
 ///   Song reactions the scores, heart rate and blood flow during each YouTube Music track heard with the band on
 ///   Live lie detector  EEGLieDetectorView.swift (answers out loud, a per-person model; analysis/eeg_lie.py)
+///   Trailer test, Coffee vs decaf  EEGPlayViews.swift; Zen challenge, Scare meter  EEGPlayGames.swift (analysis/eeg_play.py)
 /// RPCs: app_eeg_cit_submit / _status / _truth / app_eeg_cit_games, app_eeg_mind_categories / _start / _round /
 /// _status, app_eeg_gestures / _set / _test, app_eeg_gesture_cal_start / _status, app_eeg_neuro_save / _games,
 /// app_eeg_songs, app_eeg_live, app_eeg_clock.
@@ -40,6 +41,18 @@ struct EEGFunLabView: View {
                     }
                     Card(title: "Telekinesis", intro: "Lift a ball with focus or light a lantern by relaxing, from the live scores.") {
                         FunLinkRow(title: "Play") { TelekinesisView() }
+                    }
+                    Card(title: "Trailer test", intro: "Watch trailers from your movie recommendations; your brain, heart and blinks call which ones you'll want to watch before you say.") {
+                        FunLinkRow(title: "Watch trailers") { TrailerTestView() }
+                    }
+                    Card(title: "Zen challenge", intro: "Two minutes to get calmer than your own resting line. High scores, and duels: pass the headband.") {
+                        FunLinkRow(title: "Play") { ZenChallengeView() }
+                    }
+                    Card(title: "Scare meter", intro: "Wear it through a horror film or game: every startle counted, the jumpiest moment found, friends compared.") {
+                        FunLinkRow(title: "Start") { ScareMeterView() }
+                    }
+                    Card(title: "Coffee vs decaf", intro: "A blinded two-week experiment: a helper hides which cups are decaf; your EEG says what caffeine really does.") {
+                        FunLinkRow(title: "Open the experiment") { CoffeeExperimentView() }
                     }
                     songsCard
                 }
