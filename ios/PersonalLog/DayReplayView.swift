@@ -27,18 +27,18 @@ struct DayReplay: Decodable {
         let start: Date
         var end: Date?
         var minutes: Double?
-        var ref: Ref?
+        @LossyOptional var ref: Ref? = nil
     }
     struct Summary: Decodable {
         var day_type: String?
         var habit_alerts: Int?
         var sleep_score: Double?
         var kcal: Double?
-        var counts: [String: Int]?
+        @LossyOptional var counts: [String: Int]? = nil
     }
     let day: String
     let from: Date
-    let items: [Item]
+    @LossyArray var items: [Item]   // a malformed row is left out, not the whole day
     let summary: Summary
 }
 
@@ -112,6 +112,7 @@ struct DayReplayView: View {
     @State private var amount: FoodAmountEdit?
     @State private var adding = false
     @State private var error: String?
+    @State private var loadError: String?   // why the day didn't load (not shown as "Nothing for this day")
     @AppStorage("replayFilter") private var filter = "all"
 
     init(day: Date = LogDay.today()) { _day = State(initialValue: day) }
@@ -148,7 +149,16 @@ struct DayReplayView: View {
 
     private func reload() async {
         loading = true
-        data = await store.fetchDayReplay(LogDay.key(day))
+        let r = await store.dayReplayResult(LogDay.key(day))
+        if Task.isCancelled { return }
+        switch r {
+        case let .success(d):
+            data = d
+            loadError = nil
+        case let .failure(e):
+            data = nil
+            loadError = APIError.describe(e)
+        }
         loading = false
     }
 
@@ -173,7 +183,9 @@ struct DayReplayView: View {
             }
         }
         .overlay {
-            if !loading && rows.isEmpty {
+            if let loadError, !loading {
+                LoadFailedView(error: loadError) { await reload() }
+            } else if !loading && rows.isEmpty {
                 ContentUnavailableView("Nothing for this day", systemImage: "clock",
                                        description: Text("Tap + to add something to it."))
             } else if loading && data == nil {

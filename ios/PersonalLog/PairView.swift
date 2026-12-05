@@ -110,7 +110,7 @@ struct PairView: View {
             dayBefore = (effect?.lag ?? 0) > 0
             if let p = r.pair(lever, target), p.evidence.isEmpty, evidence == nil {
                 let data = try? await API(creds: store.creds).rpc("app_report_pair", json: ["p_a": p.a, "p_b": p.b])
-                evidence = data.flatMap { try? JSONDecoder().decode([REvidence].self, from: $0) } ?? []
+                evidence = data.flatMap { try? Lenient.array(REvidence.self, from: $0) } ?? []
             }
             do { rows = try await store.pairDays(lever: lever, target: target) } catch { self.error = error.localizedDescription }
             loaded = true

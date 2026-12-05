@@ -46,7 +46,7 @@ enum Bristol {
         struct Row: Decodable { let at: Date }
         guard prompts, store.creds.isComplete,
               let data = try? await API(creds: store.creds).rpc("app_stool_pending"),
-              let rows = try? Store.isoDecoder.decode([Row].self, from: data)
+              let rows = try? Lenient.array(Row.self, from: data, decoder: Store.isoDecoder)
         else { return [] }
         return rows.map(\.at)
     }

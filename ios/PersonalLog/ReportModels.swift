@@ -20,17 +20,18 @@ struct ReportData: Codable {
 
     init() {}
 
+    /// Every part on its own: a malformed finding or metric is left out, a malformed AI / review block is nil.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        date = try c.decodeIfPresent(String.self, forKey: .date)
-        keyMetrics = try c.decodeIfPresent([RKey].self, forKey: .keyMetrics) ?? []
-        tries = try c.decodeIfPresent([RTry].self, forKey: .tries) ?? []
-        timing = try c.decodeIfPresent([RTiming].self, forKey: .timing) ?? []
-        pairs = try c.decodeIfPresent([RPair].self, forKey: .pairs) ?? []
-        metrics = try c.decodeIfPresent([String: RMetric].self, forKey: .metrics) ?? [:]
-        ai = try c.decodeIfPresent(RAI.self, forKey: .ai)
-        review = try? c.decodeIfPresent(RReview.self, forKey: .review)
-        weightUnit = try c.decodeIfPresent(String.self, forKey: .weightUnit) ?? "lb"
+        date = c.lossyOptional(String.self, forKey: .date)
+        keyMetrics = c.lossyArray(RKey.self, forKey: .keyMetrics)
+        tries = c.lossyArray(RTry.self, forKey: .tries)
+        timing = c.lossyArray(RTiming.self, forKey: .timing)
+        pairs = c.lossyArray(RPair.self, forKey: .pairs)
+        metrics = c.lossyDictionary(RMetric.self, forKey: .metrics)
+        ai = c.lossyOptional(RAI.self, forKey: .ai)
+        review = c.lossyOptional(RReview.self, forKey: .review)
+        weightUnit = c.lossyOptional(String.self, forKey: .weightUnit) ?? "lb"
     }
 
     /// Without the metrics of hidden domains (the app setting's hidden_domains) and every finding naming one.
@@ -157,10 +158,10 @@ extension InsightPage {
 
 struct Insight: Decodable, Hashable {
     var headline: String?
-    var sections: [ISection]?
+    @LossyOptionalArray var sections: [ISection]? = nil   // a malformed idea is left out, not the whole answer
     var insights: [String]?
     var caveats: [String]?
-    var look_at: [Look]?
+    @LossyOptionalArray var look_at: [Look]? = nil
     var cached: Bool?
     var none: Bool?          // nothing stored yet
     var queued: Bool?        // just asked for: the PC's Claude Code worker is making it
@@ -186,9 +187,9 @@ struct ISection: Decodable, Hashable {
     let type: String          // pattern | trend | hypothesis | test | watch
     let title: String
     var reason: String?
-    var items: [Look] = []
+    @LossyArray var items: [Look] = []
     var followups: [String]?   // questions worth asking next about this idea
-    var from: FromFocus?       // the overview's: the perspective report it comes from
+    @LossyOptional var from: FromFocus? = nil   // the overview's: the perspective report it comes from
 
     var label: String {
         ["status": "At a glance", "recent": "Recent days", "pattern": "Pattern", "trend": "Trend", "hypothesis": "Hypothesis", "test": "Worth testing", "watch": "Watch"][type] ?? type.capitalized
@@ -201,10 +202,10 @@ struct AskAnswer: Decodable, Hashable {
     var question: String?
     var answer: String?
     var points: [String]?
-    var items: [Look]?
+    @LossyOptionalArray var items: [Look]? = nil
     var followups: [String]?
-    var citations: [Cite]?     // supplement questions: the papers the answer rests on
-    var remember: Remember?    // supplement questions: a reason stated in the question, offered for saving
+    @LossyOptionalArray var citations: [Cite]? = nil     // supplement questions: the papers the answer rests on
+    @LossyOptional var remember: Remember? = nil    // supplement questions: a reason stated in the question, offered for saving
     var none: Bool?
     var queued: Bool?
     var pending: Bool?
@@ -244,7 +245,7 @@ struct SavedAsk: Decodable {
     var section: String?
     var question: String?
     var thread: [String]?
-    var answer: AskAnswer?
+    @LossyOptional var answer: AskAnswer? = nil
     var pending: Bool?
     var error: String?
 }
@@ -301,9 +302,9 @@ struct RWeekday: Codable, Hashable {
 struct RKey: Codable, Hashable, Identifiable {
     let id: Int
     var goal: String?
-    var drivers: [REffect] = []
-    var curves: [RCurve] = []
-    var weekday: [RWeekday] = []
+    @LossyArray var drivers: [REffect] = []
+    @LossyArray var curves: [RCurve] = []
+    @LossyArray var weekday: [RWeekday] = []
 }
 
 struct RTarget: Codable, Hashable {
@@ -329,8 +330,8 @@ struct RTry: Codable, Hashable, Identifiable {
     var unit: String?   // share_of_days for a yes / no lever, else the lever's own
     let robust: Bool
     var tier: String?   // likely | possible | best guess (nil: from before tiers, read as likely)
-    var targets: [RTarget] = []
-    var costs: [RTarget] = []
+    @LossyArray var targets: [RTarget] = []
+    @LossyArray var costs: [RTarget] = []
     var id: String { "\(lever)-\(more)-\(horizon)" }
 }
 
@@ -365,7 +366,7 @@ struct RPair: Codable, Hashable, Identifiable {
     let sign: Int
     let methods: [String]   // the methods agreeing with the direction
     var disagree: [String]? = nil   // the ones pointing the other way
-    let evidence: [REvidence]
+    @LossyArray var evidence: [REvidence]
     var id: String { "\(a)-\(b)" }
     func other(than id: Int) -> Int { a == id ? b : a }
 }
@@ -374,14 +375,14 @@ struct RPair: Codable, Hashable, Identifiable {
 /// improvements, ideas, next steps.
 struct RReview: Codable, Hashable {
     var headline: String = ""
-    var sections: [Section] = []
+    @LossyArray var sections: [Section] = []
     /// The issue log as of this report (analysis.review_issue): every open issue and the ones fixed that day.
-    var issues: [RIssue]?
+    @LossyOptionalArray var issues: [RIssue]? = nil
 
     struct Section: Codable, Hashable {
         let type: String
         var title: String = ""
-        var items: [Item] = []
+        @LossyArray var items: [Item] = []
 
         var label: String {
             ["finding": "Finding", "data": "Data", "improvement": "Improvement", "idea": "Idea", "next": "Next step"][type] ?? type.capitalized
@@ -409,8 +410,8 @@ struct RIssue: Codable, Hashable, Identifiable {
     var isNew: Bool?
     var seenToday: Bool?
     var change: String?
-    var examples: [Note]?
-    var history: [Event]?
+    @LossyOptionalArray var examples: [Note]? = nil
+    @LossyOptionalArray var history: [Event]? = nil
 
     struct Note: Codable, Hashable { let date: String; var note: String = "" }
     struct Event: Codable, Hashable { let date: String; let status: String; var note: String? }

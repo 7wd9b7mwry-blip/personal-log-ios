@@ -56,9 +56,9 @@ struct ECGUnusual: Decodable, Hashable {
 }
 
 struct ECGDetail: Decodable {
-    let early: [ECGEarly]?
-    let pauses: [ECGPause]?
-    let unusual: [ECGUnusual]?
+    @LossyOptionalArray var early: [ECGEarly]? = nil
+    @LossyOptionalArray var pauses: [ECGPause]? = nil
+    @LossyOptionalArray var unusual: [ECGUnusual]? = nil
     let notes: [String]?
 }
 
@@ -98,9 +98,9 @@ struct ECGAnalysis: Decodable {
     let pr_ms: Double?
     let qt_ms: Double?
     let qtc_ms: Double?
-    let detail: ECGDetail?
-    let beats: ECGBeats?
-    let template: ECGTemplate?
+    @LossyOptional var detail: ECGDetail? = nil
+    @LossyOptional var beats: ECGBeats? = nil
+    @LossyOptional var template: ECGTemplate? = nil
 }
 
 struct ECGRecording: Decodable {
@@ -113,8 +113,8 @@ struct ECGRecording: Decodable {
     let apple_symptoms: String?
     let fs: Double
     let leads: [String: [Double]]
-    let analysis: ECGAnalysis?
-    let symptoms: [ECGSymptom]
+    @LossyOptional var analysis: ECGAnalysis? = nil   // a malformed analysis leaves the strip showing
+    @LossyArray var symptoms: [ECGSymptom]
 
     /// The six limb leads from I, II, III (Einthoven / Goldberger), or what there is.
     var allLeads: [(String, [Double])] {
@@ -202,10 +202,10 @@ struct ECGListView: View {
     private func load() async {
         do {
             let d = try await API(creds: store.creds).rpc("app_ecgs", json: ["p_days": 800])
-            items = try JSONDecoder().decode([ECGListItem].self, from: d)
+            items = try Lenient.array(ECGListItem.self, from: d)
             error = nil
         } catch {
-            self.error = "ECG list: \(error.localizedDescription)"
+            self.error = "ECG list: \(APIError.describe(error))"
         }
         loaded = true
     }
@@ -269,7 +269,7 @@ struct ECGDetailView: View {
             rec = try JSONDecoder().decode(ECGRecording.self, from: d)
             error = nil
         } catch {
-            self.error = "ECG: \(error.localizedDescription)"
+            self.error = "ECG: \(APIError.describe(error))"
         }
     }
 

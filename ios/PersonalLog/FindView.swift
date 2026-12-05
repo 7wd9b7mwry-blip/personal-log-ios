@@ -111,8 +111,8 @@ struct RetraceResult: Decodable {
         let end: String?
         let minutes: Double
     }
-    let places: [Place]?
-    let away: [Stop]?
+    @LossyOptionalArray var places: [Place]? = nil   // a malformed row is left out, not the result
+    @LossyOptionalArray var away: [Stop]? = nil
     let tips: [String]?
     let error: String?
 }

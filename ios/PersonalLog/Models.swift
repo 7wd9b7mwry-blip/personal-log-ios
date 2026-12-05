@@ -13,7 +13,7 @@ struct ButtonSpec: Codable, Hashable, Identifiable {
 
 struct ButtonGroup: Codable, Hashable, Identifiable {
     let title: String
-    let buttons: [ButtonSpec]
+    @LossyArray var buttons: [ButtonSpec]   // a malformed button is left out, not the whole config
     var id: String { title }
 }
 
@@ -42,15 +42,16 @@ struct AppConfig: Codable {
 
     init() {}
 
+    /// Every part on its own: a malformed group, time or setting falls back to its default, not the whole config.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        groups = try c.decodeIfPresent([ButtonGroup].self, forKey: .groups) ?? []
-        last = try c.decodeIfPresent([String: Date].self, forKey: .last) ?? [:]
-        running = try c.decodeIfPresent([String: Date].self, forKey: .running) ?? [:]
-        foodShortcut = try c.decodeIfPresent(String.self, forKey: .foodShortcut) ?? "Log Foods From App"
-        hiddenDomains = try c.decodeIfPresent([String].self, forKey: .hiddenDomains) ?? ["appearance"]
-        holidays = try c.decodeIfPresent([String].self, forKey: .holidays) ?? []
-        dayType = try? c.decodeIfPresent(DayTypeConfig.self, forKey: .dayType)
+        groups = c.lossyArray(ButtonGroup.self, forKey: .groups)
+        last = c.lossyDictionary(Date.self, forKey: .last)
+        running = c.lossyDictionary(Date.self, forKey: .running)
+        foodShortcut = c.lossyOptional(String.self, forKey: .foodShortcut) ?? "Log Foods From App"
+        hiddenDomains = c.lossyOptional([String].self, forKey: .hiddenDomains) ?? ["appearance"]
+        holidays = c.lossyOptional([String].self, forKey: .holidays) ?? []
+        dayType = c.lossyOptional(DayTypeConfig.self, forKey: .dayType)
     }
 }
 
@@ -90,9 +91,9 @@ struct Recipe: Codable, Hashable {
     var subcategory: String?  // the AI's second level under the category (none while the category is small)
     var score: Double?        // how much it is used lately (recency-weighted logs, macrofactor.recipe_score)
     var prompt: String?       // the recipe's own "how many" question (e.g. How many waffles?)
-    var cost: RecipeCost?     // one serving's estimated cost (food.recipe_cost)
-    var health_score: FoodHealth?   // predicted health per serving (food.health_score); nil = not scored yet
-    let items: [RecipeItem]
+    @LossyOptional var cost: RecipeCost? = nil     // one serving's estimated cost (food.recipe_cost)
+    @LossyOptional var health_score: FoodHealth? = nil   // predicted health per serving (food.health_score); nil = not scored yet
+    @LossyArray var items: [RecipeItem]
 }
 
 /// A recipe's estimated cost: one serving, its calories, $ per 100 kcal, and how many servings are usually logged.
@@ -116,9 +117,9 @@ struct RecipeBook: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        names = try c.decodeIfPresent([String].self, forKey: .names) ?? []
-        categories = try c.decodeIfPresent([String].self, forKey: .categories) ?? []
-        recipes = try c.decodeIfPresent([String: Recipe].self, forKey: .recipes) ?? [:]
+        names = c.lossyArray(String.self, forKey: .names)
+        categories = c.lossyArray(String.self, forKey: .categories)
+        recipes = c.lossyDictionary(Recipe.self, forKey: .recipes)   // a malformed recipe is left out, not the book
     }
 
     /// The ones used lately (score 1+, most used first, at most 6) and the rest (alphabetical).
@@ -173,7 +174,7 @@ struct OutEvent: Codable, Hashable, Identifiable {
 /// A day's logged events (public.app_events).
 struct EventDay: Codable {
     let day: String
-    let events: [LoggedEvent]
+    @LossyArray var events: [LoggedEvent]   // a malformed event is left out, not the whole day
 }
 
 struct LoggedEvent: Codable, Hashable, Identifiable {

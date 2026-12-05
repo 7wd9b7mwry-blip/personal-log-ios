@@ -33,7 +33,7 @@ final class DoseQueue: ObservableObject {
 
     init() {
         items = (UserDefaults.standard.data(forKey: Self.key))
-            .flatMap { try? JSONDecoder().decode([Item].self, from: $0) } ?? []
+            .flatMap { try? Lenient.array(Item.self, from: $0) } ?? []
     }
 
     private func save() {

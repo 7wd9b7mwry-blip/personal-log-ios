@@ -42,8 +42,8 @@ struct FoodPrices: Codable {
         var id: String { title }
     }
     struct ValueLists: Codable, Hashable {
-        let foods: [Value]
-        let recipes: [Value]
+        @LossyArray var foods: [Value]
+        @LossyArray var recipes: [Value]
     }
     struct DayCost: Codable, Hashable, Identifiable {
         let day: String
@@ -52,13 +52,13 @@ struct FoodPrices: Codable {
         var date: Date { LogDay.date(day) }
     }
     struct Summary: Codable, Hashable {
-        let periods: [String: FoodCostPeriod]
-        let trend: [DayCost]
+        @LossyDictionary var periods: [String: FoodCostPeriod]
+        @LossyArray var trend: [DayCost]
     }
     let office_food_free: Bool
-    var summary: Summary? = nil
-    var value: ValueLists? = nil
-    let foods: [Food]
+    @LossyOptional var summary: Summary? = nil
+    @LossyOptional var value: ValueLists? = nil
+    @LossyArray var foods: [Food]   // a malformed food is left out, not the whole list
 }
 
 /// One period's food cost (food.cost_summary): the total, the days with food logged, per day, per 100 kcal.
@@ -110,7 +110,7 @@ extension Store {
         do {
             return try JSONDecoder().decode(FoodPrices.self, from: data)
         } catch {
-            message = "Prices: \(error.localizedDescription)"
+            message = "Prices: \(APIError.describe(error))"
             return nil
         }
     }

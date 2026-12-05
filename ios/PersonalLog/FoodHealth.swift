@@ -24,11 +24,11 @@ struct FoodHealth: Codable, Hashable {
     var judged: String? = nil // "per 100 kcal" (food quality, so a big meal isn't better for its size) | "per serving" (no calories)
     var basis: String? = nil  // research only | research + my data
     var confidence: String? = nil   // low (research only) | weak | moderate | strong
-    var parts: [Part]? = nil
+    @LossyOptionalArray var parts: [Part]? = nil   // not a list (the "[]" string of 2026-12-05) = nil
     var kind: String? = nil       // "supplement" when it's supplements only (no food score)
     var versus: String? = nil     // what the word compares with: "your supplements" (else your foods)
     var members: Int? = nil       // supplements counted in the number
-    var unscored: [String]? = nil // parts with no research yet (medications, foods not scored yet)
+    @LossyOptionalArray var unscored: [String]? = nil // parts with no research yet (medications, foods not scored yet)
 
     init?(_ raw: Any?) {
         guard let d = raw as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: d),

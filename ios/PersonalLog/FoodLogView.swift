@@ -19,7 +19,7 @@ struct FoodSuggestion: Codable, Hashable, Identifiable {
     let kcal: Double
     let protein: Double
     let why: String
-    var health_score: FoodHealth? = nil   // food.health_score per serving
+    @LossyOptional var health_score: FoodHealth? = nil   // food.health_score per serving
     var id: String { recipe }
 }
 
@@ -45,8 +45,8 @@ struct FoodDay: Codable {
         let protein: Double?
         let water_ml: Double?
         var cost: Double? = nil
-        var health_score: FoodHealth? = nil   // the recipe's predicted health per serving (food.health_score)
-        let items: [Item]
+        @LossyOptional var health_score: FoodHealth? = nil   // the recipe's predicted health per serving (food.health_score)
+        @LossyArray var items: [Item]   // a malformed food is left out, not the whole day
         var id: String { log_id }
     }
     /// Our energy expenditure estimate (food.tdee): the typical day's burn, today's with the activity so far, and the
@@ -60,15 +60,15 @@ struct FoodDay: Codable {
         var error_n: Int? = nil
     }
     let day: String
-    let totals: [String: Double]
-    var tdee: TDEE?
+    @LossyDictionary var totals: [String: Double]
+    @LossyOptional var tdee: TDEE? = nil
     let target: [String: Double?]
-    let left: [String: Double]
+    @LossyDictionary var left: [String: Double]
     let mirror_macrofactor: Bool
-    let logs: [Log]
+    @LossyArray var logs: [Log]   // a malformed log is left out, not the whole day
     var cost: Double? = nil                // the day's estimated cost
     var cost_priced_share: Double? = nil   // the share of its calories with a price
-    var cost_summary: [String: FoodCostPeriod]? = nil   // no longer sent (costs live in Food > Prices and Rankings > Food)
+    @LossyOptional var cost_summary: [String: FoodCostPeriod]? = nil   // no longer sent (costs live in Food > Prices and Rankings > Food)
 
     func goal(_ k: String) -> Double? { target[k] ?? nil }
 }
@@ -171,6 +171,8 @@ struct FoodTodayView: View {
     @State private var healthOpen: FoodHealthTarget?
     @State private var day = LogDay.today()
     @State private var other: FoodDay?   // a past day's log
+    @State private var otherKey: String?   // the day `other` is for
+    @State private var otherError: String?   // why the past day didn't load (not shown as "Nothing logged")
 
     private var isToday: Bool { day == LogDay.today() }
     private var shown: FoodDay? { isToday ? store.foodDay : other }
@@ -191,7 +193,22 @@ struct FoodTodayView: View {
         if isToday {
             await store.loadFoodDay()
         } else {
-            other = await store.fetchFoodDay(LogDay.key(day))
+            let key = LogDay.key(day)
+            if otherKey != key {   // another day: not the last one's log meanwhile
+                other = nil
+                otherError = nil
+                otherKey = key
+            }
+            let r = await store.foodDayResult(key)
+            if Task.isCancelled { return }
+            switch r {
+            case let .success(d):
+                other = d
+                otherError = nil
+            case let .failure(e):
+                other = nil
+                otherError = APIError.describe(e)
+            }
         }
     }
 
@@ -312,8 +329,14 @@ struct FoodTodayView: View {
             }
         }
         .overlay {
-            if !isToday && (shown?.logs.isEmpty ?? true) {
-                ContentUnavailableView("Nothing logged", systemImage: "fork.knife")
+            if !isToday {
+                if let otherError {
+                    LoadFailedView(error: otherError) { await reload() }
+                } else if let o = other, o.logs.isEmpty {   // only a day that loaded with no logs
+                    ContentUnavailableView("Nothing logged", systemImage: "fork.knife")
+                } else if other == nil {
+                    ProgressView()
+                }
             }
         }
         .navigationTitle(LogDay.title(day))

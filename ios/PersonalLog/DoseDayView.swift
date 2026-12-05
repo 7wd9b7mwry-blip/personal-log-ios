@@ -11,8 +11,8 @@ import SwiftUI
 struct DoseDay: Codable {
     let day: String
     let today: Bool
-    let items: [DoseItem]
-    let confirm: [DoseConfirm]?   // open questions about too-long sensor opens (any day, last 30)
+    @LossyArray var items: [DoseItem]   // a malformed item is left out, not the whole day
+    @LossyOptionalArray var confirm: [DoseConfirm]? = nil   // open questions about too-long sensor opens (any day, last 30)
 }
 
 /// A bottle / box off its sensor longer than the long-open limit (6 h) isn't logged as a dose (it usually fell); the
@@ -32,7 +32,7 @@ struct DoseConfirm: Codable, Hashable, Identifiable {
     let id: Int
     let label: String?
     let question: String
-    let items: [Item]
+    @LossyArray var items: [Item]
 
     var openItems: [Item] { items.filter(\.open) }
 }
@@ -62,10 +62,10 @@ struct DoseItem: Codable, Hashable, Identifiable {
 
     let name: String
     let slot: String?        // morning | night (the supplement box), else nil
-    let taken: [Taken]
-    let skip: Skip?
+    @LossyArray var taken: [Taken]
+    @LossyOptional var skip: Skip? = nil
     let excepted: [String]?      // component names not taken that day
-    let components: [Component]?
+    @LossyOptionalArray var components: [Component]? = nil
     let after: String?       // its chore's start time (HH:MM), when it has one
     let status: String       // taken | skipped | asked | due | later | missed | none
 

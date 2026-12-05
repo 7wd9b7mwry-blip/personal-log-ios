@@ -18,7 +18,7 @@ struct FindItems: Decodable {
         let area: String?
         let proxy: String?
         let rssi: Double?
-        let proxies: [Proxy]?
+        @LossyOptionalArray var proxies: [Proxy]? = nil
 
         var place: String { zone ?? area ?? proxy ?? "somewhere at home" }
     }
@@ -28,7 +28,7 @@ struct FindItems: Decodable {
         let kind: String?
         let last_heard: String?
         let last_moved: String?
-        let loc: Where?
+        @LossyOptional var loc: Where? = nil
 
         enum CodingKeys: String, CodingKey { case mac, name, kind, last_heard, last_moved, loc = "where" }
 
@@ -37,12 +37,12 @@ struct FindItems: Decodable {
         static func == (a: Item, b: Item) -> Bool { a.mac == b.mac }
         func hash(into h: inout Hasher) { h.combine(mac) }
     }
-    let items: [Item]?
+    @LossyOptionalArray var items: [Item]? = nil   // a malformed item is left out, not the list
     let error: String?
 }
 
 struct FindLive: Decodable {
-    let loc: FindItems.Where?
+    @LossyOptional var loc: FindItems.Where? = nil
     let error: String?
 
     enum CodingKeys: String, CodingKey { case loc = "where", error }
@@ -122,7 +122,7 @@ struct FindTagsCard: View {
             result = try JSONDecoder().decode(FindItems.self, from: data)
             failed = nil
         } catch {
-            failed = "Couldn't load the tagged items: \(error.localizedDescription)"
+            failed = "Couldn't load the tagged items: \(APIError.describe(error))"
         }
     }
 }
@@ -208,7 +208,7 @@ struct TagSearchView: View {
                 live = r.loc
                 liveError = r.error
             } catch {
-                if !Task.isCancelled { liveError = "Couldn't reach the database: \(error.localizedDescription)" }
+                if !Task.isCancelled { liveError = "Couldn't reach the database: \(APIError.describe(error))" }
             }
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }

@@ -237,7 +237,7 @@ final class Store: ObservableObject {
             }
             write("report_meta.json", ["id": String(id), "date": reportDate ?? ""])
         } catch {
-            reportError = error.localizedDescription
+            reportError = APIError.describe(error)
         }
     }
 
@@ -325,7 +325,7 @@ final class Store: ObservableObject {
     func asks(_ page: InsightPage) async -> [SavedAsk] {
         var body: [String: Any] = page.body
         body["asks"] = true
-        struct R: Decodable { let asks: [SavedAsk] }
+        struct R: Decodable { @LossyArray var asks: [SavedAsk] }
         guard let data = try? await API(creds: creds).function("app-insight", json: body, timeout: 30),
               let r = try? JSONDecoder().decode(R.self, from: data) else { return [] }
         return r.asks
@@ -564,50 +564,44 @@ final class Store: ObservableObject {
     func loadFoodSuggest() async {
         guard creds.isComplete,
               let data = try? await API(creds: creds).rpc("app_food_suggest", json: ["p_limit": 3]),
-              let s = try? JSONDecoder().decode([FoodSuggestion].self, from: data)
+              let s = try? Lenient.array(FoodSuggestion.self, from: data)
         else { return }
         foodSuggest = s
     }
 
-    /// One day's food log (public.app_food_day; nil = today, by the day boundary).
-    func fetchFoodDay(_ day: String?) async -> FoodDay? {
-        guard creds.isComplete,
-              let data = try? await API(creds: creds).rpc("app_food_day", json: day.map { ["p_day": $0] } ?? [:])
-        else { return nil }
+    /// One RPC decoded, or why not (no credentials, the network, or data the app can't read: its path in the
+    /// response), so a screen can say "Couldn't load" instead of showing an empty day.
+    func rpcResult<T: Decodable>(_ type: T.Type, _ name: String, json: Any = [String: Any]()) async -> Result<T, Error> {
+        guard creds.isComplete else { return .failure(APIError.notConfigured) }
         do {
-            return try Self.isoDecoder.decode(FoodDay.self, from: data)
+            let data = try await API(creds: creds).rpc(name, json: json)
+            return .success(try Self.isoDecoder.decode(T.self, from: data))
         } catch {
-            message = "Food: \(error.localizedDescription)"
-            return nil
+            return .failure(error)
         }
+    }
+
+    /// One day's food log (public.app_food_day; nil = today, by the day boundary).
+    func foodDayResult(_ day: String?) async -> Result<FoodDay, Error> {
+        let r = await rpcResult(FoodDay.self, "app_food_day", json: day.map { ["p_day": $0] } ?? [:])
+        if case let .failure(e) = r, e is DecodingError { message = "Food: " + APIError.describe(e) }
+        return r
+    }
+
+    func fetchFoodDay(_ day: String?) async -> FoodDay? {
+        try? await foodDayResult(day).get()
     }
 
     /// One day's logged events (public.app_events; nil = today, by the day boundary).
-    func fetchEvents(_ day: String?, all: Bool = false) async -> EventDay? {
+    func eventsResult(_ day: String?, all: Bool = false) async -> Result<EventDay, Error> {
         var args: [String: Any] = ["p_all": all]
         if let day { args["p_day"] = day }
-        guard creds.isComplete,
-              let data = try? await API(creds: creds).rpc("app_events", json: args)
-        else { return nil }
-        do {
-            return try Self.isoDecoder.decode(EventDay.self, from: data)
-        } catch {
-            message = "History: \(error.localizedDescription)"
-            return nil
-        }
+        return await rpcResult(EventDay.self, "app_events", json: args)
     }
 
     /// One day replayed (public.app_day_replay): sleep, rooms, places, events, food, habit episodes, media in time order.
-    func fetchDayReplay(_ day: String) async -> DayReplay? {
-        guard creds.isComplete,
-              let data = try? await API(creds: creds).rpc("app_day_replay", json: ["p_day": day])
-        else { return nil }
-        do {
-            return try Self.isoDecoder.decode(DayReplay.self, from: data)
-        } catch {
-            message = "Day replay: \(error.localizedDescription)"
-            return nil
-        }
+    func dayReplayResult(_ day: String) async -> Result<DayReplay, Error> {
+        await rpcResult(DayReplay.self, "app_day_replay", json: ["p_day": day])
     }
 
     /// Logs anything at a past time (public.app_event_add): kind log (once), val (an amount) or session (start and end).
@@ -630,7 +624,7 @@ final class Store: ObservableObject {
     /// The focused reports (public.app_focus_list).
     func loadFocusReports() async {
         guard creds.isComplete, let data = try? await API(creds: creds).rpc("app_focus_list"),
-              let list = try? JSONDecoder().decode([FocusReport].self, from: data) else { return }
+              let list = try? Lenient.array(FocusReport.self, from: data) else { return }
         focusReports = list
     }
 
@@ -660,7 +654,7 @@ final class Store: ObservableObject {
     /// The ideas and feature requests (public.app_features).
     func fetchFeatures() async -> [Feature] {
         guard creds.isComplete, let data = try? await API(creds: creds).rpc("app_features", json: [:]) else { return [] }
-        return (try? Self.isoDecoder.decode([Feature].self, from: data)) ?? []
+        return (try? Lenient.array(Feature.self, from: data, decoder: Self.isoDecoder)) ?? []
     }
 
     /// Add, change or delete an idea (public.app_feature_save); nil when saved, else the error.

@@ -78,6 +78,7 @@ enum APIError: LocalizedError {
             default: break
             }
         }
+        if error is DecodingError { return "Unexpected data at " + Lenient.describe(error) }
         return error.localizedDescription
     }
 }

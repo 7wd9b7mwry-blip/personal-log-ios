@@ -20,9 +20,9 @@ struct CausalGraph: Decodable {
         let q: Double?
     }
     struct Report: Decodable, Hashable, Identifiable { let id: Int; let title: String; let metrics: [Int]; let area: [Int]? }
-    let nodes: [Node]
-    let edges: [Edge]
-    let reports: [Report]?
+    @LossyArray var nodes: [Node]   // a malformed metric or link is left out, not the whole map
+    @LossyArray var edges: [Edge]
+    @LossyOptionalArray var reports: [Report]? = nil
 }
 
 struct CausalMapView: View {
@@ -278,7 +278,7 @@ struct CausalMapView: View {
             graph = try JSONDecoder().decode(CausalGraph.self, from: data)
             reset()
         } catch {
-            self.error = "Couldn't load the map: \(error.localizedDescription)"
+            self.error = "Couldn't load the map: \(APIError.describe(error))"
         }
     }
 

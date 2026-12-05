@@ -15,13 +15,23 @@ struct RecentView: View {
     @State private var stoolFor: StoolPrompt?   // a bowel movement's stool type, added after the fact (#182)
     @State private var askAI = false
     @State private var error: String?
+    @State private var loadError: String?   // why the day didn't load (not shown as "Nothing logged")
     @State private var search = ""
     @AppStorage("historyAll") private var all = false
 
     private var isToday: Bool { day == LogDay.today() }
 
     private func reload() async {
-        data = await store.fetchEvents(LogDay.key(day), all: all)
+        let r = await store.eventsResult(LogDay.key(day), all: all)
+        if Task.isCancelled { return }
+        switch r {
+        case let .success(d):
+            data = d
+            loadError = nil
+        case let .failure(e):
+            data = nil
+            loadError = APIError.describe(e)
+        }
     }
 
     private var shown: [LoggedEvent] {
@@ -82,7 +92,9 @@ struct RecentView: View {
             }
         }
         .overlay {
-            if (data?.events.isEmpty ?? true) && !(isToday && store.recent.contains { !$0.sent }) {
+            if let loadError {
+                LoadFailedView(error: loadError) { await reload() }
+            } else if (data?.events.isEmpty ?? true) && !(isToday && store.recent.contains { !$0.sent }) {
                 ContentUnavailableView("Nothing logged", systemImage: "clock",
                                        description: Text("Tap + to add something to this day."))
             }

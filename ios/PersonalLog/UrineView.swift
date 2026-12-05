@@ -9,12 +9,12 @@ import SwiftUI
 /// it never becomes a metric, an outcome, a report line or the weekly chore, and shows under Guest results only.
 struct UrineState: Decodable {
     var strip: String?
-    var pads: [UrinePadSpec]
+    @LossyArray var pads: [UrinePadSpec]
     var claude_fallback: Bool
     var auto_trusted: Bool
-    var calibration: UrineCalibration?
-    var readings: [UrineReading]
-    var guest_readings: [UrineReading]?
+    @LossyOptional var calibration: UrineCalibration? = nil
+    @LossyArray var readings: [UrineReading]   // a malformed reading is left out, not the screen
+    @LossyOptionalArray var guest_readings: [UrineReading]? = nil
 
     func reading(_ id: Int) -> UrineReading? {
         readings.first { $0.id == id } ?? guest_readings?.first { $0.id == id }
@@ -27,7 +27,7 @@ struct UrinePadSpec: Decodable, Hashable {
     let unit: String
     let seconds: Int
     let normal: [Double]
-    let blocks: [UrineBlock]
+    @LossyArray var blocks: [UrineBlock]
 
     /// "Negative", "5.0–8.0", "0.2–1 mg/dL"
     var normalText: String {
@@ -70,7 +70,7 @@ struct UrineReading: Decodable, Identifiable, Hashable {
     let taken_at: String
     let status: String
     let method: String?
-    let pads: [String: UrinePad]
+    @LossyDictionary var pads: [String: UrinePad]
     let error: String?
     let attempts: Int
     let has_photo: Bool
