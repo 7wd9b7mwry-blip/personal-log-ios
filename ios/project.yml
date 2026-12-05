@@ -42,6 +42,7 @@ targets:
         LSApplicationQueriesSchemes: [shortcuts]
         NSBluetoothAlwaysUsageDescription: The Find tab listens for a tagged item's Bluetooth signal while you search for it, to show whether you're getting closer.
         NSCameraUsageDescription: The Find tab's camera search shows the PC what you are pointing at, to spot a lost item.
+        NSMicrophoneUsageDescription: The EEG lie detector listens for when you start and stop answering and measures your voice's pitch and pauses on the phone; no audio is recorded or uploaded.
         NSMotionUsageDescription: Labs "AirPods head tilt" reads your AirPods' head motion while the app is open, to count minutes with your head tilted forward (posture). A Bowel Movement session ends when your motion history shows you started walking.
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [morning-alarms]

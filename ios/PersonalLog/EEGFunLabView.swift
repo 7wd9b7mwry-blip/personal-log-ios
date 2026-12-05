@@ -15,6 +15,7 @@ import QuartzCore
 ///                  picked), with a calibration and a test mode
 ///   Telekinesis    a ball rises with focus or a lantern glows with relaxation (the live scores, 1.5 s)
 ///   Song reactions the scores, heart rate and blood flow during each YouTube Music track heard with the band on
+///   Live lie detector  EEGLieDetectorView.swift (answers out loud, a per-person model; analysis/eeg_lie.py)
 /// RPCs: app_eeg_cit_submit / _status / _truth / app_eeg_cit_games, app_eeg_mind_categories / _start / _round /
 /// _status, app_eeg_gestures / _set / _test, app_eeg_gesture_cal_start / _status, app_eeg_neuro_save / _games,
 /// app_eeg_songs, app_eeg_live, app_eeg_clock.
@@ -30,6 +31,9 @@ struct EEGFunLabView: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                    Card(title: "Live lie detector", intro: "Answer out loud; your heart, eyes, brain (before you speak) and voice give a truth / lie verdict per answer, from a model trained on your own lies.") {
+                        FunLinkRow(title: "Calibrate, play solo or with a friend") { LieDetectorView() }
+                    }
                     mindCard
                     Card(title: "Gestures", intro: "Double blink or double clench your jaw to run a Home Assistant action: a light, a scene, a script.") {
                         FunLinkRow(title: "Set up gestures") { GesturesView() }
