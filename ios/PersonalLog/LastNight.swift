@@ -272,6 +272,13 @@ struct LastNightView: View {
         let when = early > 0 ? "\(early) min early" : early < 0 ? "\(-early) min late" : "at the wake-up"
         let rule = r["rule"] as? String
         let flex = r["flexible"] as? Bool == true
+        let rang: String = LastNightData.clock(r["rang"]) ?? "–"
+        let lightRules: Set<String> = ["window", "light_ending", "awake_early"]
+        let stageText: String = lightRules.contains(rule ?? "") ? " (light sleep)" : ""
+        let flexText: String = flex ? " · flexible" : ""
+        let lost: Int = Int(LastNightData.number(r["lost_min"]) ?? 0)
+        let lostText: String = lost > 0 ? " · cut \(lost) min" : ""
+        let line: String = "Rang " + rang + ", " + when + stageText + flexText + lostText
         return VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(ModelChart.day(r["day"]).map { $0.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()) } ?? "")
@@ -280,10 +287,7 @@ struct LastNightView: View {
                 Text(LastNightData.hm(asleep) ?? "–").font(.subheadline.monospacedDigit())
                     .foregroundStyle(short ? Color.orange : Color.primary)
             }
-            Text("Rang " + (LastNightData.clock(r["rang"]) ?? "–") + ", " + when
-                 + (rule == "window" || rule == "light_ending" || rule == "awake_early" ? " (light sleep)" : "")
-                 + (flex ? " · flexible" : "")
-                 + ((LastNightData.number(r["lost_min"]) ?? 0) > 0 ? " · cut \(Int(LastNightData.number(r["lost_min"]) ?? 0)) min" : ""))
+            Text(line)
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
