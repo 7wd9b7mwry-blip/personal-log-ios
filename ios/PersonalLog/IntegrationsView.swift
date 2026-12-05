@@ -13,6 +13,7 @@ struct IntegrationsView: View {
     @State private var checked: Date?
     @State private var error: String?
     @State private var loading = false
+    @State private var coverage: [CoverageSource] = []   // analysis.coverage_summary (CoverageView.swift)
 
     struct Item: Identifiable, Hashable {
         let key, kind, name, detail: String
@@ -33,16 +34,20 @@ struct IntegrationsView: View {
                     NavigationLink { WearablesCompareView() } label: { Label("Wearables side by side", systemImage: "applewatch.and.arrow.forward") }
                     // the Muse S Athena: live signal, sensor contact, sessions (EEGView.swift)
                     NavigationLink { EEGView() } label: { Label("EEG headband", systemImage: "brain.head.profile") }
+                    // every wearable / sensor vs when it is expected to log, 14 days of gaps (CoverageView.swift)
+                    NavigationLink { CoverageView(sources: coverage) } label: {
+                        Label(coverageLabel, systemImage: "waveform.path.ecg.rectangle")
+                    }
                     NavigationLink { AddPSNView(reload: load) } label: { Label("Add a PlayStation account", systemImage: "plus.circle") }
                 }
                 let bad = items.filter { !$0.ok }
                 if !bad.isEmpty {
                     Section("Needs attention") { ForEach(bad) { row($0) } }
                 }
-                ForEach(["sync", "feed", "ha", "signal"], id: \.self) { k in
+                ForEach(["sync", "feed", "coverage", "ha", "signal"], id: \.self) { k in
                     let ok = items.filter { $0.ok && $0.kind == k }
                     if !ok.isEmpty {
-                        Section(k == "sync" ? "Syncs" : k == "feed" ? "Devices" : k == "ha" ? "Home Assistant" : "Signals") {
+                        Section(Self.sectionTitle(k)) {
                             ForEach(ok) { row($0) }
                         }
                     }
@@ -58,6 +63,22 @@ struct IntegrationsView: View {
             .task { await load() }
             .overlay { if loading && items.isEmpty { ProgressView() } }
         }
+    }
+
+    static func sectionTitle(_ k: String) -> String {
+        switch k {
+        case "sync": return "Syncs"
+        case "feed": return "Devices"
+        case "coverage": return "Coverage now"
+        case "ha": return "Home Assistant"
+        default: return "Signals"
+        }
+    }
+
+    /// "Coverage: 2 with gaps" over the last 14 days
+    private var coverageLabel: String {
+        let n = coverage.filter { $0.gapMin > 0 }.count
+        return n == 0 ? "Coverage" : "Coverage: \(n) with gaps (14 days)"
     }
 
     private func row(_ i: Item) -> some View {
@@ -91,6 +112,7 @@ struct IntegrationsView: View {
                             fixKind: fix?["kind"] as? String, fixNote: fix?["note"] as? String, fixURL: fix?["url"] as? String,
                             fixLabel: fix?["label"] as? String, signal: fix?["signal"] as? String)
             }
+            coverage = ((j["coverage"] as? [String: Any])?["sources"] as? [[String: Any]] ?? []).map(CoverageSource.init)
             checked = date(j["checked"]) ?? Date()
             error = nil
         } catch {

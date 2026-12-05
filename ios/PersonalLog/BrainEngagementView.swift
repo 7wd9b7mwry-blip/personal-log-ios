@@ -191,7 +191,7 @@ struct BrainEngagementView: View {
             let n = (x["items_with_eeg"] as? NSNumber)?.intValue ?? 0
             let need = (x["needed"] as? NSNumber)?.intValue ?? 20
             let name: String = names[k] ?? k
-            guard x["status"] as? String == "ok" else { return name + ": \(n) of \(need) items with EEG" }
+            guard x["status"] as? String == "ok" else { return name + ": \(n) of \(need) rated items with EEG" }
             let helps: Bool = x["improves"] as? Bool ?? false
             return name + (helps ? ": helps on held-out items (Labs 'eeg_brain_recs')" : ": no held-out gain yet")
         }
@@ -276,5 +276,49 @@ struct BrainGroupRow: View {
         let n = (group["items"] as? NSNumber)?.intValue ?? 0
         let m = BrainItems.num(group["clean_min"]) ?? 0
         return kind + " · \(n) item" + (n == 1 ? "" : "s") + String(format: " · %.0f clean min", m)
+    }
+}
+
+/// The Report tab's Brain card (public.app_brain_report -> eeg.brain_report, the same lines as the report's Brain
+/// section): last night's EEG sleep next to Oura's, yesterday's waking EEG, what held attention, EEG around events,
+/// the EEG experiments. Every section always has a line; tap through to the EEG page.
+struct BrainReportCard: View {
+    @EnvironmentObject var store: Store
+    @State private var sections: [[String: Any]] = []
+    @State private var error: String?
+
+    var body: some View {
+        Card(title: "Brain", intro: "The Muse: sleep stages from the EEG, waking scores as percentiles of your own clean data.") {
+            if let error { Muted(text: error) }
+            ForEach(Array(sections.enumerated()), id: \.offset) { _, s in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(s["title"] as? String ?? "").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
+                    ForEach(Array((s["lines"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, l in
+                        Text(l["text"] as? String ?? "")
+                            .font(.system(size: l["muted"] as? Bool == true ? 13 : 14))
+                            .foregroundStyle(l["muted"] as? Bool == true ? Theme.muted : Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 5)
+            }
+            NavigationLink { EEGView() } label: {
+                Text("EEG page").font(.system(size: 14, weight: .semibold))
+            }
+            .padding(.top, 4)
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_brain_report")
+            let j = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            sections = j["sections"] as? [[String: Any]] ?? []
+            error = nil
+        } catch {
+            if (error as? URLError)?.code == .cancelled { return }
+            self.error = APIError.describe(error)
+        }
     }
 }

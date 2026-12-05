@@ -72,6 +72,15 @@ struct SeriesPoint: Identifiable {
     let series: String
 }
 
+/// A shaded range at one time (lo...hi) for one series.
+struct BandPoint: Identifiable {
+    let id: Int
+    let t: Date
+    let lo: Double
+    let hi: Double
+    let series: String
+}
+
 // MARK: - Today's curves
 
 /// public.app_today_curves: every 15 min from today 5 AM to 8 AM tomorrow.
@@ -81,6 +90,10 @@ struct TodayCurves {
         let name: String
         let unit: String
         let values: [Double?]
+        /// The same doses at the published half-life range's ends (empty without a range; #213).
+        let valuesLo: [Double?]
+        let valuesHi: [Double?]
+        let halfLifeRange: [Double]
         let now: Double?
         let atBed: Double?
         let atWake: Double?
@@ -93,7 +106,10 @@ struct TodayCurves {
 
         static func parse(_ d: [String: Any]) -> Drug {
             Drug(key: d["key"] as? String ?? "", name: d["name"] as? String ?? "", unit: d["unit"] as? String ?? "",
-                 values: ModelChart.values(d["values"]), now: ModelChart.num(d["now"]),
+                 values: ModelChart.values(d["values"]), valuesLo: ModelChart.values(d["values_lo"]),
+                 valuesHi: ModelChart.values(d["values_hi"]),
+                 halfLifeRange: ModelChart.values(d["half_life_range_h"]).compactMap { $0 },
+                 now: ModelChart.num(d["now"]),
                  atBed: ModelChart.num(d["at_bed"]), atWake: ModelChart.num(d["at_wake"]),
                  onePeak: ModelChart.num(d["one_dose_peak"]) ?? 1, halfLife: ModelChart.num(d["half_life_h"]) ?? 0,
                  source: d["source"] as? String, threshold: ModelChart.num(d["threshold"]))
@@ -175,6 +191,20 @@ struct TodayCurves {
         for d in meds where d.onePeak > 0 {
             for (i, v) in d.values.enumerated() {
                 if let v { out.append(SeriesPoint(id: out.count, t: time(i), v: v / d.onePeak * 100, series: d.short)) }
+            }
+        }
+        return out
+    }
+
+    /// Each medication's half-life range as a band (low / high end, whichever is lower at each time), same scale.
+    func medBands() -> [BandPoint] {
+        var out: [BandPoint] = []
+        for d in meds where d.onePeak > 0 && d.valuesLo.count == d.values.count && d.valuesHi.count == d.values.count {
+            for i in d.values.indices {
+                if let a = d.valuesLo[i], let b = d.valuesHi[i] {
+                    out.append(BandPoint(id: out.count, t: time(i), lo: min(a, b) / d.onePeak * 100,
+                                         hi: max(a, b) / d.onePeak * 100, series: d.short))
+                }
             }
         }
         return out
@@ -313,6 +343,9 @@ struct MedsCurveCard: View {
         var out: [String] = []
         for m in d.meds {
             var s = m.short + " half-life " + Fmt.num(m.halfLife) + " h"
+            if m.halfLifeRange.count == 2 {
+                s += " (range " + Fmt.num(m.halfLifeRange[0]) + "-" + Fmt.num(m.halfLifeRange[1]) + " h)"
+            }
             if let src = m.source { s += " (" + src + ")" }
             out.append(s)
         }
@@ -321,12 +354,18 @@ struct MedsCurveCard: View {
 
     var body: some View {
         let pts = d.medPoints()
+        let bands = d.medBands()
         Card(title: "Medications",
-             intro: "How much of each is in your body, as a share of one usual dose's peak (100 %), from the logged doses and each drug's half-life and time to peak: the same model as the nightly at-bedtime and at-wake numbers.") {
+             intro: "How much of each is in your body, as a share of one usual dose's peak (100 %), from the logged doses and each drug's half-life and time to peak: the same model as the nightly at-bedtime and at-wake numbers. Shaded: the same doses across the published half-life range.") {
             ForEach(d.meds) { m in
                 Text(line(m)).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
             }
             Chart {
+                ForEach(bands) { b in
+                    AreaMark(x: .value("Time", b.t), yStart: .value("Low", b.lo), yEnd: .value("High", b.hi))
+                        .foregroundStyle(by: .value("Drug", b.series))
+                        .opacity(0.18)
+                }
                 ForEach(pts) { p in
                     LineMark(x: .value("Time", p.t), y: .value("% of a dose's peak", p.v), series: .value("Drug", p.series))
                         .foregroundStyle(by: .value("Drug", p.series))

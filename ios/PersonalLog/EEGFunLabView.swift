@@ -2322,7 +2322,7 @@ struct SongReactionsView: View {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-                    Card(title: "Songs with the headband on", intro: "Each track's 30-s EEG epochs (from 15 s in, clean, awake) against the rest of that wear: focus and relaxation in SD units, heart rate in bpm. Intervals show from the 2nd listen; \"likely\" means the 90% interval clears zero.") {
+                    Card(title: "Songs with the headband on", intro: "Each track's clean waking EEG against the rest of the same day (the numbers 'What held your attention' shows): focus and relaxation in SD units, heart rate in bpm. Intervals show from the 2nd listen; \"likely\" means the 90% interval clears zero.") {
                         Muted(text: "\(EEGView.int(data["listens"])) listens of \(EEGView.int(data["tracks"])) tracks, \(EEGView.int(data["minutes"])) min")
                         PickerRow(label: "Show", selection: $list, options: [("engage", "Most engaging"), ("relax", "Most relaxing"), ("artists_engage", "Artists: engaging"), ("artists_relax", "Artists: relaxing"), ("recent", "Recent listens")])
                     }

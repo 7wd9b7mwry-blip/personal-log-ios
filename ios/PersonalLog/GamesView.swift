@@ -7,6 +7,7 @@ struct GamesView: View {
     @State private var games: [Game] = []
     @State private var error: String?
     @State private var onlyUnmarked = false
+    @State private var coop: [[String: Any]] = []   // co-op sessions (an event card: hidden when none)
 
     struct Game: Identifiable {
         let family, itemId, name: String
@@ -21,6 +22,11 @@ struct GamesView: View {
     var body: some View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            if !coop.isEmpty {
+                Section("Co-op nights") {
+                    ForEach(Array(coop.prefix(3).enumerated()), id: \.offset) { _, n in CoopNightCard(night: n) }
+                }
+            }
             Toggle("Only unmarked", isOn: $onlyUnmarked)
             ForEach($games) { $g in
                 if !onlyUnmarked || g.player == nil {
@@ -60,6 +66,7 @@ struct GamesView: View {
     }
 
     private func load() async {
+        coop = await CoopNights.fetch(store.creds)
         do {
             let d = try await API(creds: store.creds).rpc("app_games")
             let iso = ISO8601DateFormatter()

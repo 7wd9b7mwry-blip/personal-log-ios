@@ -19,6 +19,7 @@ struct ReportView: View {
                         DailyOverview(page: NewsData(news).page("daily"), reportDate: store.reportDate,
                                       newsHeadline: NewsData(news).page("news:all")?.headline)
                         PredictionsCard(compact: true)   // only when a forecast is at its alert level
+                        CoverageReportCard()   // only when a wearable / sensor had a gap yesterday (CoverageView.swift)
                     }
                     .reportPage(pdf: "Report")
                 }
@@ -155,6 +156,7 @@ struct ReportHome: View {
                 // Sleep in one place (#118): the top 3 timing levers before bed stay here, all of them with tonight's
                 // sleep and the predictions on the Sleep screen (SleepView.swift)
                 SleepLinkCard(r: r)
+                BrainReportCard()   // the Muse in brief (BrainEngagementView.swift, public.app_brain_report)
                 Card(title: "Explore") {
                     CardRow(route: .causal(nil)) {
                         Text("Causal map: what moves what, interactive").font(.system(size: 14)).foregroundStyle(Theme.text)

@@ -262,6 +262,8 @@ struct WatchedView: View {
                     aiPicks(l["list"] as? String ?? "films", title: "AI picks", live: l["items"] as? [[String: Any]] ?? [])
                     skipCard(l["list"] as? String ?? "films")
                     crossCard(l["list"] as? String ?? "")
+                    // co-op for two, its own list (request #233): the Play filter below stays the raw store tags
+                    if isGames { PlayTogetherCard { t in looking = t } }
                     if l["list"] as? String != "videos" {
                         // one segmented control; the other choices are menu rows (the user, 2026-12-02: "prefer not
                         // stacking these")
