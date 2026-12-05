@@ -3,11 +3,22 @@ import SwiftUI
 /// Games > Who played: one card per co-op game session (two controllers in use at once; public.app_coop_nights):
 /// the title, who held which controller in each stretch (wrist, headband or a best guess), my EEG focus / relax /
 /// workload (percentiles, clean epochs only) and heart rate per stretch, the session vs the rest of the day, scare
-/// meter events and up to 3 intense moments. No co-op session in 30 days: no card.
+/// meter events and up to 3 intense moments. No co-op session in 30 days: no card. Each stretch has a menu to say
+/// whose controller was whose (public.app_device_label -> home.device_label; devices.py treats it as ground truth).
 enum CoopNights {
     static func fetch(_ creds: Credentials) async -> [[String: Any]] {
         guard let d = try? await API(creds: creds).rpc("app_coop_nights", json: ["p_days": 30]) else { return [] }
         return (try? JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
+    }
+
+    /// Say who held which controller in a stretch: `mine` my controller's device (nil: none was mine), or clear the
+    /// label (back to the model's guess). True when saved.
+    static func label(_ creds: Credentials, stretch: [String: Any], mine: String?, clear: Bool = false) async -> Bool {
+        let devs = (stretch["controllers"] as? [[String: Any]] ?? []).compactMap { $0["device"] as? String }
+        guard let s = stretch["start_at"] as? String, let e = stretch["end_at"] as? String, !devs.isEmpty else { return false }
+        var body: [String: Any] = ["p_start": s, "p_end": e, "p_devices": devs, "p_clear": clear]
+        if let mine { body["p_mine"] = mine }
+        return (try? await API(creds: creds).rpc("app_device_label", json: body)) != nil
     }
 
     static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
@@ -33,6 +44,7 @@ enum CoopNights {
 
 struct CoopNightCard: View {
     let night: [String: Any]
+    var onLabel: () async -> Void = {}
 
     private var stretches: [[String: Any]] { night["stretches"] as? [[String: Any]] ?? [] }
     private var moments: [[String: Any]] { night["moments"] as? [[String: Any]] ?? [] }
@@ -42,7 +54,7 @@ struct CoopNightCard: View {
             Text("Co-op · " + title).font(.headline)
             Text(when).font(.caption).foregroundStyle(.secondary)
             if let line = brainLine { Text(line).font(.caption) }
-            ForEach(Array(stretches.enumerated()), id: \.offset) { _, s in CoopStretchRow(stretch: s) }
+            ForEach(Array(stretches.enumerated()), id: \.offset) { _, s in CoopStretchRow(stretch: s, onLabel: onLabel) }
             if !moments.isEmpty {
                 Text("Intense: " + moments.map { CoopNights.clock($0["at"]) + " " + ($0["what"] as? String ?? "") }
                     .joined(separator: " · "))
@@ -85,14 +97,48 @@ struct CoopNightCard: View {
 }
 
 struct CoopStretchRow: View {
+    @EnvironmentObject var store: Store
     let stretch: [String: Any]
+    var onLabel: () async -> Void = {}
+    @State private var saving = false
 
     private var controllers: [[String: Any]] { stretch["controllers"] as? [[String: Any]] ?? [] }
+    private var said: Bool { stretch["by"] as? String == "you said" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(head).font(.subheadline)
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(head).font(.subheadline)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Menu {
+                ForEach(Array(controllers.enumerated()), id: \.offset) { _, c in
+                    if let d = c["device"] as? String {
+                        Button("Mine: " + name(c)) { save(mine: d) }
+                    }
+                }
+                Button(controllers.count > 1 ? "Neither was mine" : "Not mine") { save(mine: nil) }
+                if said { Button("Clear (back to the guess)", role: .destructive) { save(mine: nil, clear: true) } }
+            } label: {
+                if saving { ProgressView() } else {
+                    Image(systemName: said ? "person.fill.checkmark" : "person.fill.questionmark")
+                }
+            }
+            .accessibilityLabel("Whose controller")
+        }
+    }
+
+    private func name(_ c: [String: Any]) -> String {
+        CoopNights.short(c["label"] as? String ?? c["device"] as? String ?? "?")
+    }
+
+    private func save(mine: String?, clear: Bool = false) {
+        saving = true
+        Task {
+            _ = await CoopNights.label(store.creds, stretch: stretch, mine: mine, clear: clear)
+            await onLabel()
+            saving = false
         }
     }
 
@@ -105,13 +151,15 @@ struct CoopStretchRow: View {
     private var whoText: String {
         let name = { (c: [String: Any]) in CoopNights.short(c["label"] as? String ?? c["device"] as? String ?? "?") }
         if let me = controllers.first(where: { $0["who"] as? String == "me" }) {
-            let by = (stretch["by"] as? String ?? "").contains("head") ? " (headband)" : ""
+            let b = stretch["by"] as? String ?? ""
+            let by = b == "you said" ? " (you said)" : b.contains("head") ? " (headband)" : ""
             return "you: " + name(me) + by
         }
         if controllers.contains(where: { $0["who"] as? String == "unclear" }), let top = controllers.first {
             return "you: unclear, best guess " + name(top)
         }
-        return controllers.count > 1 ? "neither was you" : "someone else"
+        let tail = said ? " (you said)" : ""
+        return (controllers.count > 1 ? "neither was you" : "someone else") + tail
     }
 
     private var detail: String {

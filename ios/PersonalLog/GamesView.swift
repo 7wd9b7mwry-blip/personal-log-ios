@@ -24,7 +24,9 @@ struct GamesView: View {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             if !coop.isEmpty {
                 Section("Co-op nights") {
-                    ForEach(Array(coop.prefix(3).enumerated()), id: \.offset) { _, n in CoopNightCard(night: n) }
+                    ForEach(Array(coop.prefix(3).enumerated()), id: \.offset) { _, n in CoopNightCard(night: n) {
+                        coop = await CoopNights.fetch(store.creds)
+                    } }
                 }
             }
             Toggle("Only unmarked", isOn: $onlyUnmarked)

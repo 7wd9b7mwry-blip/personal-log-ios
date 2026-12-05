@@ -91,7 +91,7 @@ struct UrineView: View {
     @State private var message: String?
     @State private var camera: String?          // "Urine Strip" | "Urine Chart": the camera is open for it
     @State private var libraryStrip: PhotosPickerItem?
-    @State private var libraryChart: PhotosPickerItem?
+    @State private var libraryChart: [PhotosPickerItem] = []   // the chart's sides: several photos at once
     @State private var dippedAt: Date?
     @State private var adding = false
 
@@ -146,9 +146,12 @@ struct UrineView: View {
             guard let item else { return }
             Task { await pickFromLibrary(item, as: "Urine Strip"); libraryStrip = nil }
         }
-        .onChange(of: libraryChart) { _, item in
-            guard let item else { return }
-            Task { await pickFromLibrary(item, as: "Urine Chart"); libraryChart = nil }
+        .onChange(of: libraryChart) { _, items in
+            guard !items.isEmpty else { return }
+            Task {
+                for item in items { await pickFromLibrary(item, as: "Urine Chart") }
+                libraryChart = []
+            }
         }
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
             if let s = state { UrineManualView(pads: s.pads) }
@@ -182,15 +185,15 @@ struct UrineView: View {
                          : c.status == "queued" ? "Chart photo waiting for the PC" : "The chart photo couldn't be read")
                     Text(calText(c)).font(.caption).foregroundStyle(.secondary)
                 }
-                Button { camera = "Urine Chart" } label: { Label("Retake chart photo", systemImage: "camera") }
+                Button { camera = "Urine Chart" } label: { Label("Add a chart photo (another side)", systemImage: "camera") }
             } else {
-                Button { camera = "Urine Chart" } label: { Label("Take chart photo (once)", systemImage: "camera.fill") }
-                PhotosPicker(selection: $libraryChart, matching: .images) {
-                    Label("Choose chart photo", systemImage: "photo.on.rectangle")
-                }
+                Button { camera = "Urine Chart" } label: { Label("Take chart photo", systemImage: "camera.fill") }
+            }
+            PhotosPicker(selection: $libraryChart, maxSelectionCount: 6, matching: .images) {
+                Label("Choose chart photos", systemImage: "photo.on.rectangle")
             }
         } header: { Text("Bottle colour chart") } footer: {
-            Text("Once: the bottle's colour chart straight on, filling the photo, in the same light as the strips. The PC takes each block's colour from it.")
+            Text("The chart wraps around the bottle: take 3-4 photos turning it a little each time, so every row is fully in at least one, in the same light as the strips. Photos sent within 10 minutes of each other make one chart (each row from the photo where it's flattest); photos sent later start a new chart.")
         }
     }
 

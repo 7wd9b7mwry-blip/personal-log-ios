@@ -149,6 +149,11 @@ struct EEGView: View {
         let last = live["last_session"] as? [String: Any]
         let state = live["state"] as? String
         return Card(title: streaming ? "Headband connected" : "Headband not connected") {
+            // the receiver's note: "Battery ..." (a warning when it says charge) and "Mode: ..." lines, "; "-separated
+            ForEach(((live["note"] as? String) ?? "").components(separatedBy: "; ")
+                        .filter { $0.hasPrefix("Battery") || $0.hasPrefix("Mode") }, id: \.self) { n in
+                Text(n).font(.footnote).foregroundStyle(n.contains("charge") ? Color.orange : Theme.muted)
+            }
             if !loaded {
                 Muted(text: "Checking…")
             } else if streaming {
@@ -488,7 +493,9 @@ struct EEGView: View {
         }
         rows.append(("Head motion", EEGView.fmt(s["gyro_rms"], "%.1f °/s")))
         if let p = s["position"] as? String { rows.append(("Position", p.capitalized)) }
-        rows.append(("Battery", EEGView.fmt(s["battery"], "%.0f%%")))
+        rows.append(("Battery", EEGView.fmt(s["battery"], "%.0f%%")
+                     + (EEGView.num(s["battery_left_h"]).map { String(format: " · ~%.1f h left", $0) } ?? "")))
+        if let m = s["mode_label"] as? String { rows.append(("Mode", m)) }
         let preset = live["preset"] as? String ?? "-"
         return Card(title: "Body", intro: optics
                     ? "From the forehead's light sensors (heart, blood oxygen) and the motion sensor. Oxygenation is the change since the session started."

@@ -499,7 +499,7 @@ enum Units {
             return abs(v) < 5 ? String(format: "%+.2f °C", v) : String(format: "%.1f °C", v)
         case "$", "usd": return (v < 0 ? "-" : "") + "$" + String(format: "%.2f", abs(v))
         case "probability": return String(format: "%.1f%%", v * 100)
-        case "index", "AQI": return String(format: "%.1f", v)
+        case _ where bare.contains(u): return String(format: "%.1f", v)   // a scale with no unit (index, a*), as report.BARE_UNITS
         case "percent", "%": return String(format: "%.1f%%", v)
         case "count", "score", "integer", "ordinal": return String(format: "%.0f", v)
         case "bpm": return String(format: "%.0f bpm", v)
@@ -536,8 +536,14 @@ enum Units {
     }
 
     /// A unit key as a label: ml_per_kg_min -> ml/kg/min, breaths_per_min -> breaths/min, finger_widths -> finger widths.
+    static let bare: Set<String> = ["index", "AQI", "index 2-6", "a*", "b*", "L*", "a* x100", "0-255", "au", "exponent",
+                                    "log10 ratio", "ln ratio", "log10 share", "class", "flag", "on", "signals", "groups"]
+
     static func label(_ u: String) -> String {
-        if let named = ["fl_oz_us": "fl oz", "fahrenheit": "°F", "degrees": "°", "deg": "°"][u] { return named }
+        if bare.contains(u) { return "" }
+        if let named = ["fl_oz_us": "fl oz", "fahrenheit": "°F", "degrees": "°", "deg": "°", "count/h": "per hour",
+                        "per_h": "per hour", "per h": "per hour", "per_L": "per L", "g/1000kcal": "g per 1,000 kcal",
+                        "z": "SD"][u] { return named }
         let per = u.replacingOccurrences(of: "_per_", with: "/")
         return per.replacingOccurrences(of: "_", with: per.contains("/") ? "/" : " ")
     }
