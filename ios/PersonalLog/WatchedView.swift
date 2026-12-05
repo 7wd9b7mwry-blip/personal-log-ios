@@ -207,6 +207,7 @@ struct WatchedView: View {
         .navigationTitle(embedded ? "Recommendations" : "Media")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .task { await BrainItems.shared.load(store.creds) }
         .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
         .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
     }
@@ -462,6 +463,7 @@ struct WatchedView: View {
                             }
                         }
                         Muted(text: ([t.year].compactMap { $0 } + t.genres.prefix(3)).joined(separator: " · "))
+                        BrainBadge(keys: [t.id])   // the EEG while I watched / played it, when I have
                         if let tier = t.tier {   // in theaters: the calibrated chance I'd rate it 70+
                             Pill(text: t.tierText ?? tier, kind: tier == "likely" ? .good : tier == "possible" ? .info : .warn)
                         }
@@ -658,6 +660,10 @@ struct LookupSheet: View {
                         Text(m.prefix(1).uppercased() + m.dropFirst()).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                Section("Brain") {
+                    // the Muse EEG while I watched / played it (public.app_brain_items; video ids are "yt:<id>")
+                    BrainLine(keys: [title.id])
+                }
                 if (info["scoring"] as? Bool) == true && overall == nil {
                     Section {
                         HStack { ProgressView(); Text("Scoring this title on the PC: a minute or two.").foregroundStyle(.secondary) }
@@ -711,6 +717,7 @@ struct LookupSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             .task { await load() }
+            .task { await BrainItems.shared.load(store.creds) }
         }
         .presentationDetents([.medium, .large])
     }
@@ -808,6 +815,7 @@ struct RatingsView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(t.name).font(.subheadline.weight(.semibold))
                                     Text(t.subtitle).font(.caption).foregroundStyle(.secondary)
+                                    BrainBadge(keys: [t.id])
                                 }
                                 Spacer()
                                 if t.dismissed {
@@ -834,6 +842,7 @@ struct RatingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await load() }
             .task { await load() }
+            .task { await BrainItems.shared.load(store.creds) }
             .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
         }
     }

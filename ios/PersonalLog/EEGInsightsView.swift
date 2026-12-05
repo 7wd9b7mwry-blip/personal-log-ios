@@ -14,6 +14,7 @@ struct EEGMoreCard: View {
         Card(title: "More from the headband") {
             link("Nights: brain age, deep sleep, position") { EEGNightsView() }
             link("Scores by activity and by dose") { EEGContextView() }
+            link("What held your attention: videos, films, games, music, apps") { BrainEngagementView() }
             link("Fun lab: mind reader, gestures, telekinesis, songs") { EEGFunLabView() }
         }
     }

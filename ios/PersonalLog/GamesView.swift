@@ -27,6 +27,7 @@ struct GamesView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(g.name).font(.headline)
                         Text(detail(g)).font(.caption).foregroundStyle(.secondary)
+                        BrainBadge(keys: [g.id])
                         Picker("Who", selection: Binding(get: { g.player ?? "" }, set: { v in
                             g.player = v.isEmpty ? nil : v
                             let game = g
@@ -46,6 +47,7 @@ struct GamesView: View {
         .navigationTitle("Who played")
         .refreshable { await load() }
         .task { await load() }
+        .task { await BrainItems.shared.load(store.creds) }
     }
 
     private func detail(_ g: Game) -> String {
