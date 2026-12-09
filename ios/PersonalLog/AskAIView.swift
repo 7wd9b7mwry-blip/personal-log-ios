@@ -32,7 +32,7 @@ struct AITask: Identifiable, Hashable {
 struct AskAIView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    let kind: String   // food | chore | event
+    let kind: String   // food | chore | event | workout | search
     var onDone: () async -> Void = {}
     @State private var text = ""
     @State private var tasks: [AITask] = []
@@ -49,6 +49,7 @@ struct AskAIView: View {
         case "food": return "e.g. Trader Joe's mandarin orange chicken, 1 cup"
         case "event": return "e.g. Vitamin D at 9am, oatmeal for breakfast, TV 8 to 10pm"
         case "workout": return "e.g. Same as last Tuesday but chest press 5 lb heavier, skipped pull ups"
+        case "search": return "e.g. A standing desk under $500, sturdy at full height, quiet motor"
         default: return "e.g. Laundry every Sunday afternoon, shower only after garbage"
         }
     }
@@ -94,6 +95,8 @@ struct AskAIView: View {
                          ? "Claude finds the nutrition facts online and adds the foods to the right category, with the water a drink holds (to Apple Health). A photo of the food or its label works too, with or without words. It can also log what you had (\"mocha at 12pm, 2 Clif bars at 4pm\"), make combos (\"split a Red Bull and a coconut water\") and delete recipes you name. Takes about a minute."
                          : kind == "workout"
                          ? "Claude reads your past Hevy workouts and drafts this one with Hevy's exercises (\"same as last Tuesday's but bench 5 lb heavier and skipped dips\", \"ran 3 miles this morning in 27 min\"). The draft opens for you to check what it guessed; nothing goes to Hevy until you send it."
+                         : kind == "search"
+                         ? "Claude sets up a search from what you describe: the brief, where to look, the budget and the criteria it ranks by (AI-scored rubrics, numbers like price, T + walking time), weighted by what you stress, looking up online what matters for that kind of thing. It changes a search you name too (\"Apartment: add a criterion for a gym in the building\"). Its first run starts within ~10 minutes."
                          : kind == "event"
                          ? "Claude logs what you tell it with the Log tab's buttons: things taken, amounts, symptoms, the kind of day, and sessions (\"TV 8 to 10pm\", \"started work at 9\", \"stopped gaming\"). It fixes ones logged wrong too (\"the vitamin D was at 8, not 9\", \"I didn't have creatine today\"). Food and drink go to the food log (\"oatmeal at 8, a Chipotle bowl for lunch\"), new foods looked up online; a photo of a food or its label works too."
                          : "Claude adds or changes chores, with when, where, how long and what goes first. It checks chores off too (\"took out the garbage at 3pm\") and takes back ones checked off by mistake.")
@@ -121,7 +124,8 @@ struct AskAIView: View {
                     }
                 }
             }
-            .navigationTitle(kind == "food" ? "Foods" : kind == "event" ? "Log with AI" : kind == "workout" ? "Describe a workout" : "Tasks")
+            .navigationTitle(kind == "food" ? "Foods" : kind == "event" ? "Log with AI" : kind == "workout" ? "Describe a workout"
+                             : kind == "search" ? "Search with AI" : "Tasks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await poll() }

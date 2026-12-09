@@ -53,6 +53,7 @@ struct SearchesView: View {
     @State private var items: [[String: Any]] = []
     @State private var error: String?
     @State private var adding = false
+    @State private var askAI = false
 
     var body: some View {
         List {
@@ -67,9 +68,15 @@ struct SearchesView: View {
             Section { Button { adding = true } label: { Label("New search", systemImage: "plus.circle") } }
         }
         .navigationTitle("Searches")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { askAI = true } label: { Image(systemName: "sparkles") }
+            }
+        }
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $adding) { HuntSettingsSheet(search: nil) { await load() } }
+        .sheet(isPresented: $askAI) { AskAIView(kind: "search") { await load() } }
     }
 
     private func row(_ s: [String: Any]) -> some View {
