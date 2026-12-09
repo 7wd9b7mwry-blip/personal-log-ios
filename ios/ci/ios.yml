@@ -1,0 +1,128 @@
+# The iOS logging app (ios/). No Mac here, so a GitHub macOS runner generates the Xcode project (XcodeGen) and builds it.
+# Without the App Store Connect secrets: a simulator build (does it compile). With them: archive unsigned (a signed
+# archive wants a development profile, i.e. a registered device), then the export signs it for distribution (Xcode's
+# cloud signing through the API key) and uploads to TestFlight.
+# Secrets: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file's text; key role Admin, for cloud signing),
+# APPLE_TEAM_ID. Variable: IOS_BUNDLE_ID (default com.personaldb.log; the App Store Connect app must use the same).
+# A public repo, so macOS runners are free. Builds number from 101 up (the earlier builds came from another repo).
+name: iOS app
+
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: ios
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'com.personaldb.log' }}
+      HAS_SIGNING: ${{ secrets.ASC_KEY_P8 != '' && secrets.APPLE_TEAM_ID != '' }}
+    steps:
+      - name: Build number (run number + 100)
+        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          # App Store Connect takes only builds from the current SDK (iOS 26+): use the newest Xcode on the runner
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_[0-9]*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: HealthKit types in this SDK (diagnostic, never fails)
+        # which sleep / health identifiers the watchOS SDK has that HealthSync doesn't read yet (e.g. Apple's sleep score)
+        continue-on-error: true
+        run: |
+          H="$(xcrun --sdk watchos --show-sdk-path)/System/Library/Frameworks/HealthKit.framework/Headers"
+          echo "== identifiers mentioning sleep / score"
+          grep -rhoE "HK(Quantity|Category|Score|Characteristic)?TypeIdentifier[A-Za-z]*(Sleep|Score)[A-Za-z]*" "$H" | sort -u || true
+          echo "== identifiers available from watchOS 26"
+          grep -rhE "watchos\(26" "$H" | grep -oE "HK[A-Za-z]*TypeIdentifier[A-Za-z]+" | sort -u || true
+          echo "== new sample / type classes from watchOS 26"
+          grep -rhE "watchos\(26" "$H" | grep -oE "@interface HK[A-Za-z]+|HK[A-Za-z]+Type" | sort -u | head -40 || true
+
+      - name: Build for the simulator
+        if: env.HAS_SIGNING != 'true'
+        working-directory: ios
+        run: |
+          xcodebuild -project PersonalLog.xcodeproj -scheme PersonalLog -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 \
+            || { grep -E "error:" build.log | head -60; tail -40 build.log; exit 1; }
+          grep -E "warning:" build.log | head -30 || true
+          tail -3 build.log
+
+      - name: Archive and upload to TestFlight
+        if: env.HAS_SIGNING == 'true'
+        working-directory: ios
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          KEY="$RUNNER_TEMP/asc.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID"
+                -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild -project PersonalLog.xcodeproj -scheme PersonalLog -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/PersonalLog.xcarchive" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGNING_ALLOWED=NO archive > archive.log 2>&1 \
+            || { grep -E "error:" archive.log | head -60; tail -40 archive.log; exit 1; }
+          tail -3 archive.log
+          # the archive is unsigned (no development profile), so its entitlements (HealthKit) go on with an ad-hoc
+          # signature here; the export re-signs for distribution with them, and automatic signing adds the capability
+          # the watch app inside first (HealthKit for its workout session), then the app around it
+          APP="$RUNNER_TEMP/PersonalLog.xcarchive/Products/Applications/PersonalLog.app"
+          WATCH="$APP/Watch/HabitWatch.app"
+          WIDGETS="$WATCH/PlugIns/HabitWidgets.appex"
+          # the watch app and its complications share a Keychain group, written $(AppIdentifierPrefix)<bundle>.shared;
+          # an ad-hoc signature takes the file as written, so a copy with the team id filled in
+          ent() { sed "s/\$(AppIdentifierPrefix)/$APPLE_TEAM_ID./g" "$1" > "$RUNNER_TEMP/$(basename "$1")"; echo "$RUNNER_TEMP/$(basename "$1")"; }
+          sign() {   # innermost bundle first: the complications, the watch app ($1: its entitlements), the app
+            if [ -d "$WIDGETS" ]; then codesign -f -s - --entitlements "$(ent WatchWidgets/WatchWidgets.entitlements)" "$WIDGETS"; else echo "no widget extension in the watch app"; fi
+            if [ -d "$WATCH" ]; then codesign -f -s - --entitlements "$1" "$WATCH"; else echo "no watch app in the archive"; ls "$APP"; fi
+            codesign -f -s - --entitlements PersonalLog/PersonalLog.entitlements "$APP"
+          }
+          sign "$(ent Watch/Watch.entitlements)"
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          export_upload() {
+            rm -rf "$RUNNER_TEMP/export"
+            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/PersonalLog.xcarchive" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}"
+          }
+          if ! export_upload; then
+            # cloud signing couldn't sign the complications (a new bundle id, 2026-12-01): ship the rest without them
+            # and without the watch's Keychain group, as the builds before
+            echo "::warning::export failed; retrying without the watch complications (HabitWidgets)"
+            rm -rf "$WIDGETS"
+            W="$(ent Watch/Watch.entitlements)"
+            /usr/libexec/PlistBuddy -c "Delete :keychain-access-groups" "$W" || true
+            sign "$W"
+            export_upload
+          fi
+          rm -f "$KEY"

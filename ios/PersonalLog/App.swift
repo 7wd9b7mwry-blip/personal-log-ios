@@ -1,0 +1,220 @@
+import BackgroundTasks
+import SwiftUI
+
+@main
+struct PersonalLogApp: App {
+    @StateObject private var store = Store.shared
+    @Environment(\.scenePhase) private var phase
+
+    init() {
+        // a background relaunch for a location event (visit, significant change, a key place's geofence) needs the
+        // location manager and its delegate back before iOS hands the event over
+        MainActor.assumeIsolated {
+            LocationSync.shared.resume(Credentials.load())
+            HealthSync.shared.observe()   // Health's new-data deliveries (sleep, HRV, workouts) need their queries at launch
+            AppleWatch.shared.observeHeartRate()   // the habit watch keeper (restarts the watch session when it stopped)
+        }
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(store)
+                .preferredColorScheme(.light)   // the email's white look
+                .onOpenURL { store.handle(url: $0) }
+        }
+        .onChange(of: phase) { _, p in
+            if p == .active {
+                store.askForHealth()
+                AppleWatch.shared.sync(store.creds)   // the watch app's database settings, new watch ECGs
+                AppleWatch.shared.askNotifications()   // "Watch logging stopped: tap to restart" (asked once by iOS)
+                Task { await AppleWatch.shared.keepRunning(store.creds, background: false) }   // habit watch stopped?
+                Task { await HealthSync.shared.sync(store.creds) }   // Apple Health, in place of Health Auto Export
+                LocationSync.shared.resume(store.creds)   // location, in place of Overland
+                Task { await HeadMotion.shared.resume(store.creds) }   // Labs: AirPods head tilt, only while open
+                Task { await store.refresh(); await store.flush(); await store.flushPhotos(); await BMWalkStop.shared.check(store) }
+                Task { await ScreenUsage.shared.foreground(store.creds) }   // screen opens for usage tracking (#109)
+                Task {   // the Tasks tab's plan and goal progress (water, calories): not last night's when reopened
+                    let c = Chores.shared
+                    if c.loadedAt == nil || Date().timeIntervalSince(c.loadedAt!) > 60 { await c.refresh() }
+                }
+            }
+            if p == .background {
+                Self.scheduleMorningRefresh()
+                HeadMotion.shared.pause()   // iOS stops headphone motion in the background (no audio mode)
+                ScreenUsage.shared.background()
+            }
+        }
+        // the wake alarms follow Home Assistant's wake-up schedule without the app opened: iOS wakes the app now and
+        // then (a few times a day at most) to reschedule them
+        .backgroundTask(.appRefresh(Self.morningTask)) {
+            Self.scheduleMorningRefresh()
+            await Chores.shared.refreshMorning()
+            await AppleWatch.shared.keepRunning(Credentials.load(), background: true)
+            await HealthSync.shared.sync(Credentials.load(), force: true)
+        }
+    }
+
+    nonisolated static let morningTask = "morning-alarms"
+
+    nonisolated static func scheduleMorningRefresh() {
+        let r = BGAppRefreshTaskRequest(identifier: morningTask)
+        r.earliestBeginDate = Date().addingTimeInterval(3 * 3600)
+        try? BGTaskScheduler.shared.submit(r)
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject private var chores = Chores.shared
+
+    var body: some View {
+        if store.creds.isComplete {
+            tabs
+                .undoToast()   // Undo after a delete (UndoDelete.swift)
+                // the wake alarm's "Take photos" opens the photo steps over whichever tab is showing
+                .fullScreenCover(isPresented: $chores.showMorningPhotos) { MorningPhotosView().environmentObject(store) }
+        } else {
+            NavigationStack { SettingsView() }
+        }
+    }
+
+    // Four tabs + our own More. Past five tabs iOS hosts the rest in its own More navigation controller, and a screen
+    // there that owns a NavigationStack got a second nav bar (an empty "<" bar over the screen's own, 2026-12-06).
+    // Here More is one NavigationStack and every screen it opens is pushed onto it: one bar, one back button.
+    private var tabs: some View {
+        TabView {
+            LogView().trackScreen("Log").tabItem { Label("Log", systemImage: "square.grid.2x2") }
+            ChoresView().trackScreen("Tasks").tabItem { Label("Tasks", systemImage: "checklist") }
+            NavigationStack { HomeView().entityRoutes() }.trackScreen("Home").tabItem { Label("Home", systemImage: "house") }   // the map and the controls
+            // Report holds the analysis, the media recommendations and the daily news; Food is a category of Log
+            ReportView().trackScreen("Report").tabItem { Label("Report", systemImage: "chart.xyaxis.line") }
+            NavigationStack { MoreView().entityRoutes() }.trackScreen("More").tabItem { Label("More", systemImage: "ellipsis") }
+        }
+    }
+}
+
+/// A tab root's own stack, or none when the screen is pushed onto another stack (from More): never two nav bars.
+struct RootStack<Content: View>: View {
+    var embedded = false
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if embedded { content } else { NavigationStack { content } }
+    }
+}
+
+enum MorePage: String, CaseIterable, Hashable {
+    case find, games, work, resume, searches, issues, ratings, maintenance, integrations, vibes, alarms, meds, devices, labs, settings
+
+    var label: (String, String) {
+        switch self {
+        case .find: ("Find", "magnifyingglass")
+        case .games: ("Games", "gamecontroller")                          // Gatekeeper / Freeze
+        case .work: ("Work sessions", "hammer")                         // every Claude session: running, queue, earlier
+        case .resume: ("Resume", "doc.text")                             // the self-improving resume + its knowledge bank
+        case .searches: ("Searches", "scope")                            // apartments / products found + ranked by your criteria (#111)
+        case .issues: ("Ideas & issues", "ladybug")                       // secondary: a row on Work sessions
+        case .ratings: ("Ratings", "star")                                // my movie / show / game ratings
+        case .maintenance: ("Maintenance", "wrench.and.screwdriver")
+        case .integrations: ("Integrations", "link")                      // what's connected, fix what isn't
+        case .vibes: ("Vibes", "water.waves")                             // the Pebble's waves, smooth, on the phone
+        case .alarms: ("Alarms", "alarm")                                 // wake-ups, bed or phone / watch
+        case .meds: ("Meds & supplements", "pills")                       // supplement / medication regimen
+        case .devices: ("Devices", "sensor.tag.radiowaves.forward")       // tracked devices and tags
+        case .labs: ("Labs", "flask")                                     // experiments behind a switch
+        case .settings: ("Settings", "gearshape")
+        }
+    }
+
+    /// The More list: Ideas & issues is reached from Work sessions, not listed here.
+    static var listed: [MorePage] { allCases.filter { $0 != .issues } }
+
+    /// The page, counted by usage tracking under its More label (ScreenUsage).
+    var destination: some View { page.trackScreen(label.0) }
+
+    @ViewBuilder private var page: some View {
+        switch self {
+        case .find: FindView(embedded: true)
+        case .games: BrainGamesView()
+        case .work: DevRequestsView()
+        case .resume: ResumeView()
+        case .searches: SearchesView()
+        case .issues: IssuesView()
+        case .ratings: RatingsView(embedded: true)
+        case .maintenance: MaintenanceView(embedded: true)
+        case .integrations: IntegrationsView(embedded: true)
+        case .vibes: VibesView(embedded: true)
+        case .alarms: AlarmsView()
+        case .meds: DosesView()
+        case .devices: DevicesView()
+        case .labs: LabsView()
+        case .settings: SettingsView()
+        }
+    }
+}
+
+/// The More tab: the screens past the first four, pushed by value onto this one stack.
+/// Pages the sunset role retired (Labs row sunset.screen.<page> = off, migration 20261218770500) are left out; switching
+/// the lab on in Labs > Retired screens brings one back. Work sessions, Labs and Settings are never hidden.
+struct MoreView: View {
+    @EnvironmentObject var store: Store
+    @AppStorage("retiredMorePages") private var retired = ""   // last known, so the list doesn't jump on open
+
+    var body: some View {
+        let hidden = Set(retired.split(separator: ",").map(String.init)).subtracting(["work", "labs", "settings"])
+        List(MorePage.listed.filter { !hidden.contains($0.rawValue) }, id: \.self) { p in
+            NavigationLink(value: p) { Label(p.label.0, systemImage: p.label.1) }
+        }
+        .navigationTitle("More")
+        .navigationDestination(for: MorePage.self) { $0.destination }
+        .task { await loadRetired() }
+    }
+
+    private func loadRetired() async {
+        guard let d = try? await API(creds: store.creds).rpc("app_labs"),
+              let labs = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return }
+        let prefix = "sunset.screen."
+        retired = labs.compactMap { l -> String? in
+            guard let k = l["key"] as? String, k.hasPrefix(prefix), l["value"] as? String == "off" else { return nil }
+            return String(k.dropFirst(prefix.count))
+        }.sorted().joined(separator: ",")
+    }
+}
+
+/// "Now", or an earlier time for the next tap (then back to now).
+struct TimeBar: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        HStack {
+            Image(systemName: "clock")
+            if let d = store.backdate {
+                DatePicker("", selection: Binding(get: { d }, set: { store.backdate = $0 }), in: ...Date())
+                    .labelsHidden()
+                Spacer()
+                Button("Now") { store.backdate = nil }
+            } else {
+                Text("Logging at: now").foregroundStyle(.secondary)
+                Spacer()
+                Button("Earlier…") { store.backdate = Date().addingTimeInterval(-15 * 60) }
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(store.backdate == nil ? Color.clear : Color.orange.opacity(0.15))
+    }
+}
+
+struct StatusLine: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        if let m = store.message {
+            Text(m).font(.footnote).foregroundStyle(.secondary).padding(.horizontal).frame(maxWidth: .infinity, alignment: .leading)
+        } else if !store.queue.isEmpty {
+            Text("\(store.queue.count) waiting to send").font(.footnote).foregroundStyle(.orange).padding(.horizontal)
+        }
+    }
+}

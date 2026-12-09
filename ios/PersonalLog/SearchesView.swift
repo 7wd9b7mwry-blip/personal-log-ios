@@ -1,0 +1,628 @@
+import SwiftUI
+
+/// More > Searches (phone request #111): searches that find new candidates on a schedule (apartments first, products
+/// next) and rank them by criteria you set, each candidate scored once per criterion (scripts/hunt_worker.py). The
+/// criteria are a living list like the resume: the AI proposes additions / edits from your shortlist / dismiss notes,
+/// you approve or reject them. RPCs: public.app_hunts, app_hunt, app_hunt_save, app_hunt_criterion, app_hunt_candidate.
+enum Hunt {
+    static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
+    static func int(_ v: Any?) -> Int? { num(v).map { Int($0) } }
+    static func date(_ v: Any?) -> Date? {
+        guard let s = v as? String else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
+    }
+    static func color(_ v: Double) -> Color { v >= 75 ? .green : v >= 55 ? .orange : .red }
+    static func money(_ v: Any?) -> String? { num(v).map { "$" + Int($0.rounded()).formatted() } }
+    /// attrs._deal labels (scripts/hunt_timing.py deals): how the price compares with typical rents there for its size.
+    static func dealColor(_ l: String) -> Color {
+        switch l {
+        case "great price", "great value": return .green
+        case "good price", "good value": return .teal
+        case "suspiciously cheap": return .orange
+        case "pricey", "poor value": return .red
+        default: return .secondary
+        }
+    }
+
+    @MainActor static func call(_ name: String, _ p: [String: Any], _ creds: Credentials) async throws -> Any {
+        let d = try await API(creds: creds).rpc(name, json: ["p": p])
+        return try JSONSerialization.jsonObject(with: d, options: [.fragmentsAllowed])
+    }
+}
+
+struct HuntChip: View {
+    let v: Double?
+    var body: some View {
+        if let v {
+            Text("\(Int(v.rounded()))").font(.caption.monospacedDigit().bold())
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Hunt.color(v).opacity(0.18), in: Capsule())
+                .foregroundStyle(Hunt.color(v))
+        } else {
+            Text("–").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct SearchesView: View {
+    @EnvironmentObject var store: Store
+    @State private var items: [[String: Any]] = []
+    @State private var error: String?
+    @State private var adding = false
+
+    var body: some View {
+        List {
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            Section {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, s in
+                    NavigationLink { HuntView(id: Hunt.int(s["id"]) ?? 0) } label: { row(s) }
+                }
+            } footer: {
+                Text("Each search looks for new candidates on its schedule and ranks them by your criteria; a candidate is scored once per criterion.")
+            }
+            Section { Button { adding = true } label: { Label("New search", systemImage: "plus.circle") } }
+        }
+        .navigationTitle("Searches")
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(isPresented: $adding) { HuntSettingsSheet(search: nil) { await load() } }
+    }
+
+    private func row(_ s: [String: Any]) -> some View {
+        let top = s["top"] as? [String: Any]
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(s["name"] as? String ?? "Search").font(.headline)
+                if (s["active"] as? Bool) == false { Text("paused").font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                if let p = Hunt.int(s["proposed"]), p > 0 {
+                    Text("\(p) to approve").font(.caption.bold()).foregroundStyle(.orange)
+                }
+            }
+            if let t = top?["title"] as? String {
+                HStack(spacing: 6) { HuntChip(v: Hunt.num(top?["total"])); Text(t).font(.caption).lineLimit(1) }
+            }
+            Text("\(Hunt.int(s["candidates"]) ?? 0) candidates · \(Hunt.int(s["shortlist"]) ?? 0) shortlisted")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_hunts")
+            items = (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
+            error = nil
+        } catch { self.error = APIError.describe(error) }
+    }
+}
+
+/// One search: the ranked candidates (open / shortlist / dismissed), criteria, settings, runs.
+struct HuntView: View {
+    @EnvironmentObject var store: Store
+    let id: Int
+    @State private var data: [String: Any] = [:]
+    @State private var show = "open"
+    @State private var error: String?
+    @State private var sheet: String?   // "link" | "settings"
+    @State private var msg: String?
+
+    private var search: [String: Any] { data["search"] as? [String: Any] ?? [:] }
+    private var criteria: [[String: Any]] { data["criteria"] as? [[String: Any]] ?? [] }
+    private var candidates: [[String: Any]] { data["candidates"] as? [[String: Any]] ?? [] }
+
+    var body: some View {
+        List {
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            Section {
+                NavigationLink { HuntCriteriaPage(searchID: id) } label: {
+                    HStack {
+                        Label("Criteria", systemImage: "list.bullet.rectangle")
+                        Spacer()
+                        let active = criteria.filter { $0["status"] as? String == "active" }.count
+                        let proposed = criteria.filter { $0["status"] as? String == "proposed" }.count
+                        Text(proposed > 0 ? "\(active) · \(proposed) to approve" : "\(active)")
+                            .font(.callout).foregroundStyle(proposed > 0 ? .orange : .secondary)
+                    }
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let at = Hunt.date(search["last_run_at"]) {
+                            Text("Last run \(at.formatted(.dateTime.month().day().hour().minute()))").font(.caption)
+                        } else { Text("Not run yet").font(.caption) }
+                        if let n = msg ?? search["last_note"] as? String { Text(n).font(.caption2).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    Button("Run now") { Task { await run() } }.buttonStyle(.bordered)
+                }
+            }
+            if let t = search["timing"] as? [String: Any], let lines = t["lines"] as? [String] {
+                Section("Best time to sign") {
+                    NavigationLink { HuntTimingPage(timing: t) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(lines.dropLast().enumerated()), id: \.offset) { _, l in Text(l).font(.callout) }
+                        }
+                    }
+                }
+            }
+            Section {
+                PickerRow(label: "Show", selection: $show,
+                          options: [("open", "Ranked"), ("shortlist", "Shortlist"), ("dismissed", "Dismissed (\(Hunt.int(data["dismissed"]) ?? 0))")])
+                if candidates.isEmpty { Text("Nothing here yet.").foregroundStyle(.secondary) }
+                ForEach(Array(candidates.enumerated()), id: \.offset) { i, c in
+                    NavigationLink { HuntCandidatePage(candidate: c) { await load() } } label: { row(i + 1, c) }
+                }
+            }
+            Section {
+                Button { sheet = "link" } label: { Label("Add a link", systemImage: "link.badge.plus") }
+                Button { sheet = "settings" } label: { Label("Search settings", systemImage: "slider.horizontal.3") }
+            }
+        }
+        .navigationTitle(search["name"] as? String ?? "Search")
+        .task(id: show) { await load() }
+        .refreshable { await load() }
+        .sheet(item: Binding(get: { sheet.map { ResumeSheet.Mode(kind: $0) } }, set: { sheet = $0?.kind })) { m in
+            if m.kind == "link" {
+                ResumeSheet(title: "Add a link", prompt: "A listing / product link (a note after it on a new line is fine)") { text in
+                    let parts = text.split(separator: "\n", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespaces) }
+                    do {
+                        _ = try await Hunt.call("app_hunt_candidate", ["search_id": id, "url": parts.first ?? "",
+                                                                       "note": parts.count > 1 ? parts[1] : ""], store.creds)
+                        await load(); return true
+                    } catch { self.error = APIError.describe(error); return false }
+                }
+            } else {
+                HuntSettingsSheet(search: search) { await load() }
+            }
+        }
+    }
+
+    private func row(_ rank: Int, _ c: [String: Any]) -> some View {
+        let excluded = c["excluded"] as? Bool ?? false
+        let scored = Hunt.int(c["scored"]) ?? 0, total = Hunt.int(c["criteria"]) ?? 0
+        return HStack(alignment: .top, spacing: 8) {
+            Text("\(rank)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(c["title"] as? String ?? "").font(.subheadline).lineLimit(2).strikethrough(excluded)
+                HStack(spacing: 6) {
+                    if let p = Hunt.money(c["price"]) { Text(p) }
+                    if let v = (c["attrs"] as? [String: Any])?["_value"] as? [String: Any], let l = v["label"] as? String,
+                       v["partial"] as? Bool != true, l == "great value" || l == "good value" {
+                        Text(l).foregroundStyle(Hunt.dealColor(l))
+                    }
+                    if let d = (c["attrs"] as? [String: Any])?["_deal"] as? [String: Any], let l = d["label"] as? String,
+                       l != "typical", l != "pricey" {
+                        Text(l).foregroundStyle(Hunt.dealColor(l))
+                    }
+                    if c["status"] as? String == "shortlist" { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                    if scored < total { Text("\(scored)/\(total) scored") }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            HuntChip(v: Hunt.num(c["total"]))
+        }
+    }
+
+    private func load() async {
+        do {
+            data = (try await Hunt.call("app_hunt", ["id": id, "show": show], store.creds) as? [String: Any]) ?? [:]
+            error = nil
+        } catch { self.error = APIError.describe(error) }
+    }
+
+    private func run() async {
+        do {
+            _ = try await Hunt.call("app_hunt_save", ["id": id, "run": true], store.creds)
+            msg = "Queued: the PC runs it within ~10 minutes."
+        } catch { self.error = APIError.describe(error) }
+    }
+}
+
+/// Best time to sign for each move-in month (scripts/hunt_timing.py, hunt.search.timing): per sign month the asking
+/// rent vs its trend, renter demand vs its yearly mean and the typical rent expected then; the pick is highlighted.
+struct HuntTimingPage: View {
+    let timing: [String: Any]
+    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(Array((timing["lines"] as? [String] ?? []).enumerated()), id: \.offset) { _, l in Text(l).font(.callout) }
+            }
+            ForEach(Array((timing["moves"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, m in
+                Section("\(Self.months[(Hunt.int(m["month"]) ?? 1) - 1]) \(Hunt.int(m["year"]) ?? 0) move-in: sign in") {
+                    ForEach(Array((m["options"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, o in
+                        let best = o["best"] as? Bool ?? false
+                        HStack {
+                            Text(Self.months[(Hunt.int(o["month"]) ?? 1) - 1]).fontWeight(best ? .semibold : .regular)
+                            if best { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                            Spacer()
+                            if let r = Hunt.num(o["rent_pct"]) { Text(String(format: "rent %+.1f%%", r)) }
+                            if let d = Hunt.num(o["demand_pct"]) { Text(String(format: "demand %+.0f%%", d)) }
+                            if let e = Hunt.money(o["expected_rent"]) { Text(e).frame(minWidth: 56, alignment: .trailing) }
+                        }
+                        .font(.subheadline.monospacedDigit())
+                    }
+                }
+            }
+            Section {
+                if let n = Hunt.num(timing["level_now"]), let m = timing["level_month"] as? String {
+                    Text("Typical asking rent now \(Hunt.money(n) ?? ""), \(m); trend \(String(format: "%+.1f", Hunt.num(timing["trend_pct"]) ?? 0))% a year.")
+                }
+                Text(timing["source"] as? String ?? "").foregroundStyle(.secondary)
+            }
+            .font(.caption)
+        }
+        .navigationTitle("Best time to sign")
+    }
+}
+
+/// A candidate: what the source said, each criterion's score with its evidence, shortlist / dismiss with a note (the
+/// AI reads the notes when it proposes criteria changes).
+struct HuntCandidatePage: View {
+    @EnvironmentObject var store: Store
+    let candidate: [String: Any]
+    let changed: () async -> Void
+    @State private var status = ""
+    @State private var note = ""
+    @State private var error: String?
+    @State private var saved = false
+
+    var body: some View {
+        let c = candidate
+        List {
+            Section {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(c["title"] as? String ?? "").font(.headline)
+                    Spacer()
+                    HuntChip(v: Hunt.num(c["total"]))
+                }
+                if let p = Hunt.money(c["price"]) { LabeledContent("Price", value: p) }
+                if let v = (c["attrs"] as? [String: Any])?["_value"] as? [String: Any], let l = v["label"] as? String {
+                    // attrs._value (scripts/hunt_value.py): price vs what candidates scoring like it on your criteria cost
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text((l.prefix(1).uppercased() + l.dropFirst()) + " for your criteria" + (v["partial"] as? Bool == true ? " (so far)" : ""))
+                                .font(.subheadline.bold()).foregroundStyle(Hunt.dealColor(l))
+                            Spacer()
+                            if let f = Hunt.money(v["fair"]) { Text("typical \(f) at its score").font(.subheadline).foregroundStyle(.secondary) }
+                        }
+                        if let w = v["why"] as? String { Text(w).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+                if let d = (c["attrs"] as? [String: Any])?["_deal"] as? [String: Any], let l = d["label"] as? String {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(l.prefix(1).uppercased() + l.dropFirst() + " for its size + zip").font(.subheadline.bold()).foregroundStyle(Hunt.dealColor(l))
+                            Spacer()
+                            if let f = Hunt.money(d["fair"]) { Text("typical \(f)").font(.subheadline).foregroundStyle(.secondary) }
+                        }
+                        if let w = d["why"] as? String { Text(w).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+                if let a = c["address"] as? String { LabeledContent("Address", value: a) }
+                if let s = c["summary"] as? String { Text(s).font(.callout) }
+                if let u = (c["url"] as? String).flatMap(URL.init(string:)) {
+                    Link(destination: u) { Label("Open the listing", systemImage: "safari") }
+                }
+            }
+            Section("Scores") {
+                let scores = c["scores"] as? [[String: Any]] ?? []
+                if scores.isEmpty { Text("Not scored yet: the next run scores it.").foregroundStyle(.secondary) }
+                ForEach(Array(scores.enumerated()), id: \.offset) { _, s in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack { Text(s["label"] as? String ?? "").font(.subheadline.bold()); Spacer(); HuntChip(v: Hunt.num(s["score"])) }
+                        if let r = s["reason"] as? String, !r.isEmpty { Text(r).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+            let attrs = (c["attrs"] as? [String: Any] ?? [:]).filter { !$0.key.hasPrefix("_") && !($0.value is [Any]) && !($0.value is NSNull) }
+            if !attrs.isEmpty {
+                Section("Details") {
+                    ForEach(attrs.keys.sorted(), id: \.self) { k in
+                        LabeledContent(k.replacingOccurrences(of: "_", with: " ").capitalized, value: "\(attrs[k] ?? "")")
+                    }
+                }
+            }
+            Section {
+                PickerRow(label: "Status", selection: $status,
+                          options: [("new", "Open"), ("shortlist", "Shortlist"), ("dismissed", "Dismissed")])
+                TextField("Why (the AI learns your criteria from these)", text: $note, axis: .vertical)
+                Button(saved ? "Saved" : "Save") { Task { await save() } }
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            }
+        }
+        .navigationTitle("Candidate")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if status.isEmpty { status = c["status"] as? String ?? "new"; note = c["feedback"] as? String ?? "" }
+        }
+    }
+
+    private func save() async {
+        do {
+            _ = try await Hunt.call("app_hunt_candidate", ["id": Hunt.int(candidate["id"]) ?? 0, "status": status, "feedback": note], store.creds)
+            saved = true
+            await changed()
+        } catch { self.error = APIError.describe(error) }
+    }
+}
+
+/// The criteria: active ones (tap to edit: a new rubric / target is scored again, a weight change only reranks),
+/// the AI's proposals to approve or reject, the ones turned off.
+struct HuntCriteriaPage: View {
+    @EnvironmentObject var store: Store
+    let searchID: Int
+    @State private var criteria: [[String: Any]] = []
+    @State private var error: String?
+    @State private var editing: HuntCriterionEdit?
+
+    var body: some View {
+        List {
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            let proposed = criteria.filter { $0["status"] as? String == "proposed" }
+            if !proposed.isEmpty {
+                Section {
+                    ForEach(Array(proposed.enumerated()), id: \.offset) { _, c in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(c["label"] as? String ?? "").font(.subheadline.bold())
+                            if let r = c["rubric"] as? String, !r.isEmpty { Text(r).font(.caption) }
+                            if let w = c["why"] as? String, !w.isEmpty { Text(w).font(.caption).foregroundStyle(.secondary) }
+                            if Hunt.int(c["replaces"]) != nil { Text("Replaces: \(label(Hunt.int(c["replaces"])))").font(.caption2).foregroundStyle(.orange) }
+                            HStack {
+                                Button("Approve") { Task { await act(c, "approve") } }.buttonStyle(.borderedProminent)
+                                Button("Reject") { Task { await act(c, "reject") } }.buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                } header: { Text("Proposed by the AI") }
+            }
+            Section {
+                ForEach(Array(criteria.filter { $0["status"] as? String == "active" }.enumerated()), id: \.offset) { _, c in
+                    Button { editing = HuntCriterionEdit(searchID: searchID, c: c) } label: { row(c) }.buttonStyle(.plain)
+                }
+                Button { editing = HuntCriterionEdit(searchID: searchID, c: nil) } label: { Label("Add a criterion", systemImage: "plus.circle") }
+            } header: { Text("Active") } footer: {
+                Text("A candidate's total is the weighted mean of its scores. Changing a rubric or target scores that criterion again; a weight change only reranks.")
+            }
+            let off = criteria.filter { $0["status"] as? String == "off" }
+            if !off.isEmpty {
+                Section("Off") {
+                    ForEach(Array(off.enumerated()), id: \.offset) { _, c in
+                        HStack { Text(c["label"] as? String ?? ""); Spacer(); Button("Turn on") { Task { await act(c, "on") } } }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Criteria")
+        .task { await load() }
+        .refreshable { await load() }
+        .sheet(item: $editing) { e in HuntCriterionSheet(edit: e) { await load() } }
+    }
+
+    private func label(_ id: Int?) -> String {
+        criteria.first { Hunt.int($0["id"]) == id }?["label"] as? String ?? "#\(id ?? 0)"
+    }
+
+    private func row(_ c: [String: Any]) -> some View {
+        let m = c["method"] as? String ?? "llm"
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(c["label"] as? String ?? "").font(.subheadline.bold())
+                Spacer()
+                Text("weight \(Hunt.num(c["weight"]).map { String(format: "%g", $0) } ?? "1")").font(.caption).foregroundStyle(.secondary)
+            }
+            Text((m == "llm" ? "AI-scored" : m == "transit" ? "T + walking time" : "Number") + " · \(Hunt.int(c["scored"]) ?? 0) scored")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func act(_ c: [String: Any], _ action: String) async {
+        do {
+            _ = try await Hunt.call("app_hunt_criterion", ["id": Hunt.int(c["id"]) ?? 0, "action": action], store.creds)
+            await load()
+        } catch { self.error = APIError.describe(error) }
+    }
+
+    private func load() async {
+        do {
+            let d = try await Hunt.call("app_hunt", ["id": searchID], store.creds) as? [String: Any]
+            criteria = d?["criteria"] as? [[String: Any]] ?? []
+            error = nil
+        } catch { self.error = APIError.describe(error) }
+    }
+}
+
+struct HuntCriterionEdit: Identifiable {
+    let searchID: Int
+    let c: [String: Any]?
+    var id: Int { Hunt.int(c?["id"]) ?? -1 }
+}
+
+/// Add / edit one criterion. AI-scored: a rubric (what 100 / 50 / 0 mean). Number: a field scaled from good (100) to
+/// bad (0), optionally a hard limit. T + walking time: a destination and the minutes that score 100 / 0.
+struct HuntCriterionSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let edit: HuntCriterionEdit
+    let done: () async -> Void
+    @State private var label = ""
+    @State private var method = "llm"
+    @State private var rubric = ""
+    @State private var weight = 1.0
+    @State private var field = "price"
+    @State private var to = ""
+    @State private var good = ""
+    @State private var bad = ""
+    @State private var hard = false
+    @State private var error: String?
+    @State private var loaded = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $label)
+                    if edit.c == nil {
+                        PickerRow(label: "Scored by", selection: $method,
+                                  options: [("llm", "AI"), ("number", "Number"), ("transit", "T + walking time")])
+                    }
+                    Stepper("Weight \(String(format: "%g", weight))", value: $weight, in: 0...10, step: 0.5)
+                }
+                Section {
+                    switch method {
+                    case "number":
+                        TextField("Field (price, or a detail like sqft)", text: $field).textInputAutocapitalization(.never)
+                        TextField("Scores 100 at", text: $good).keyboardType(.decimalPad)
+                        TextField("Scores 0 at", text: $bad).keyboardType(.decimalPad)
+                        Toggle("Hard limit (past 0 = excluded)", isOn: $hard)
+                    case "transit":
+                        TextField("To (a street address)", text: $to)
+                        TextField("Minutes that score 100", text: $good).keyboardType(.numberPad)
+                        TextField("Minutes that score 0", text: $bad).keyboardType(.numberPad)
+                    default:
+                        TextEditor(text: $rubric).frame(minHeight: 160)
+                    }
+                } header: { Text(method == "llm" ? "Rubric: what 100 / 50 / 0 mean" : "How it scores").textCase(nil) }
+                if edit.c != nil {
+                    Section { Button("Turn off", role: .destructive) { Task { await off() } } }
+                }
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            }
+            .navigationTitle(edit.c == nil ? "New criterion" : "Criterion")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await save() } } }
+            }
+            .onAppear(perform: fill)
+        }
+    }
+
+    private func fill() {
+        guard !loaded, let c = edit.c else { return }
+        loaded = true
+        label = c["label"] as? String ?? ""
+        method = c["method"] as? String ?? "llm"
+        rubric = c["rubric"] as? String ?? ""
+        weight = Hunt.num(c["weight"]) ?? 1
+        let p = c["params"] as? [String: Any] ?? [:]
+        field = p["field"] as? String ?? "price"
+        to = p["to"] as? String ?? ""
+        good = Hunt.num(p["good"]).map { String(format: "%g", $0) } ?? ""
+        bad = Hunt.num(p["bad"]).map { String(format: "%g", $0) } ?? ""
+        hard = p["hard"] as? Bool ?? false
+    }
+
+    private func save() async {
+        var p: [String: Any] = ["label": label, "weight": weight]
+        if let c = edit.c { p["id"] = Hunt.int(c["id"]) ?? 0 } else { p["search_id"] = edit.searchID; p["method"] = method }
+        var params = edit.c?["params"] as? [String: Any] ?? [:]
+        switch method {
+        case "number":
+            params["field"] = field; params["good"] = Double(good).map { $0 as Any } ?? NSNull()
+            params["bad"] = Double(bad).map { $0 as Any } ?? NSNull(); params["hard"] = hard
+            p["params"] = params
+        case "transit":
+            if params["to"] as? String != to { params["to_lat"] = nil; params["to_lon"] = nil; params["to_for"] = nil }
+            params["to"] = to; params["good"] = Double(good) ?? 20; params["bad"] = Double(bad) ?? 50
+            p["params"] = params
+        default:
+            p["rubric"] = rubric
+        }
+        do {
+            _ = try await Hunt.call("app_hunt_criterion", p, store.creds)
+            await done(); dismiss()
+        } catch { self.error = APIError.describe(error) }
+    }
+
+    private func off() async {
+        do {
+            _ = try await Hunt.call("app_hunt_criterion", ["id": Hunt.int(edit.c?["id"]) ?? 0, "action": "off"], store.creds)
+            await done(); dismiss()
+        } catch { self.error = APIError.describe(error) }
+    }
+}
+
+/// A search's settings (or a new search): name, kind, what you're after, area / max price / sites, how often.
+struct HuntSettingsSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let search: [String: Any]?
+    let done: () async -> Void
+    @State private var name = ""
+    @State private var kind = "apartment"
+    @State private var brief = ""
+    @State private var area = ""
+    @State private var maxPrice = ""
+    @State private var sites = ""
+    @State private var everyH = 12
+    @State private var active = true
+    @State private var error: String?
+    @State private var loaded = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $name)
+                    PickerRow(label: "Kind", selection: $kind, options: [("apartment", "Apartment"), ("product", "Product"), ("other", "Other")])
+                }
+                Section {
+                    TextEditor(text: $brief).frame(minHeight: 110)
+                } header: { Text("What you're after (the AI finds and scores by it)").textCase(nil) } footer: {
+                    if search == nil { Text("A new search gets AI-proposed criteria on its first run, for you to approve.") }
+                }
+                Section {
+                    TextField(kind == "apartment" ? "Area" : "Where / which kind", text: $area)
+                    TextField("Max price", text: $maxPrice).keyboardType(.numberPad)
+                    TextField("Sites to look on first (comma-separated, e.g. amazon.com)", text: $sites).textInputAutocapitalization(.never)
+                    Stepper("Runs every \(everyH) h", value: $everyH, in: 1...168)
+                    Toggle("Active", isOn: $active)
+                }
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            }
+            .navigationTitle(search == nil ? "New search" : "Search settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { Task { await save() } } }
+            }
+            .onAppear(perform: fill)
+        }
+    }
+
+    private func fill() {
+        guard !loaded, let s = search else { return }
+        loaded = true
+        name = s["name"] as? String ?? ""
+        kind = s["kind"] as? String ?? "other"
+        brief = s["brief"] as? String ?? ""
+        let p = s["params"] as? [String: Any] ?? [:]
+        area = p["area"] as? String ?? ""
+        maxPrice = Hunt.num(p["max_price"]).map { String(Int($0)) } ?? ""
+        sites = (p["sites"] as? [String] ?? []).joined(separator: ", ")
+        everyH = Hunt.int(s["every_h"]) ?? 12
+        active = s["active"] as? Bool ?? true
+    }
+
+    private func save() async {
+        var params = search?["params"] as? [String: Any] ?? [:]
+        params["area"] = nil; params["max_price"] = nil; params["sites"] = nil
+        if !area.isEmpty { params["area"] = area }
+        if let m = Double(maxPrice) { params["max_price"] = m }
+        let list = sites.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !list.isEmpty { params["sites"] = list }
+        var p: [String: Any] = ["name": name, "kind": kind, "brief": brief, "params": params, "every_h": everyH, "active": active]
+        if let id = Hunt.int(search?["id"]) { p["id"] = id }
+        do {
+            _ = try await Hunt.call("app_hunt_save", p, store.creds)
+            await done(); dismiss()
+        } catch { self.error = APIError.describe(error) }
+    }
+}

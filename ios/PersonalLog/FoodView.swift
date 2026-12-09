@@ -1,0 +1,299 @@
+import SwiftUI
+
+/// MacroFactor recipes (macrofactor.recipe, flattened by the server). Logging hands the foods to the "Log Foods From
+/// App" Shortcut, which logs each one in MacroFactor and comes back here.
+struct FoodView: View {
+    @EnvironmentObject var store: Store
+    @State private var search = ""
+    @State private var chosen: Choice?
+    @State private var askAI = false
+    @State private var openMore: Set<String> = []
+    @State private var effects: [String: EffectInfo] = [:]   // recipe -> its effect badge (app_entity_badges 'food')
+    @State private var effectOpen: EffectTarget?
+    @State private var healthOpen: FoodHealthTarget?
+
+    var embedded = false   // a category of the Log tab (pushed there), not a tab of its own
+
+    struct Choice: Identifiable { let name: String; var servings = 1.0; var id: String { name } }
+    struct Subgroup: Hashable { let category: String; let name: String? }   // nil: the recipes in none
+
+    var body: some View {
+        Group {
+            if embedded { content } else { NavigationStack { content } }
+        }
+        .sheet(item: $chosen) { c in RecipeSheet(name: c.name, startServings: c.servings) }
+        .sheet(isPresented: $askAI) { AskAIView(kind: "food") { await store.refresh() } }
+        .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
+        .sheet(item: $healthOpen) { t in FoodHealthSheet(title: t.title, health: t.health) }
+    }
+
+    /// The food screen; inside Log (embedded) it rides Log's navigation, on its own it has its own.
+    @ViewBuilder private var content: some View {
+        VStack(spacing: 0) {
+            TimeBar()
+            StatusLine()
+            List {
+                if search.isEmpty {
+                    Section { NavigationLink(value: EntityRoute.foodToday) { FoodTodayRow() } } footer: {
+                        Text(FoodHealth.explainer)
+                    }
+                    if store.foodSuggest.isEmpty, let left = store.foodDay?.left["energy"], left <= 0 {
+                        // nothing fits what's left (feature request #60): say so rather than hide the section
+                        Section("Suggested next") {
+                            Text(left < -50 ? "Calories done for today (\(Int(-left)) kcal over)" : "Calories done for today")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !store.foodSuggest.isEmpty {
+                        Section("Suggested next") {
+                            ForEach(store.foodSuggest) { s in
+                                Button { chosen = Choice(name: s.recipe, servings: s.servings) } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(s.servings == 1 ? s.recipe : "\(s.recipe) x\(Fmt.amount(s.servings))")
+                                            .foregroundStyle(Color.primary)
+                                        Text(s.why).font(.caption).foregroundStyle(.secondary)
+                                        if let h = s.health_score ?? store.recipes.recipes[s.recipe]?.health_score { HealthBadge(health: h) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // categories first; tap one for its recipes
+                    ForEach(store.recipes.sections(matching: ""), id: \.0) { category, names in
+                        NavigationLink { categoryPage(category) } label: {
+                            LabeledContent {
+                                Text("\(names.count)")
+                            } label: {
+                                Label(category, systemImage: Self.icon(category))
+                            }
+                        }
+                    }
+                    // costs live in Prices and Rankings > Food, not in the log (user, 2026-12-02)
+                    NavigationLink { FoodPricesView() } label: { Label("Prices and good value", systemImage: "dollarsign.circle") }
+                    RecentlyDeletedSection(area: "recipes")   // deleted recipes, with Restore (UndoDelete.swift)
+                } else {
+                    ForEach(store.recipes.sections(matching: search), id: \.0) { category, names in
+                        Section(category) { ForEach(names, id: \.self) { row($0) } }
+                    }
+                }
+            }
+            .refreshable { await store.refresh(); await store.flushFood(); await store.loadFoodDay() }
+            .task { await store.loadFoodDay(); effects = await EffectInfo.load(store, kind: "food") }
+            .loadsRecentlyDeleted("recipes")
+            .overlay {
+                if store.recipes.names.isEmpty {
+                    ContentUnavailableView("No recipes", systemImage: "fork.knife",
+                                           description: Text("Add them in macrofactor.recipe, then pull to refresh."))
+                }
+            }
+        }
+        .searchable(text: $search)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { askAI = true } label: { Image(systemName: "sparkles") }
+            }
+            ToolbarItem(placement: .topBarLeading) {
+                NavigationLink { RecipeEditView(name: "", isNew: true) } label: { Image(systemName: "plus") }
+            }
+        }
+        .navigationTitle("Food")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// One category's recipes. Pushed by plain links, not value ones: Food sits in Log's stack (pushed by a plain link
+    /// too), and value links there sent Drinks back to the Food screen.
+    private func categoryPage(_ category: String) -> some View {
+            VStack(spacing: 0) {
+                TimeBar()
+                List {
+                    let names = store.recipes.sections(matching: "").first { $0.0 == category }?.1 ?? []
+                    let groups = store.recipes.groups(names)
+                    let split = store.recipes.usual(names)
+                    let usual = split.0, rest = split.1
+                    // the usual few first; everything else (by subgroup when there are some) under More
+                    ForEach(usual, id: \.self) { row($0) }
+                    if groups.count <= 1 {
+                        more(rest, all: usual.isEmpty)
+                    } else {
+                        Section {
+                            DisclosureGroup(isExpanded: expanded(category, all: usual.isEmpty)) {
+                                ForEach(groups, id: \.0) { sub, ns in
+                                    NavigationLink { subgroupPage(Subgroup(category: category, name: sub)) } label: {
+                                        LabeledContent { Text("\(ns.count)") } label: { Text(sub ?? "Other") }
+                                    }
+                                }
+                            } label: { Text("More").foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(category)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func subgroupPage(_ g: Subgroup) -> some View {
+            VStack(spacing: 0) {
+                TimeBar()
+                List {
+                    let names = store.recipes.sections(matching: "").first { $0.0 == g.category }?.1 ?? []
+                    let split = store.recipes.usual(store.recipes.groups(names).first { $0.0 == g.name }?.1 ?? [])
+                    let usual = split.0, rest = split.1
+                    ForEach(usual, id: \.self) { row($0) }
+                    more(rest, all: usual.isEmpty)
+                }
+            }
+            .navigationTitle(g.name ?? "Other")
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The recipes not used lately, folded under More (open when nothing was used lately).
+    @ViewBuilder
+    private func more(_ names: [String], all: Bool) -> some View {
+        if all {
+            ForEach(names, id: \.self) { row($0) }
+        } else if !names.isEmpty {
+            Section {
+                DisclosureGroup {
+                    ForEach(names, id: \.self) { row($0) }
+                } label: { Text("More (\(names.count))").foregroundStyle(.secondary) }
+            }
+        }
+    }
+
+    private func expanded(_ key: String, all: Bool) -> Binding<Bool> {
+        Binding(get: { all || openMore.contains(key) },
+                set: { if $0 { openMore.insert(key) } else { openMore.remove(key) } })
+    }
+
+    private func row(_ name: String) -> some View {
+        Button { chosen = Choice(name: name) } label: {
+            HStack {
+                Text(name).foregroundStyle(Color.primary)
+                // which way it leans for my goal outcomes, only when it leans (hold: what it helps and hurts)
+                if let e = effects[name], e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
+                Spacer()
+                if let h = store.recipes.recipes[name]?.health_score { HealthBadge(health: h, label: false) }
+                if store.recipes.recipes[name]?.items.contains(where: { $0.kind == "water" }) == true {
+                    Image(systemName: "drop.fill").foregroundStyle(.blue)
+                }
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .contextMenu {
+            Button("What it does for me", systemImage: "heart.text.square") {
+                effectOpen = EffectTarget(kind: "food", key: name, title: name)
+            }
+            if let h = store.recipes.recipes[name]?.health_score {
+                Button("Health score: what helps and hurts", systemImage: "list.bullet") {
+                    healthOpen = FoodHealthTarget(title: name, health: h)
+                }
+            }
+        }
+    }
+
+    static func icon(_ category: String) -> String {
+        switch category.lowercased() {
+        case "breakfast": return "sunrise"
+        case "drinks": return "cup.and.saucer"
+        case "meals": return "fork.knife"
+        case "snacks": return "carrot"
+        case "desserts": return "birthday.cake"
+        default: return "tag"
+        }
+    }
+}
+
+struct RecipeSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    let name: String
+    var startServings = 1.0
+    @State private var servings = 1.0
+
+    var body: some View { sheetBody.undoToast() }   // a recipe deleted in here: its Undo over this sheet
+
+    @ViewBuilder private var sheetBody: some View {
+        let recipe = store.recipes.recipes[name]
+        NavigationStack {
+            Form {
+                Section(recipe?.prompt ?? "How many?") {
+                    Stepper(value: $servings, in: 1...20, step: 1) {
+                        Text(Fmt.amount(servings) + (servings == 1 ? " serving" : " servings"))
+                            .font(.title3.monospacedDigit())
+                    }
+                }
+                Section { preview }
+                if let h = recipe?.health_score { FoodHealthSection(health: h, servings: servings) }
+                Section("Logs") {
+                    ForEach(Array((recipe?.items ?? []).enumerated()), id: \.offset) { _, it in
+                        line(it)
+                    }
+                    NavigationLink("Edit recipe") { RecipeEditView(name: name) }
+                }
+                Section { TimeBar() }
+            }
+            .navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear { servings = startServings }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Log") {
+                        let url = store.logRecipe(name, servings: servings)
+                        dismiss()
+                        if let url { openURL(url) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Today's calories with this log against the goal, before logging it.
+    @ViewBuilder
+    private var preview: some View {
+        let add = store.recipeEnergy(name, servings: servings)
+        let now = (store.foodDay?.totals["energy"] ?? 0) + store.pendingFoodEnergy
+        let after = now + add
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("+\(Int(add.rounded())) kcal").font(.headline.monospacedDigit())
+                Spacer()
+                if let goal = store.foodDay?.goal("energy") {
+                    Text("\(Int(now.rounded())) → \(Int(after.rounded())) / \(Int(goal))").monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    Text("\(Int(now.rounded())) → \(Int(after.rounded())) kcal").monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            if let goal = store.foodDay?.goal("energy"), goal > 0 {
+                ZStack(alignment: .leading) {
+                    ProgressView(value: min(after / goal, 1)).tint(after > goal ? Color.orange : Color.accentColor.opacity(0.45))
+                    ProgressView(value: min(now / goal, 1)).tint(Color.accentColor)
+                }
+                Text(after <= goal ? "\(Int((goal - after).rounded())) kcal left after this"
+                                   : "\(Int((after - goal).rounded())) kcal over after this")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func line(_ it: RecipeItem) -> some View {
+        switch it.kind {
+        case "food":
+            HStack {
+                Text(it.name ?? "")
+                Spacer()
+                Text("\(Fmt.amount((it.count ?? 1) * servings)) × \(it.serving ?? "")").foregroundStyle(.secondary)
+            }
+        case "water":
+            HStack { Text("Water"); Spacer(); Text("\(Fmt.amount((it.fl_oz ?? 0) * servings)) fl oz").foregroundStyle(.secondary) }
+        default:
+            HStack {
+                Text(it.prefix ?? "")
+                Spacer()
+                Text("\(Fmt.amount((it.value ?? 0) * servings)) \(it.unit ?? "")").foregroundStyle(.secondary)
+            }
+        }
+    }
+}

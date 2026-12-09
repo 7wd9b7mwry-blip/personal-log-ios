@@ -1,0 +1,304 @@
+<!doctype html>
+<!-- The live home map, interactive (Home Assistant's Map view, /local/personaldb/map.html in an iframe card; uploaded by
+     scripts/ha_home_dashboard.py). The HA logger writes plan.png (the Dreame floor plan) and, every few seconds,
+     map.json (scripts/people_map.py page_state: people, me, tags, items such as the AirPods, sensors, in the plan's
+     pixels) with the named zones (home.people_map.zones); walk_heat.png is where people went (scripts/walk_map.py,
+     hourly), a layer the "Heat" chip shows. Drag to pan, wheel / pinch / double-tap to zoom, tap anything for what
+     is known about it.
+     The Log app shows the same page (ios/PersonalLog/map.html, a copy): with window.PDB_APP set it fetches nothing and
+     the app feeds it through pdbFeed(map.json's object, the plan as a data URL), from the database (home.map_image). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Home map</title>
+<style>
+  :root { --bg: #fafafa; --fg: #1c1c1c; --muted: #6b6b6b; --card: #ffffff; --line: #dcdcdc; --chip: #eeeeee; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111418; --fg: #e8e8e8; --muted: #9aa0a6; --card: #1c2026; --line: #333a42; --chip: #262b32; } }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.35 -apple-system, system-ui, Segoe UI, Roboto, sans-serif; }
+  #wrap { position: relative; height: 100%; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  svg { width: 100%; height: 100%; display: block; cursor: grab; }
+  svg.drag { cursor: grabbing; }
+  .zone { fill: rgba(30, 136, 229, .05); stroke: #1e88e5; stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+  .zname { font-size: 11px; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-width: 3px; fill: #1565c0; pointer-events: none; }
+  .chip.layer { border-style: dashed; }
+  .lbl { font-size: 11px; paint-order: stroke; stroke: #fff; stroke-width: 3px; fill: #333; pointer-events: none; }
+  .hit { cursor: pointer; }
+  .sel { stroke: #1e88e5; stroke-width: 3; fill: none; }
+  .halo { stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
+  #bar { position: absolute; left: 8px; right: 8px; top: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; pointer-events: none; }
+  #bar > * { pointer-events: auto; }
+  .chip { background: var(--chip); color: var(--fg); border: 1px solid var(--line); border-radius: 14px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+  .chip.off { opacity: .45; }
+  #stamp { margin-left: auto; font-size: 12px; color: var(--muted); background: var(--card); border-radius: 10px; padding: 2px 8px; border: 1px solid var(--line); }
+  #zoom { position: absolute; right: 8px; bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
+  #zoom button { width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--fg); font-size: 18px; cursor: pointer; }
+  #info { position: absolute; left: 8px; bottom: 8px; max-width: min(320px, calc(100% - 70px)); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: 0 2px 10px rgba(0,0,0,.15); display: none; }
+  #info h3 { margin: 0 0 4px; font-size: 15px; }
+  #info .k { color: var(--muted); }
+  #info .x { position: absolute; right: 8px; top: 6px; cursor: pointer; color: var(--muted); font-size: 16px; }
+  #msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <svg id="svg"><g id="view"><image id="plan" href="plan.png" x="0" y="0"/><image id="heat" x="0" y="0" style="display:none"/><g id="zones"></g><g id="items"></g></g></svg>
+  <div id="bar"></div>
+  <div id="zoom"><button id="zin" title="Zoom in">+</button><button id="zout" title="Zoom out">−</button><button id="zfit" title="Fit">⤢</button></div>
+  <div id="info"><span class="x" id="close">✕</span><div id="infobody"></div></div>
+  <div id="msg">Loading the map…</div>
+</div>
+<script>
+const KINDS = {   // how each kind is drawn and named in the filter chips
+  me:     { name: "Me",      color: "#dc2828", r: 11, shape: "circle" },
+  rough:  { name: "Me",      color: "#dc2828", r: 15, shape: "ring" },
+  person: { name: "People",  color: "#787878", r: 8,  shape: "circle" },
+  item:   { name: "Items",   color: "#00969f", r: 7,  shape: "diamond" },
+  tag:    { name: "Tags",    color: "#828282", r: 6,  shape: "diamond" },
+  mine:   { name: "Pebble",  color: "#8c3cc8", r: 6,  shape: "diamond" },
+  sensor: { name: "Sensors", color: "#285aaa", r: 4,  shape: "circle" },
+};
+const TAG_COLORS = { moving: "#f07800", recent: "#dcbe00", still: "#828282" };
+const svg = document.getElementById("svg"), view = document.getElementById("view"), layer = document.getElementById("items");
+const plan = document.getElementById("plan"), info = document.getElementById("info"), body = document.getElementById("infobody");
+let W = 0, H = 0, data = null, sel = null, k = 1, tx = 0, ty = 0, fitted = false;
+const hidden = new Set(load("hidden", ["sensor", "heat"]));   // kinds and layers ("zones", "heat") turned off
+const heat = document.getElementById("heat"), zlayer = document.getElementById("zones");
+let heatAt = 0;
+const APP = !!window.PDB_APP;   // in the Log app: fed by pdbFeed, no fetches, no heat layer
+let planURL = null;
+
+function load(key, def) { try { const v = localStorage.getItem("pdbmap." + key); return v ? JSON.parse(v) : def; } catch (e) { return def; } }
+function save(key, v) { try { localStorage.setItem("pdbmap." + key, JSON.stringify(v)); } catch (e) {} }
+function ns(tag, attrs) { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const a in attrs) el.setAttribute(a, attrs[a]); return el; }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+
+// ---- pan / zoom: the plan never leaves the frame entirely (its edge stops at the frame's centre) ----
+function box() { return svg.getBoundingClientRect(); }
+function clamp() {
+  const b = box(), kmin = fitK() * 0.8;
+  k = Math.min(Math.max(k, kmin), fitK() * 12);
+  tx = Math.min(Math.max(tx, b.width / 2 - W * k), b.width / 2);
+  ty = Math.min(Math.max(ty, b.height / 2 - H * k), b.height / 2);
+}
+function apply() { clamp(); view.setAttribute("transform", `translate(${tx},${ty}) scale(${k})`); rescale(); }
+function fitK() { const b = box(); return W && H ? Math.min(b.width / W, b.height / H) : 1; }
+function fit() { const b = box(); k = fitK(); tx = (b.width - W * k) / 2; ty = (b.height - H * k) / 2; apply(); }
+function zoomAt(f, cx, cy) { const nk = k * f; tx = cx - (cx - tx) * (nk / k); ty = cy - (cy - ty) * (nk / k); k = nk; apply(); }
+function centre() { const b = box(); return [b.width / 2, b.height / 2]; }
+document.getElementById("zin").onclick = () => zoomAt(1.5, ...centre());
+document.getElementById("zout").onclick = () => zoomAt(1 / 1.5, ...centre());
+document.getElementById("zfit").onclick = fit;
+svg.addEventListener("wheel", e => { e.preventDefault(); const b = box(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - b.left, e.clientY - b.top); }, { passive: false });
+
+const ptrs = new Map(); let pinch = null, moved = 0, lastTap = 0, downOn = null;
+svg.addEventListener("pointerdown", e => { downOn = e.target.closest ? e.target.closest(".hit") : null; svg.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]); moved = 0; if (ptrs.size === 2) pinch = null; svg.classList.add("drag"); });
+svg.addEventListener("pointermove", e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+  if (ptrs.size === 1) { tx += e.clientX - prev[0]; ty += e.clientY - prev[1]; moved += Math.abs(e.clientX - prev[0]) + Math.abs(e.clientY - prev[1]); apply(); }
+  else if (ptrs.size === 2) {
+    const [a, c] = [...ptrs.values()], b = box();
+    const d = Math.hypot(a[0] - c[0], a[1] - c[1]), mx = (a[0] + c[0]) / 2 - b.left, my = (a[1] + c[1]) / 2 - b.top;
+    if (pinch) { tx += mx - pinch.mx; ty += my - pinch.my; zoomAt(d / pinch.d, mx, my); }
+    pinch = { d, mx, my }; moved = 99;
+  }
+});
+function up(e) {
+  ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (!ptrs.size) svg.classList.remove("drag");
+  if (moved < 6 && e.type === "pointerup") {
+    const now = Date.now(), b = box();
+    if (now - lastTap < 300) { zoomAt(2, e.clientX - b.left, e.clientY - b.top); lastTap = 0; return; }
+    lastTap = now;
+    if (downOn) select(downOn.dataset.id); else select(null);
+  }
+}
+svg.addEventListener("pointerup", up); svg.addEventListener("pointercancel", up);
+window.addEventListener("resize", () => fitted ? apply() : null);
+
+// ---- drawing ----
+function key(it) { return it.id; }
+// each item its own id: kind and label, "#n" for the 2nd, 3rd... with the same (every "someone"; one id for them all
+// selected every person and showed the first one's details). A selected item keeps its selection across refreshes:
+// the one with its kind and label nearest where it was.
+function ids(items, prev) {
+  const n = {};
+  for (const it of items) { const b = it.kind + ":" + it.label; it.id = n[b] ? `${b}#${n[b]}` : b; n[b] = (n[b] || 0) + 1; }
+  const was = prev && prev.items.find(i => i.id === sel);
+  if (!was) return;
+  const same = items.filter(i => i.kind === was.kind && i.label === was.label);
+  const d = i => Math.hypot(i.px[0] - was.px[0], i.px[1] - was.px[1]);
+  sel = same.length ? same.reduce((a, b) => d(b) < d(a) ? b : a).id : null;
+}
+function drawLayers() {   // the heat image (reloaded every 10 min; it is redrawn hourly) and the zone outlines
+  const showHeat = !APP && !hidden.has("heat");
+  heat.style.display = showHeat ? "" : "none";
+  if (showHeat && (Date.now() - heatAt > 600000 || !heat.getAttribute("href"))) {
+    heatAt = Date.now();
+    heat.setAttribute("width", W); heat.setAttribute("height", H);
+    heat.setAttribute("href", "walk_heat.png?t=" + heatAt);
+  }
+  zlayer.textContent = "";
+  if (hidden.has("zones")) return;
+  for (const z of data.zones || []) {
+    const [x0, y0, x1, y1] = z.px;
+    zlayer.appendChild(ns("rect", { class: "zone", x: x0, y: y0, width: x1 - x0, height: y1 - y0 }));
+    const g = ns("g", { class: "m", "data-x": (x0 + x1) / 2, "data-y": (y0 + y1) / 2 });
+    const t = ns("text", { class: "zname", "text-anchor": "middle", y: 4 });
+    t.textContent = z.name;
+    g.appendChild(t);
+    zlayer.appendChild(g);
+  }
+}
+// the dots ease to their new spot (0.8 s) instead of jumping: shown[id] is where each is drawn now, it.px the target
+const shown = {}, EASE_MS = 800;
+const ekey = (it) => it.kind === "me" || it.kind === "rough" ? "ME" : it.id;   // me eases between dot and ring too
+let easing = null;
+function easeStep() {
+  const t = performance.now();
+  let more = false;
+  for (const g of layer.querySelectorAll("g.hit")) {
+    const s = shown[g.dataset.ek];
+    if (!s || !s.to) continue;
+    const f = Math.min(1, (t - s.t0) / EASE_MS), e = f < 0.5 ? 2 * f * f : 1 - Math.pow(-2 * f + 2, 2) / 2;
+    s.at = [s.from[0] + (s.to[0] - s.from[0]) * e, s.from[1] + (s.to[1] - s.from[1]) * e];
+    g.setAttribute("transform", `translate(${s.at[0]},${s.at[1]})`);
+    if (f < 1) more = true; else s.to = null;
+  }
+  easing = more ? requestAnimationFrame(easeStep) : null;
+}
+function target(id, px) {   // a new position for an item: ease from where it is drawn
+  const s = shown[id];
+  if (!s) { shown[id] = { at: px.slice() }; return; }
+  if (Math.hypot(s.at[0] - px[0], s.at[1] - px[1]) < 0.5) return;
+  Object.assign(s, { from: s.at.slice(), to: px.slice(), t0: performance.now() });
+  if (!easing) easing = requestAnimationFrame(easeStep);
+}
+function draw() {   // markers and labels keep their size on screen at any zoom (the inner group: scale 1 / k)
+  drawLayers();
+  layer.textContent = "";
+  for (const it of data.items) {
+    if (hidden.has(it.kind === "rough" ? "me" : it.kind)) continue;
+    const K = KINDS[it.kind] || KINDS.tag, id = key(it), ek = ekey(it), [x, y] = (shown[ek] && shown[ek].at) || it.px;
+    const col = it.kind === "tag" ? (TAG_COLORS[it.state] || K.color) : K.color;
+    const g = ns("g", { class: "hit", "data-id": id, "data-ek": ek, transform: `translate(${x},${y})` }), m = ns("g", { class: "m" });
+    if (it.halo_px && (it.kind === "me" || it.kind === "rough" || id === sel))   // how sure the spot is (plan pixels)
+      g.appendChild(ns("circle", { class: "halo", r: it.halo_px, fill: col, "fill-opacity": 0.12, stroke: col, "stroke-opacity": 0.35 }));
+    m.appendChild(ns("circle", { r: Math.max(K.r, 14), fill: "transparent" }));   // a bigger tap target
+    if (K.shape === "diamond") m.appendChild(ns("polygon", { points: `0,${-K.r} ${K.r},0 0,${K.r} ${-K.r},0`, fill: col, stroke: "#fff", "stroke-width": 1.5 }));
+    else if (K.shape === "ring") m.appendChild(ns("circle", { r: K.r, fill: "none", stroke: col, "stroke-width": 3 }));
+    else m.appendChild(ns("circle", { r: K.r, fill: col, stroke: "#fff", "stroke-width": 2, "stroke-dasharray": it.state === "parked" ? "3 2" : "none", "fill-opacity": it.state === "parked" ? 0.55 : 1 }));   // parked: the Aqara lost them, presence holds the spot
+    if (id === sel) m.appendChild(ns("circle", { r: K.r + 6, class: "sel" }));
+    if (it.kind !== "person" && (it.kind !== "sensor" || k / fitK() > 1.8)) {   // sensor names once zoomed in
+      const t = ns("text", { class: "lbl", x: K.r + 4, y: 4, "data-r": K.r, "data-sel": id === sel ? 1 : 0 });
+      t.textContent = it.label.length > 24 ? it.label.slice(0, 23) + "…" : it.label;   // the full name: tap
+      m.appendChild(t);
+    }
+    g.appendChild(m);
+    layer.appendChild(g);
+  }
+  rescale();
+}
+let lastBand = null;
+function rescale() {
+  for (const m of layer.querySelectorAll("g.m")) m.setAttribute("transform", `scale(${1 / k})`);
+  for (const m of zlayer.querySelectorAll("g.m")) m.setAttribute("transform", `translate(${m.dataset.x},${m.dataset.y}) scale(${1 / k})`);
+  const band = k / fitK() > 1.8;
+  if (data && band !== lastBand) { lastBand = band; draw(); return; }
+  declutter();
+}
+// labels never overlap or run off the map (the user, 2026-12-06: tag names printed over each other): each label tries
+// right, left, above, below its marker; if all four collide with a placed label or leave the view it hides until a
+// zoom gives it room (the selected one is placed first; the full name is in the tap card)
+function declutter() {
+  const view = svg.getBoundingClientRect(), placed = [];
+  const hit = (r) => r.left < view.left + 2 || r.right > view.right - 2 || r.top < view.top || r.bottom > view.bottom
+    || placed.some(p => r.left < p.right + 2 && r.right > p.left - 2 && r.top < p.bottom && r.bottom > p.top);
+  for (const g of layer.querySelectorAll("g.hit")) {   // markers themselves are obstacles for the labels
+    const c = g.querySelector("polygon, circle:not([fill=transparent])");
+    if (c) placed.push(c.getBoundingClientRect());
+  }
+  const labels = [...layer.querySelectorAll("text.lbl")].sort((x, y) => y.dataset.sel - x.dataset.sel);
+  for (const t of labels) {
+    const r = +t.dataset.r;
+    t.style.display = "";
+    let ok = false;
+    for (const [x, y, anchor] of [[r + 4, 4, "start"], [-r - 4, 4, "end"], [0, -r - 5, "middle"], [0, r + 13, "middle"]]) {
+      t.setAttribute("x", x); t.setAttribute("y", y); t.setAttribute("text-anchor", anchor);
+      const b = t.getBoundingClientRect();
+      if (!hit(b)) { placed.push(b); ok = true; break; }
+    }
+    if (!ok) t.style.display = "none";
+  }
+}
+function select(id) {
+  sel = id;
+  const it = data && data.items.find(i => key(i) === id);
+  if (!it) { info.style.display = "none"; sel = null; draw(); return; }
+  const rows = Object.entries({ zone: it.zone || "—", ...(it.info || {}), position: `${it.m[0]} m, ${it.m[1]} m` })
+    .map(([a, b]) => `<div><span class="k">${esc(a)}:</span> ${esc(b)}</div>`).join("");
+  body.innerHTML = `<h3>${esc(it.label)}</h3>${rows}`;
+  info.style.display = "block";
+  draw();
+}
+document.getElementById("close").onclick = () => select(null);
+
+function chips() {
+  const bar = document.getElementById("bar"), present = new Set(data.items.map(i => i.kind === "rough" ? "me" : i.kind));
+  bar.textContent = "";
+  for (const kind of Object.keys(KINDS)) {
+    if (kind === "rough" || !present.has(kind)) continue;
+    const c = document.createElement("span");
+    c.className = "chip" + (hidden.has(kind) ? " off" : "");
+    c.textContent = KINDS[kind].name + " " + data.items.filter(i => (i.kind === "rough" ? "me" : i.kind) === kind).length;
+    c.onclick = () => { hidden.has(kind) ? hidden.delete(kind) : hidden.add(kind); save("hidden", [...hidden]); chips(); draw(); };
+    bar.appendChild(c);
+  }
+  for (const [layerKey, name] of [["zones", "Zones"], ...(APP ? [] : [["heat", "Heat"]])]) {   // layers: on / off
+    const c = document.createElement("span");
+    c.className = "chip layer" + (hidden.has(layerKey) ? " off" : "");
+    c.textContent = name;
+    c.onclick = () => { hidden.has(layerKey) ? hidden.delete(layerKey) : hidden.add(layerKey); save("hidden", [...hidden]); chips(); draw(); };
+    bar.appendChild(c);
+  }
+  const s = document.createElement("span");
+  s.id = "stamp";
+  s.textContent = (data.my_zone ? `me: ${data.my_zone} · ` : "") + data.stamp;
+  bar.appendChild(s);
+}
+
+function show(next) {
+    const prev = data;
+    data = next;
+    ids(data.items, prev);
+    const now = new Set(data.items.map(ekey));
+    for (const k of Object.keys(shown)) if (!now.has(k)) delete shown[k];
+    for (const it of data.items) target(ekey(it), it.px);
+    if (data.w !== W || data.h !== H || (APP && planURL && plan.getAttribute("href") !== planURL)) {
+      W = data.w; H = data.h;
+      plan.setAttribute("width", W); plan.setAttribute("height", H);
+      plan.setAttribute("href", APP ? planURL || "" : "plan.png?t=" + Date.now());
+    }
+    document.getElementById("msg").style.display = "none";
+    if (!fitted) { fit(); fitted = true; }
+    chips(); draw();
+    if (sel || info.style.display === "block") select(sel);   // re-shown, or closed when it is gone
+}
+
+window.pdbFeed = (next, plan) => { if (plan) planURL = plan; show(next); };
+
+async function refresh() {
+  if (APP) return;
+  try {
+    const r = await fetch("map.json?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    show(await r.json());
+  } catch (e) {
+    if (!data) document.getElementById("msg").textContent = "The map isn't available yet (the logger writes it every few seconds).";
+  }
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

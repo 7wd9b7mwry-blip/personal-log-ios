@@ -1,0 +1,319 @@
+import Foundation
+import Security
+import WatchConnectivity
+import WidgetKit
+
+/// The database's URL, key and ingest token arrive from the iPhone app (WatchConnectivity application context) and stay
+/// in the watch's Keychain. Records, minutes and food logs wait in a file until a post (public.app_applewatch_log)
+/// succeeds. Also: the food list (public.app_applewatch_foods, kept for offline), the chore nudges once a minute
+/// (public.app_applewatch_poll) and a chore's Done / Later (public.app_chore_action).
+@MainActor
+final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
+    static let shared = Uploader()
+
+    @Published private(set) var configured = false
+    @Published private(set) var pending = 0
+    @Published private(set) var lastSent: Date?
+    @Published private(set) var lastError: String?
+    @Published private(set) var lastPoll: Date?
+    @Published private(set) var pollError: String?
+
+    private var records: [[String: Any]] = []
+    private var minutes: [[String: Any]] = []
+    private var foodLogs: [[String: Any]] = []
+    @Published private(set) var foods: [WatchFood] = []
+    @Published private(set) var foodCategories: [String] = []
+    private var lastNudge: Int?
+    /// Home Assistant's reason to keep habit buzzes quiet ("bed", "bathroom"), from the last poll; stale after 3 min.
+    @Published private(set) var serverQuiet: (reason: String, at: Date)?
+    /// The Labs the watch acts on (the poll's 'labs', e.g. habit_bouts: on / off); kept, so they hold offline.
+    private(set) var labs: [String: String] = UserDefaults.standard.dictionary(forKey: "labs") as? [String: String] ?? [:]
+    /// The shared notification budget (routine.notify_budget_state via the poll, 2026-12-03): window (night /
+    /// wind_down / work), max_priority (1 safety .. 3 habit buzzes .. 5 suggestions), habit_per_hour, bedtime / wake
+    /// (epoch s). Kept, so it holds offline.
+    private(set) var budget: [String: Any] = UserDefaults.standard.dictionary(forKey: "budget") ?? [:]
+    private(set) var budgetAt: Date? = UserDefaults.standard.object(forKey: "budgetAt") as? Date
+    /// The time screen's extras (applewatch.face via the poll): kept for the next open, shown while fresh.
+    @Published private(set) var face: WatchFace? = UserDefaults.standard.data(forKey: "face")
+        .flatMap { try? JSONDecoder().decode(WatchFace.self, from: $0) }
+    /// What the complications last showed (their reload budget is small: reload only when it changes, or hourly)
+    private var widgetSig = ""
+    private var polling = false
+    private var sending = false
+    private let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("queue.json")
+
+    override init() {
+        super.init()
+        if let d = try? Data(contentsOf: file), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            records = j["records"] as? [[String: Any]] ?? []
+            minutes = j["minutes"] as? [[String: Any]] ?? []
+            foodLogs = j["foods"] as? [[String: Any]] ?? []
+        }
+        if let d = try? Data(contentsOf: foodsFile), let b = try? JSONDecoder().decode(FoodBook.self, from: d) {
+            foods = b.recipes
+            foodCategories = b.categories ?? []
+        }
+        pending = records.count + minutes.count + foodLogs.count
+        configured = Self.creds() != nil
+        if let c = Self.creds() { SharedFace.saveLogin(url: c.url, key: c.key, token: c.token) }
+        if WCSession.isSupported() {
+            WCSession.default.delegate = self
+            WCSession.default.activate()
+        }
+    }
+
+    static func iso(_ d: Date) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.string(from: d)
+    }
+
+    func add(record: [String: Any]) { records.append(record); save() }
+    func add(minute: [String: Any]) { minutes.append(minute); save() }
+
+    func logFood(_ name: String, servings: Double) {
+        foodLogs.append(["id": UUID().uuidString, "name": name, "servings": servings, "at": Self.iso(Date())])
+        save(now: true)
+        flush()
+    }
+
+    /// The queue file is written at most every 30 s, off the main thread: rewriting thousands of queued records on the
+    /// main thread at every record kept the app from opening while the uploads were failing (2026-11-30). A crash
+    /// loses up to 30 s; a food log is written at once.
+    private var saveScheduled = false
+    private static let io = DispatchQueue(label: "uploader.io", qos: .utility)
+
+    private func save(now: Bool = false) {
+        // a day offline at most: the oldest go first
+        if records.count > 5000 { records.removeFirst(records.count - 5000) }
+        if minutes.count > 2000 { minutes.removeFirst(minutes.count - 2000) }
+        pending = records.count + minutes.count + foodLogs.count
+        if now { write(); return }
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self else { return }
+            self.saveScheduled = false
+            self.write()
+        }
+    }
+
+    private func write() {
+        let snapshot: [String: Any] = ["records": records, "minutes": minutes, "foods": foodLogs]
+        let file = self.file
+        Self.io.async {
+            if let d = try? JSONSerialization.data(withJSONObject: snapshot) { try? d.write(to: file, options: .atomic) }
+        }
+    }
+
+    func flush() {
+        guard !sending, !(records.isEmpty && minutes.isEmpty && foodLogs.isEmpty), Self.creds() != nil else { return }
+        sending = true
+        let r = Array(records.prefix(500)), m = Array(minutes.prefix(500)), f = Array(foodLogs.prefix(50))
+        Task {
+            defer { sending = false }
+            do {
+                let data = try await rpc("app_applewatch_log", ["p": ["records": r, "minutes": m, "foods": f]])
+                records.removeFirst(min(r.count, records.count))
+                minutes.removeFirst(min(m.count, minutes.count))
+                foodLogs.removeFirst(min(f.count, foodLogs.count))   // refused ones too (a recipe gone): not retried
+                save()
+                if let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let bad = j["refused"] as? [[String: Any]], let e = bad.first?["error"] as? String {
+                    lastSent = Date()
+                    lastError = "Food refused: \(e)"
+                    return
+                }
+                lastSent = Date()
+                lastError = nil
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    struct HTTPError: LocalizedError {
+        let code: Int, body: String
+        var errorDescription: String? { "HTTP \(code): \(body.prefix(120))" }
+    }
+
+    func rpc(_ name: String, _ body: [String: Any] = [:]) async throws -> Data {
+        guard let c = Self.creds() else { throw HTTPError(code: 0, body: "not set up") }
+        var base = c.url
+        while base.hasSuffix("/") { base.removeLast() }
+        guard let url = URL(string: base + "/rest/v1/rpc/" + name) else { throw HTTPError(code: 0, body: "bad URL") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue(c.key, forHTTPHeaderField: "apikey")
+        req.setValue(c.token, forHTTPHeaderField: "x-ingest-token")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw HTTPError(code: code, body: String(data: data, encoding: .utf8) ?? "") }
+        return data
+    }
+
+    // MARK: food list
+
+    private var foodsFile: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("foods.json")
+    }
+
+    func refreshFoods() async {
+        guard let d = try? await rpc("app_applewatch_foods"),
+              let b = try? JSONDecoder().decode(FoodBook.self, from: d) else { return }
+        foods = b.recipes
+        foodCategories = b.categories ?? []
+        try? d.write(to: foodsFile, options: .atomic)
+    }
+
+    // MARK: chores
+
+    /// New chore nudges since the last poll (the first poll only learns the newest id: nothing old replayed).
+    func poll() {
+        guard !polling, Self.creds() != nil else { return }
+        polling = true
+        Task {
+            defer { polling = false }
+            let body: [String: Any] = lastNudge.map { ["p_after": $0] } ?? [:]
+            let d: Data
+            do {
+                d = try await rpc("app_applewatch_poll", body)
+                lastPoll = Date()
+                pollError = nil
+            } catch {
+                pollError = error.localizedDescription   // shown on the Upload row (it failed silently before)
+                return
+            }
+            guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+            for n in j["nudges"] as? [[String: Any]] ?? [] { ChoreAlerts.shared.nudged(n) }
+            if let id = j["last_id"] as? Int { lastNudge = max(id, lastNudge ?? 0) }
+            if let q = j["quiet"] as? String { serverQuiet = (reason: q, at: Date()) } else { serverQuiet = nil }
+            if let l = j["labs"] as? [String: String] {
+                labs = l
+                UserDefaults.standard.set(l, forKey: "labs")
+            }
+            if let b = j["budget"] as? [String: Any] {
+                let clean = b.filter { !($0.value is NSNull) }   // nulls can't be kept in UserDefaults
+                budget = clean
+                budgetAt = Date()
+                UserDefaults.standard.set(clean, forKey: "budget")
+                UserDefaults.standard.set(budgetAt, forKey: "budgetAt")
+            }
+            PacerPrompt.shared.check()   // Labs 'breath_pacer_trial': tonight's breathing prompt (Pacer.swift)
+            if let f = j["face"] as? [String: Any], f["error"] == nil,
+               let fd = try? JSONSerialization.data(withJSONObject: f),
+               var wf = try? JSONDecoder().decode(WatchFace.self, from: fd) {
+                wf.at = Date()
+                face = wf
+                let data = try? JSONEncoder().encode(wf)
+                UserDefaults.standard.set(data, forKey: "face")
+                SharedFace.save(data)
+                let sig = "\(wf.kcal ?? -1)|\(wf.kcalTarget ?? -1)|\(wf.waterMl ?? -1)|\(wf.waterTarget ?? -1)|"
+                    + "\(wf.room ?? "")|\(wf.next?.title ?? "")|\(wf.next?.at ?? 0)|\(Int(Date().timeIntervalSince1970 / 3600))"
+                if sig != widgetSig {
+                    widgetSig = sig
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+            }
+        }
+    }
+
+    func budgetInt(_ key: String) -> Int? { (budget[key] as? NSNumber)?.intValue }
+
+    /// The highest priority the budget lets through now (5: everything), from a poll under 10 min old.
+    var budgetMaxPriority: Int {
+        guard let at = budgetAt, Date().timeIntervalSince(at) < 600, budget["enabled"] as? Bool ?? true else { return 5 }
+        return budgetInt("max_priority") ?? 5
+    }
+
+    /// Tonight's night by the budget (bedtime to the wake-up), from a poll in the last day.
+    var budgetNight: (from: Date, to: Date)? {
+        guard let at = budgetAt, Date().timeIntervalSince(at) < 86_400,
+              let b = budgetInt("bedtime"), let w = budgetInt("wake"), w > b else { return nil }
+        return (Date(timeIntervalSince1970: Double(b)), Date(timeIntervalSince1970: Double(w)))
+    }
+
+    func choreAction(_ choreId: Int, _ action: String, minutes: Int? = nil) async throws {
+        var b: [String: Any] = ["p_id": choreId, "p_action": action]
+        if let minutes { b["p_minutes"] = minutes }
+        _ = try await rpc("app_chore_action", b)
+    }
+
+    // MARK: credentials from the iPhone
+
+    struct Creds { let url: String, key: String, token: String }
+
+    static func creds() -> Creds? {
+        if let u = Keychain.get("url"), let k = Keychain.get("key"), let t = Keychain.get("token"),
+           !u.isEmpty, !k.isEmpty, !t.isEmpty { return Creds(url: u, key: k, token: t) }
+        if let d = UserDefaults.standard.dictionary(forKey: "dbSettings") as? [String: String],
+           let u = d["url"], let k = d["key"], let t = d["token"], !u.isEmpty, !k.isEmpty, !t.isEmpty {
+            return Creds(url: u, key: k, token: t)
+        }
+        return nil
+    }
+
+    private func take(_ ctx: [String: Any]) {
+        guard let u = ctx["url"] as? String, let k = ctx["key"] as? String, let t = ctx["token"] as? String,
+              !u.isEmpty, !k.isEmpty, !t.isEmpty else { return }
+        Keychain.set("url", u); Keychain.set("key", k); Keychain.set("token", t)
+        SharedFace.saveLogin(url: u, key: k, token: t)   // for the complications' own refresh
+        // a copy outside the Keychain too, in case the watch's Keychain refuses them (the read falls back to it)
+        UserDefaults.standard.set(["url": u, "key": k, "token": t], forKey: "dbSettings")
+        configured = Self.creds() != nil
+        flush()
+        poll()
+    }
+
+    /// open without settings: ask the phone directly (its app answers from its own Keychain)
+    func askPhone() {
+        guard !configured, WCSession.isSupported(), WCSession.default.activationState == .activated,
+              WCSession.default.isReachable else { return }
+        WCSession.default.sendMessage(["want": "settings"], replyHandler: { r in
+            Task { @MainActor in self.take(r) }
+        }, errorHandler: { e in
+            Task { @MainActor in self.pollError = "phone: \(e.localizedDescription)" }
+        })
+    }
+
+    nonisolated func session(_ s: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
+        let ctx = s.receivedApplicationContext
+        Task { @MainActor in self.take(ctx); self.askPhone() }
+    }
+
+    nonisolated func session(_ s: WCSession, didReceiveApplicationContext ctx: [String: Any]) {
+        Task { @MainActor in self.take(ctx) }
+    }
+
+    nonisolated func session(_ s: WCSession, didReceiveUserInfo info: [String: Any]) {
+        Task { @MainActor in self.take(info) }
+    }
+
+    nonisolated func session(_ s: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        Task { @MainActor in self.take(message) }
+        replyHandler(["ok": true])
+    }
+}
+
+enum Keychain {
+    static func get(_ account: String) -> String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account,
+                                kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func set(_ account: String, _ value: String) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account]
+        SecItemDelete(q as CFDictionary)
+        var add = q
+        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
+}

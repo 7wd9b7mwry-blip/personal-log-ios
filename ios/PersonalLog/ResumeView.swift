@@ -1,0 +1,1079 @@
+import PDFKit
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// More > Resume: the self-improving resume (phone request #30). The knowledge bank (resume.fact: the pasted resume,
+/// details, answers) feeds a 3-hourly rewrite on the PC (scripts/resume_worker.py) that must beat the current resume on
+/// the per-sentence vector scores (technical / impact / ownership / quantified / concise) and pass an accuracy check
+/// against the bank; what it would need to say more goes to the question bank. RPCs: public.app_resume,
+/// app_resume_add, app_resume_answer. Files (phone request #39): an Overleaf zip / .tex / PDF / photo / .docx goes in
+/// via app_resume_upload; the first .tex is the template every version is typeset in (LaTeX + PDF, ATS dry runs);
+/// app_resume_version opens any past version in full.
+@MainActor
+final class ResumeModel: ObservableObject {
+    /// One sentence's scores: the vector checks and (when reviewed) the AI review's rubric with its feedback.
+    struct Sentence {
+        let total: Double; let dims: [(String, Double)]
+        var reviewTotal: Double? = nil; var reviewDims: [(String, Double)] = []; var feedback: String? = nil
+    }
+    /// The AI review of a version (phone request #58): rubric means, the overall read per attribute, the top changes.
+    struct Review { let total: Double?; let dims: [(String, Double)]; let overall: [(String, String)]; let top: [String] }
+    struct Question: Identifiable { let id: Int; let angle: String; let bullet: String?; let question: String }
+    /// A bank fact: a note of yours (resume / detail / answer) or an AI-maintained tree node (kind 'bank', phone
+    /// request #67: parent, title, type, the full understanding in body (first line = its path) and phrasings in framing).
+    struct Fact: Identifiable { let id: Int; let kind: String; let body: String; let at: Date?
+        var parentID: Int? = nil; var title: String? = nil; var type: String? = nil; var framing: String? = nil
+        var sources: [Int] = []
+        /// The body without the path line a tree node starts with.
+        var detail: String { title != nil ? (body.split(separator: "\n", maxSplits: 1).dropFirst().first.map(String.init) ?? "") : body }
+    }
+    struct Version: Identifiable { let id: Int; let at: Date?; let score: Double?; let ats: Double?; let hasPDF: Bool; let accepted: Bool; let note: String
+        var review: Double? = nil; var original = false; var hasDiff = false; var track = "general" }
+    /// One resume per specialty (phone request #90): each track's current version, its AI review total and fit.
+    struct Track: Identifiable { let key: String; let name: String; let focus: String; let tries: Int; let lastTry: Date?
+        let currentID: Int?; let review: Double?; let fit: Double?; let ats: Double?; var id: String { key } }
+    struct Upload: Identifiable { let id: Int; let name: String; let status: String; let note: String?; let at: Date? }
+    /// The ideas board (phone request #88): ideas, problems, next steps, plans, bullet / project changes the resume
+    /// writer and Claude sessions put up; open until adopted in an accepted version or dropped, with comments.
+    struct IdeaComment: Identifiable { let id: Int; let author: String; let stance: String; let body: String; let example: String?; let at: Date? }
+    struct Idea: Identifiable { let id: Int; let kind: String; let title: String; let body: String?; let example: String?
+        let author: String; let status: String; let statusNote: String?; let tried: Int; let at: Date?; let comments: [IdeaComment] }
+
+    @Published var markdown: String?
+    @Published var score: Double?
+    @Published var updated: Date?
+    @Published var currentID: Int?
+    @Published var ats: Double?
+    @Published var hasPDF = false
+    @Published var template: String?
+    @Published var uploads: [Upload] = []
+    @Published var dims: [(String, Double)] = []
+    @Published var sentences: [String: Sentence] = [:]
+    @Published var review: Review?
+    @Published var questions: [Question] = []
+    @Published var facts: [Fact] = []
+    @Published var history: [Version] = []
+    @Published var ideas: [Idea] = []
+    @Published var tracks: [Track] = []
+    @Published var error: String?
+    @Published var loaded = false
+
+    static let dimNames = [("technical", "Technical"), ("impact", "Impact"), ("ownership", "Ownership"),
+                           ("quantified", "Quantified"), ("concise", "Concise")]
+    static let reviewNames = [("technical", "Technical"), ("complexity", "Complexity"), ("impact", "Impact"),
+                              ("ownership", "Ownership"), ("clarity", "Clarity"), ("accuracy", "Accuracy")]
+    /// Whole-document scores from the typeset page (phone request #88), in the review's aspects.
+    static let docNames = [("space", "Uses space"), ("clean", "Clean & simple"), ("fit", "Specialty fit")]
+
+    /// text -> scores, from a version's scores (vector) and review (AI rubric) JSON.
+    static func sentenceMap(_ scores: Any?, _ review: Any?) -> [String: Sentence] {
+        var m: [String: Sentence] = [:]
+        for s in (scores as? [String: Any])?["sentences"] as? [[String: Any]] ?? [] {
+            guard let t = s["text"] as? String else { continue }
+            m[t] = Sentence(total: num(s["total"]) ?? 0, dims: dimNames.compactMap { k, n in num(s[k]).map { (n, $0) } })
+        }
+        for s in (review as? [String: Any])?["sentences"] as? [[String: Any]] ?? [] {
+            guard let t = s["text"] as? String else { continue }
+            var x = m[t] ?? Sentence(total: 0, dims: [])
+            x.reviewTotal = num(s["total"])
+            x.reviewDims = (s["claim"] as? Bool == false ? reviewNames.filter { $0.0 == "clarity" || $0.0 == "accuracy" } : reviewNames)
+                .compactMap { k, n in num(s[k]).map { (n, $0) } }
+            x.feedback = (s["feedback"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            m[t] = x
+        }
+        return m
+    }
+
+    static func review(_ v: Any?) -> Review? {
+        guard let r = v as? [String: Any] else { return nil }
+        let d = r["dims"] as? [String: Any] ?? [:]
+        let o = r["overall"] as? [String: Any] ?? [:]
+        let a = r["aspects"] as? [String: Any] ?? [:]
+        return Review(total: num(r["total"]), dims: reviewNames.compactMap { k, n in num(d[k]).map { (n, $0) } } +
+                          docNames.compactMap { k, n in num((a[k] as? [String: Any])?["mean"]).map { (n, $0) } },
+                      overall: (reviewNames + docNames).compactMap { k, n in (o[k] as? String).flatMap { $0.isEmpty ? nil : (n, $0) } },
+                      top: r["top"] as? [String] ?? [])
+    }
+
+    static func date(_ v: Any?) -> Date? {
+        guard let s = v as? String else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
+    }
+
+    nonisolated static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
+
+    func load(_ creds: Credentials) async {
+        do {
+            let d = try await API(creds: creds).rpc("app_resume")
+            let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            let cur = o["current"] as? [String: Any]
+            markdown = cur?["markdown"] as? String
+            score = Self.num(cur?["score"])
+            updated = Self.date(cur?["at"])
+            currentID = Self.num(cur?["id"]).map { Int($0) }
+            ats = Self.num(cur?["ats_score"])
+            hasPDF = cur?["has_pdf"] as? Bool ?? false
+            template = cur?["template"] as? String
+            uploads = (o["uploads"] as? [[String: Any]] ?? []).compactMap {
+                guard let id = Self.num($0["id"]) else { return nil }
+                return Upload(id: Int(id), name: $0["name"] as? String ?? "file", status: $0["status"] as? String ?? "pending",
+                              note: $0["note"] as? String, at: Self.date($0["at"]))
+            }
+            let sc = cur?["scores"] as? [String: Any] ?? [:]
+            let dd = sc["dims"] as? [String: Any] ?? [:]
+            dims = Self.dimNames.compactMap { k, n in Self.num(dd[k]).map { (n, $0) } }
+            sentences = Self.sentenceMap(sc, cur?["review"])
+            review = Self.review(cur?["review"])
+            questions = (o["questions"] as? [[String: Any]] ?? []).compactMap {
+                guard let id = Self.num($0["id"]), let q = $0["question"] as? String else { return nil }
+                return Question(id: Int(id), angle: $0["angle"] as? String ?? "other", bullet: $0["bullet"] as? String, question: q)
+            }
+            facts = (o["facts"] as? [[String: Any]] ?? []).compactMap {
+                guard let id = Self.num($0["id"]), let b = $0["body"] as? String else { return nil }
+                return Fact(id: Int(id), kind: $0["kind"] as? String ?? "detail", body: b, at: Self.date($0["at"]),
+                            parentID: Self.num($0["parent_id"]).map { Int($0) }, title: $0["title"] as? String,
+                            type: $0["type"] as? String, framing: $0["framing"] as? String,
+                            sources: ($0["sources"] as? [Any] ?? []).compactMap { Self.num($0).map { Int($0) } })
+            }
+            history = (o["history"] as? [[String: Any]] ?? []).compactMap {
+                guard let id = Self.num($0["id"]) else { return nil }
+                return Version(id: Int(id), at: Self.date($0["at"]), score: Self.num($0["score"]), ats: Self.num($0["ats_score"]),
+                               hasPDF: $0["has_pdf"] as? Bool ?? false,
+                               accepted: $0["accepted"] as? Bool ?? false, note: $0["note"] as? String ?? "",
+                               review: Self.num($0["review_total"]), original: $0["original"] as? Bool ?? false,
+                               hasDiff: $0["has_diff"] as? Bool ?? false, track: $0["track"] as? String ?? "general")
+            }
+            tracks = (o["tracks"] as? [[String: Any]] ?? []).compactMap {
+                guard let k = $0["key"] as? String, $0["enabled"] as? Bool ?? true else { return nil }
+                let c = $0["current"] as? [String: Any]
+                return Track(key: k, name: $0["name"] as? String ?? k, focus: $0["focus"] as? String ?? "",
+                             tries: Int(Self.num($0["tries"]) ?? 0), lastTry: Self.date($0["last_try"]),
+                             currentID: Self.num(c?["id"]).map { Int($0) }, review: Self.num(c?["review_total"]),
+                             fit: Self.num(c?["fit"]), ats: Self.num(c?["ats_score"]))
+            }
+            ideas = (o["ideas"] as? [[String: Any]] ?? []).compactMap {
+                guard let id = Self.num($0["id"]), let t = $0["title"] as? String else { return nil }
+                return Idea(id: Int(id), kind: $0["kind"] as? String ?? "idea", title: t, body: $0["body"] as? String,
+                            example: $0["example"] as? String, author: $0["author"] as? String ?? "",
+                            status: $0["status"] as? String ?? "open", statusNote: $0["status_note"] as? String,
+                            tried: Int(Self.num($0["tried"]) ?? 0), at: Self.date($0["at"]),
+                            comments: ($0["comments"] as? [[String: Any]] ?? []).compactMap { c in
+                                guard let cid = Self.num(c["id"]), let b = c["body"] as? String else { return nil }
+                                return IdeaComment(id: Int(cid), author: c["author"] as? String ?? "", stance: c["stance"] as? String ?? "note",
+                                                   body: b, example: c["example"] as? String, at: Self.date(c["at"]))
+                            })
+            }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+        loaded = true
+    }
+
+    /// Uploads files one by one (app_resume_upload); the PC reads them within ~10 minutes.
+    func upload(_ files: [PickedFile], _ creds: Credentials) async -> Bool {
+        do {
+            for f in files {
+                _ = try await API(creds: creds).rpc("app_resume_upload", json: ["p": f.payload])
+            }
+            await load(creds)
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func call(_ name: String, _ p: [String: Any], _ creds: Credentials) async -> Bool {
+        do {
+            _ = try await API(creds: creds).rpc(name, json: ["p": p])
+            await load(creds)
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+}
+
+/// The overview is compact (phone request #103): the score in one row and one link per part (scores, the resume text,
+/// questions, specialties, versions, ideas, bank, notes, adding / uploading); each opens its own page.
+struct ResumeView: View {
+    @EnvironmentObject var store: Store
+    @StateObject private var model = ResumeModel()
+    @State private var adding: String?          // "resume" | "detail"
+
+    var body: some View {
+        List {
+            if let e = model.error { Text(e).font(.footnote).foregroundStyle(.red) }
+            if model.markdown == nil && model.loaded {
+                Section {
+                    Button { adding = "resume" } label: { Label("Paste your resume", systemImage: "doc.on.clipboard") }
+                    ResumeUploadRows(model: model)
+                } footer: {
+                    Text(model.facts.isEmpty
+                         ? "Upload or paste your current resume once: an Overleaf zip or .tex (the first one becomes the LaTeX template), a PDF, a photo or a .docx. The PC builds the first version within ~10 minutes, then tries to improve one specialty resume an hour, in turn."
+                         : "Your resume is in the bank: the first version is built within ~10 minutes.")
+                }
+            }
+            if model.markdown != nil {
+                Section {
+                    NavigationLink { ResumeScoresPage(model: model) } label: { scoreRow }
+                    NavigationLink { ResumeTextPage(model: model) } label: { Label("Resume", systemImage: "doc.text") }
+                    if let id = model.currentID {
+                        NavigationLink { ResumeVersionView(id: id) } label: {
+                            Label(model.hasPDF ? "PDF, LaTeX and ATS dry runs" : "Full version", systemImage: "doc.richtext")
+                        }
+                    }
+                }
+            }
+            if !model.questions.isEmpty {
+                Section {
+                    NavigationLink { ResumeQuestionsPage(model: model) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Questions (\(model.questions.count))", systemImage: "questionmark.bubble")
+                            if let q = model.questions.first {
+                                Text(q.question).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+            Section {
+                if model.tracks.count > 1 {
+                    NavigationLink { ResumeTracksPage(model: model) } label: {
+                        row("Specialty resumes", "square.stack.3d.up", "\(model.tracks.count)")
+                    }
+                }
+                if !model.history.isEmpty {
+                    NavigationLink { ResumeVersionsPage(model: model) } label: {
+                        row("Versions", "clock.arrow.circlepath", "\(model.history.count)")
+                    }
+                }
+                if !model.ideas.isEmpty {
+                    NavigationLink { ResumeIdeasPage(model: model) } label: {
+                        row("Ideas board", "lightbulb", "\(model.ideas.filter { $0.status == "open" }.count) open")
+                    }
+                }
+                let nodes = model.facts.filter { $0.kind == "bank" }
+                let notes = model.facts.filter { $0.kind != "bank" }
+                if !nodes.isEmpty {
+                    NavigationLink { ResumeBankPage(model: model) } label: {
+                        row("Knowledge bank", "books.vertical", "\(nodes.count)")
+                    }
+                }
+                if !notes.isEmpty {
+                    NavigationLink { ResumeNotesPage(model: model) } label: {
+                        row("Your notes", "note.text", "\(notes.count)")
+                    }
+                }
+                NavigationLink { JobsView() } label: { Label("Job applications (dry run)", systemImage: "briefcase") }
+                NavigationLink { InterviewView() } label: { Label("Interview answers", systemImage: "person.wave.2") }
+            }
+            Section {
+                Button { adding = "detail" } label: { Label("Add to the knowledge bank", systemImage: "plus.circle") }
+                if model.markdown != nil {
+                    NavigationLink { ResumeAddPage(model: model) } label: {
+                        Label("Paste or upload a resume", systemImage: "square.and.arrow.up")
+                    }
+                }
+            }
+        }
+        .navigationTitle("Resume")
+        .refreshable { await model.load(store.creds) }
+        .task { await model.load(store.creds) }
+        .sheet(item: Binding(get: { adding.map { ResumeSheet.Mode(kind: $0) } }, set: { adding = $0?.kind })) { m in
+            ResumeAddSheet(model: model, kind: m.kind)
+        }
+    }
+
+    /// Score, AI review and ATS in one line; the bars and the review open behind it.
+    private var scoreRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(model.score.map { String(format: "%.1f", $0) } ?? "–").font(.title2.monospacedDigit().bold())
+            Text("/ 100").font(.caption).foregroundStyle(.secondary)
+            if let t = model.review?.total { chip("AI", t) }
+            if let a = model.ats { chip("ATS", a) }
+            Spacer(minLength: 4)
+            if let u = model.updated { Text(u, format: .dateTime.month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func chip(_ name: String, _ v: Double) -> some View {
+        Text("\(name) \(Int(v.rounded()))").font(.caption.monospacedDigit().bold())
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(resumeColor(v).opacity(0.18), in: Capsule())
+            .foregroundStyle(resumeColor(v))
+    }
+
+    private func row(_ title: String, _ icon: String, _ value: String) -> some View {
+        HStack {
+            Label(title, systemImage: icon)
+            Spacer()
+            Text(value).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The add / answer sheet bound to the model (paste a resume, add a detail).
+struct ResumeAddSheet: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var model: ResumeModel
+    let kind: String
+    var body: some View {
+        ResumeSheet(title: kind == "resume" ? "Paste your resume" : "Add to the bank",
+                    prompt: kind == "resume" ? "The whole resume, as text" : "A project, a number, a tool, an outcome…") { text in
+            await model.call("app_resume_add", ["body": text, "kind": kind], store.creds)
+        }
+    }
+}
+
+/// Scores: the vector checks as bars and the AI review.
+struct ResumeScoresPage: View {
+    @ObservedObject var model: ResumeModel
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    Text(model.score.map { String(format: "%.1f", $0) } ?? "–").font(.title2.monospacedDigit().bold())
+                    Text("/ 100").foregroundStyle(.secondary)
+                    Spacer()
+                    if let u = model.updated { Text(u, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary) }
+                }
+                if let a = model.ats { ResumeBar(name: "ATS", v: a) }
+                ForEach(model.dims, id: \.0) { n, v in ResumeBar(name: n, v: v) }
+            } header: { Text("Score") } footer: {
+                Text("Vector checks: each sentence's similarity to strong vs weak example bullets (technical, impact, ownership; so it rewards resembling the examples, not the attribute itself); quantified and concise are counted. The AI review below rates the attribute directly. A rewrite (one an hour, the specialties in turn) replaces the resume only when it scores higher and passes a separate accuracy check against your knowledge bank. Hard limits: it fits on one page and doesn't read worse in the ATS dry runs (3 PDF text readers + a parser; the worst one counts). It's typeset in LaTeX" + (model.template.map { " from your template (\($0))" } ?? "") + ".")
+            }
+            if let r = model.review { ResumeReviewSection(r: r) }
+        }
+        .navigationTitle("Scores")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct ResumeBar: View {
+    let name: String
+    let v: Double
+    var body: some View {
+        HStack {
+            Text(name).font(.caption).frame(width: 82, alignment: .leading)
+            ProgressView(value: min(max(v, 0), 100), total: 100).tint(resumeColor(v))
+            Text(String(format: "%.0f", v)).font(.caption.monospacedDigit()).frame(width: 28, alignment: .trailing)
+        }
+    }
+}
+
+/// The current resume as text, each bullet with its score badge (tap for the breakdown).
+struct ResumeTextPage: View {
+    @ObservedObject var model: ResumeModel
+    var body: some View {
+        List {
+            Section {
+                ForEach(Array((model.markdown ?? "").components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                    lineView(line)
+                }
+            }
+        }
+        .navigationTitle("Resume")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder private func lineView(_ line: String) -> some View {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("# ") {
+            Text(t.dropFirst(2)).font(.title3.bold())
+        } else if t.hasPrefix("## ") {
+            Text(t.dropFirst(3)).font(.headline)
+        } else if t.hasPrefix("### ") {
+            Text(t.dropFirst(4)).font(.subheadline.bold())
+        } else if t.hasPrefix("- ") {
+            let s = String(t.dropFirst(2))
+            HStack(alignment: .firstTextBaseline) {
+                Text("•")
+                Text(s).font(.callout).textSelection(.enabled)
+                Spacer(minLength: 4)
+                if let sc = model.sentences[s] { ResumeScoreBadge(s: sc) }
+            }
+        } else if !t.isEmpty {
+            Text(t.replacingOccurrences(of: "**", with: "")).font(.callout).textSelection(.enabled)
+        }
+    }
+}
+
+struct ResumeQuestionsPage: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var model: ResumeModel
+    @State private var answering: ResumeModel.Question?
+    var body: some View {
+        List {
+            ForEach(model.questions) { q in
+                Button { answering = q } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(q.question).foregroundStyle(.primary)
+                        if let b = q.bullet, !b.isEmpty { Text(b).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                        Text(q.angle.capitalized).font(.caption2).foregroundStyle(.blue)
+                    }
+                }
+                .swipeActions {
+                    Button("Dismiss", role: .destructive) {
+                        Task { _ = await model.call("app_resume_answer", ["id": q.id, "dismiss": true], store.creds) }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Questions")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $answering) { q in
+            ResumeSheet(title: "Answer", prompt: q.question, context: q.bullet) { text in
+                await model.call("app_resume_answer", ["id": q.id, "answer": text], store.creds)
+            }
+        }
+    }
+}
+
+/// One resume per specialty (phone request #90): the tries rotate through them, each gated on its own.
+struct ResumeTracksPage: View {
+    @ObservedObject var model: ResumeModel
+    var body: some View {
+        List {
+            Section {
+                ForEach(model.tracks) { t in
+                    if let id = t.currentID {
+                        NavigationLink { ResumeVersionView(id: id) } label: { trackRow(t) }
+                    } else {
+                        trackRow(t)
+                    }
+                }
+            } footer: {
+                Text("Each specialty keeps its own resume from the same knowledge bank. A try works on one of them in turn and is scored the same way plus its fit to the specialty; it replaces that specialty's resume only when it passes the gate. A specialty without one yet starts from General SWE.")
+            }
+        }
+        .navigationTitle("Specialty resumes")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func trackRow(_ t: ResumeModel.Track) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(t.name)
+                Spacer()
+                if let r = t.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                if let f = t.fit { Text("Fit \(Int(f.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                if let a = t.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            }
+            Text(t.currentID == nil ? (t.tries == 0 ? "No version yet: starts from General SWE on its turn" : "\(t.tries) tries, none passed its gate yet")
+                 : "\(t.tries) tries" + (t.lastTry.map { ", last " + $0.formatted(.dateTime.month().day().hour().minute()) } ?? ""))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct ResumeVersionsPage: View {
+    @ObservedObject var model: ResumeModel
+    var body: some View {
+        List {
+            ForEach(model.history) { v in
+                NavigationLink { ResumeVersionView(id: v.id) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Image(systemName: v.accepted ? "checkmark.circle.fill" : "minus.circle").foregroundStyle(v.accepted ? .green : .secondary)
+                            if v.original { Text("Original").font(.caption.bold()).foregroundStyle(.blue) }
+                            if v.track != "general" { Text(model.tracks.first { $0.key == v.track }?.name ?? v.track).font(.caption.bold()).foregroundStyle(.purple) }
+                            Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit()
+                            if let r = v.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                            if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                            if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
+                            if v.hasDiff { Image(systemName: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary) }
+                            Spacer()
+                            if let a = v.at { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Text(v.note).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Versions")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// The ideas board the rewrites and Claude sessions keep (phone request #88): open ones first.
+struct ResumeIdeasPage: View {
+    @ObservedObject var model: ResumeModel
+    var body: some View {
+        List {
+            Section {
+                ForEach(model.ideas) { i in
+                    NavigationLink { ResumeIdeaView(idea: i) } label: { ResumeIdeaRow(idea: i) }
+                }
+            } footer: {
+                Text("Ideas, problems, next steps and plans the rewrites put up, with comments. An idea from a rejected try stays open for the next ones.")
+            }
+        }
+        .navigationTitle("Ideas board")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// AI-maintained tree (kind 'bank', rebuilt from your notes when they change): its top level is the sections
+/// (Experience, Projects, Education...), each opens its detail, phrasings and children (phone requests #67, #83).
+struct ResumeBankPage: View {
+    @ObservedObject var model: ResumeModel
+    var body: some View {
+        let nodes = model.facts.filter { $0.kind == "bank" }
+        List {
+            ForEach(nodes.filter { n in n.parentID == nil || !nodes.contains { $0.id == n.parentID } }) { n in
+                NavigationLink { BankNodeView(node: n, all: model.facts) } label: { BankNodeRow(node: n, all: nodes) }
+            }
+        }
+        .navigationTitle("Knowledge bank")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Your own raw notes, word for word; the bank is built from these.
+struct ResumeNotesPage: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var model: ResumeModel
+    var body: some View {
+        List {
+            Section {
+                ForEach(model.facts.filter { $0.kind != "bank" }) { f in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(f.body).font(.callout).lineLimit(8).textSelection(.enabled)
+                        Text("Your " + f.kind + (f.at.map { " · " + $0.formatted(.dateTime.month().day()) } ?? ""))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .swipeActions {
+                        Button("Remove", role: .destructive) {
+                            Task { _ = await model.call("app_resume_answer", ["fact_id": f.id, "remove": true], store.creds) }
+                        }
+                    }
+                }
+            } footer: {
+                Text("What you pasted, uploaded or answered, word for word; the knowledge bank is built from these.")
+            }
+        }
+        .navigationTitle("Your notes")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Paste or upload a new resume, with the latest uploads' status.
+struct ResumeAddPage: View {
+    @ObservedObject var model: ResumeModel
+    @State private var pasting = false
+    var body: some View {
+        List {
+            Section {
+                Button { pasting = true } label: { Label("Paste a resume", systemImage: "doc.on.clipboard") }
+                ResumeUploadRows(model: model)
+            } footer: {
+                Text("An Overleaf zip or .tex (the first one becomes the LaTeX template), a PDF, a photo or a .docx; the PC reads it within ~10 minutes. Nothing here is ever stored in the repo.")
+            }
+        }
+        .navigationTitle("Paste or upload")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $pasting) { ResumeAddSheet(model: model, kind: "resume") }
+    }
+}
+
+/// Upload a file (Files) or a photo; each upload's status under them.
+struct ResumeUploadRows: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var model: ResumeModel
+    @State private var files: [PickedFile] = []
+    @State private var photo: PhotosPickerItem?
+    @State private var uploading = false
+
+    var body: some View {
+        FileAttachPicker(files: $files, title: "Upload a file (Overleaf zip, .tex, PDF, .docx)",
+                         types: [.zip, .pdf, .plainText, .text, .image, UTType(filenameExtension: "tex") ?? .text,
+                                 UTType(filenameExtension: "docx") ?? .data, .data], maxFiles: 3, maxBytes: 14_000_000)
+        PhotosPicker(selection: $photo, matching: .images) { Label("Upload a photo of it", systemImage: "camera") }
+            .buttonStyle(.borderless)
+            .onChange(of: photo) { _, item in
+                guard let item else { return }
+                Task {
+                    if let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d),
+                       let jpg = img.resized(width: 2000).jpegData(compressionQuality: 0.85) {
+                        uploading = true
+                        _ = await model.upload([PickedFile(name: "resume_photo.jpg", mime: "image/jpeg", data: jpg)], store.creds)
+                        uploading = false
+                    }
+                    photo = nil
+                }
+            }
+        if !files.isEmpty {
+            Button(uploading ? "Uploading…" : "Upload \(files.count == 1 ? "it" : "them")") {
+                uploading = true
+                Task {
+                    if await model.upload(files, store.creds) { files = [] }
+                    uploading = false
+                }
+            }
+            .disabled(uploading)
+        }
+        ForEach(model.uploads.prefix(5)) { u in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Image(systemName: u.status == "done" ? "checkmark.circle" : u.status == "failed" ? "exclamationmark.triangle" : "clock")
+                        .foregroundStyle(u.status == "done" ? .green : u.status == "failed" ? .orange : .secondary)
+                    Text(u.name).font(.callout).lineLimit(1)
+                    Spacer()
+                    if let a = u.at { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary) }
+                }
+                Text(u.status == "pending" ? "Waiting for the PC (within ~10 min)" : u.note ?? u.status)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private func resumeColor(_ v: Double) -> Color { v >= 70 ? .green : v >= 45 ? .orange : .red }
+
+/// A sentence's score capsule: the vector total, and the AI review's total next to it; tap for the breakdown.
+struct ResumeScoreBadge: View {
+    let s: ResumeModel.Sentence
+    var body: some View {
+        Menu {
+            Section("Vector checks") { ForEach(s.dims, id: \.0) { n, v in Text("\(n): \(Int(v.rounded()))") } }
+            if !s.reviewDims.isEmpty {
+                Section("AI review") { ForEach(s.reviewDims, id: \.0) { n, v in Text("\(n): \(Int(v.rounded()))") } }
+            }
+            if let f = s.feedback { Section("Feedback") { Text(f) } }
+        } label: {
+            HStack(spacing: 3) {
+                capsule(s.total)
+                if let r = s.reviewTotal { capsule(r, ai: true) }
+            }
+        }
+    }
+    private func capsule(_ v: Double, ai: Bool = false) -> some View {
+        HStack(spacing: 1) {
+            if ai { Image(systemName: "sparkles").font(.system(size: 8)) }
+            Text("\(Int(v.rounded()))").font(.caption.monospacedDigit().bold())
+        }
+        .padding(.horizontal, 6).padding(.vertical, 2)
+        .background(resumeColor(v).opacity(0.18), in: Capsule())
+        .foregroundStyle(resumeColor(v))
+    }
+}
+
+/// One sentence with its full breakdown inline (a version's page): the text, both score sets and the feedback.
+struct ResumeSentenceRow: View {
+    let text: String
+    let s: ResumeModel.Sentence?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(text).font(.callout).textSelection(.enabled)
+                Spacer(minLength: 4)
+                if let s { ResumeScoreBadge(s: s) }
+            }
+            if let s {
+                dimLine(s.dims)
+                if !s.reviewDims.isEmpty { dimLine(s.reviewDims, ai: true) }
+                if let f = s.feedback { Text(f).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
+    private func dimLine(_ d: [(String, Double)], ai: Bool = false) -> some View {
+        var t = Text(ai ? "AI  " : "Vec  ").foregroundColor(.secondary)
+        for (i, x) in d.enumerated() {
+            let label = Text((i > 0 ? " · " : "") + x.0 + " ")
+            let value = Text(String(Int(x.1.rounded()))).foregroundColor(resumeColor(x.1)).bold()
+            t = t + label + value
+        }
+        return t.font(.caption2.monospacedDigit())
+    }
+}
+
+/// The AI review section: rubric means as bars, the overall read per attribute and the most valuable changes.
+struct ResumeIdeaRow: View {
+    let idea: ResumeModel.Idea
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(idea.title).foregroundStyle(idea.status == "open" ? .primary : .secondary)
+            HStack(spacing: 6) {
+                Text(idea.kind.replacingOccurrences(of: "_", with: " ").capitalized).foregroundStyle(.blue)
+                if idea.status != "open" { Text(idea.status.capitalized) }
+                if idea.tried > 0 { Text("tried \(idea.tried)x") }
+                if !idea.comments.isEmpty { Label("\(idea.comments.count)", systemImage: "bubble.left") }
+            }.font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct ResumeIdeaView: View {
+    let idea: ResumeModel.Idea
+    var body: some View {
+        List {
+            Section {
+                Text(idea.title).font(.headline)
+                if let b = idea.body, !b.isEmpty { Text(b).font(.callout).textSelection(.enabled) }
+                if let e = idea.example, !e.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Example").font(.caption.bold())
+                        Text(e).font(.callout).textSelection(.enabled)
+                    }
+                }
+            } footer: {
+                Text("\(idea.kind.replacingOccurrences(of: "_", with: " ").capitalized) by \(idea.author) · \(idea.status)" +
+                     (idea.statusNote.map { ": \($0)" } ?? ""))
+            }
+            if !idea.comments.isEmpty {
+                Section("Comments") {
+                    ForEach(idea.comments) { c in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(c.stance.capitalized).font(.caption.bold())
+                                    .foregroundStyle(c.stance == "agree" ? .green : c.stance == "disagree" ? .red : c.stance == "tried" ? .blue : .secondary)
+                                Text(c.author).font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                if let a = c.at { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary) }
+                            }
+                            Text(c.body).font(.callout).textSelection(.enabled)
+                            if let e = c.example, !e.isEmpty { Text(e).font(.callout.italic()).foregroundStyle(.secondary).textSelection(.enabled) }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Idea")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct ResumeReviewSection: View {
+    let r: ResumeModel.Review
+    var body: some View {
+        Section {
+            if let t = r.total {
+                HStack {
+                    Text(String(format: "%.1f", t)).font(.title3.monospacedDigit().bold())
+                    Text("/ 100").foregroundStyle(.secondary)
+                }
+            }
+            ForEach(r.dims, id: \.0) { n, v in
+                HStack {
+                    Text(n).font(.caption).frame(width: 82, alignment: .leading)
+                    ProgressView(value: min(max(v, 0), 100), total: 100).tint(resumeColor(v))
+                    Text(String(format: "%.0f", v)).font(.caption.monospacedDigit()).frame(width: 28, alignment: .trailing)
+                }
+            }
+            ForEach(r.overall, id: \.0) { n, t in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(n).font(.caption.bold())
+                    Text(t).font(.callout)
+                }
+            }
+            if !r.top.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Most valuable changes").font(.caption.bold())
+                    ForEach(Array(r.top.enumerated()), id: \.offset) { i, t in Text("\(i + 1). \(t)").font(.callout) }
+                }
+            }
+        } header: { Text("AI review") } footer: {
+            Text("A separate model rates each claim 0-100 on the attribute itself (technical depth, complexity of the problem, impact, ownership, clarity, technical accuracy: only clearly wrong details cost), as a hiring manager would, with a line of feedback; from the typeset page it rates the whole resume on using its space and on being clean & simple (not too compact). Degree lines and skill lists count for clarity and accuracy only.")
+        }
+    }
+}
+
+/// A text sheet for the bank: paste a resume, add a detail, answer a question.
+struct ResumeSheet: View {
+    struct Mode: Identifiable { let kind: String; var id: String { kind } }
+    let title: String
+    let prompt: String
+    var context: String? = nil
+    var initial: String = ""
+    let save: (String) async -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $text).frame(minHeight: 240)
+                } header: {
+                    Text(prompt).textCase(nil)
+                } footer: {
+                    if let c = context, !c.isEmpty { Text("For: " + c) }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear { if text.isEmpty { text = initial } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Saving…" : "Save") {
+                        saving = true
+                        Task {
+                            if await save(text) { dismiss() }
+                            saving = false
+                        }
+                    }
+                    .disabled(saving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+extension ResumeModel.Question: Hashable {
+    static func == (a: Self, b: Self) -> Bool { a.id == b.id }
+    func hash(into h: inout Hasher) { h.combine(id) }
+}
+
+/// One resume version in full (app_resume_version): the PDF, the LaTeX (shareable as .tex / .pdf), the ATS dry runs,
+/// the claims the accuracy check removed, and the per-sentence scores.
+struct ResumeVersionView: View {
+    @EnvironmentObject var store: Store
+    let id: Int
+    @State private var v: [String: Any]?
+    @State private var pdf: Data?
+    @State private var pdfURL: URL?
+    @State private var texURL: URL?
+    @State private var diffPDF: Data?
+    @State private var diffURL: URL?
+    @State private var showDiff = false
+    @State private var error: String?
+
+    private static func num(_ x: Any?) -> Double? { ResumeModel.num(x) }
+
+    var body: some View {
+        List {
+            if let e = error { Text(e).font(.footnote).foregroundStyle(.red) }
+            if let v {
+                Section {
+                    HStack {
+                        Image(systemName: v["accepted"] as? Bool == true ? "checkmark.circle.fill" : "minus.circle")
+                            .foregroundStyle(v["accepted"] as? Bool == true ? .green : .secondary)
+                        Text(Self.num(v["score"]).map { String(format: "%.1f", $0) } ?? "–").font(.title3.monospacedDigit().bold())
+                        if let a = Self.num(v["ats_score"]) { Text("ATS \(String(format: "%.0f", a))").monospacedDigit().foregroundStyle(.secondary) }
+                        Spacer()
+                        if let a = ResumeModel.date(v["at"]) { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    if let t = v["track_name"] as? String, v["track"] as? String != "general" {
+                        Text(t + " resume").font(.caption.bold()).foregroundStyle(.purple)
+                    }
+                    if let n = v["note"] as? String { Text(n).font(.caption).foregroundStyle(.secondary) }
+                    if pdfURL != nil || texURL != nil {
+                        HStack {
+                            if let u = pdfURL { ShareLink(item: u) { Label("PDF", systemImage: "square.and.arrow.up") } }
+                            Spacer()
+                            if let u = diffURL { ShareLink(item: u) { Label("Changes", systemImage: "arrow.left.arrow.right") } }
+                            Spacer()
+                            if let u = texURL { ShareLink(item: u) { Label(".tex", systemImage: "chevron.left.forwardslash.chevron.right") } }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                if let pdf {
+                    Section {
+                        if diffPDF != nil {
+                            Picker("Show", selection: $showDiff) {
+                                Text("This version").tag(false)
+                                Text("What changed").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        PDFKitView(data: showDiff ? (diffPDF ?? pdf) : pdf).id(showDiff).frame(height: 560).listRowInsets(EdgeInsets())
+                    } header: { Text("PDF") } footer: {
+                        if showDiff, diffPDF != nil {
+                            Text("Against \(v["diff_base_original"] as? Bool == true ? "your original resume" : "version #\(Self.num(v["diff_base_id"]).map { String(Int($0)) } ?? "?")"): removed text in red struck through, added text in blue underlined.")
+                        }
+                    }
+                } else if v["latex"] is String {
+                    Section { Text("The LaTeX didn't compile on the PC; the .tex is above.").font(.footnote).foregroundStyle(.secondary) }
+                }
+                if let ats = v["ats"] as? [String: Any] {
+                    Section {
+                        ForEach(Array((ats["runs"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, r in
+                            HStack {
+                                Text(r["engine"] as? String ?? "?").font(.callout)
+                                Spacer()
+                                Text(Self.num(r["score"]).map { String(format: "%.0f", $0) } ?? "–").monospacedDigit()
+                            }
+                        }
+                        ForEach(Array((ats["issues"] as? [String] ?? []).enumerated()), id: \.offset) { _, i in
+                            Text(i).font(.caption).foregroundStyle(.orange)
+                        }
+                    } header: { Text("ATS dry runs") } footer: {
+                        Text("Each reads the PDF's text as an applicant tracking system does (poppler in reading order, poppler by layout, pypdf), then checks the text comes out in order, the headings, contact, dates and glyphs. The score is the worst reader's.")
+                    }
+                }
+                if let r = ResumeModel.review(v["review"]) { ResumeReviewSection(r: r) }
+                if let ch = (v["review"] as? [String: Any])?["changes"] as? [String: Any] {
+                    let changed = ch["changed"] as? [[String: Any]] ?? []
+                    let added = ch["added"] as? [String] ?? [], removed = ch["removed"] as? [String] ?? []
+                    Section {
+                        ForEach(Array(changed.enumerated()), id: \.offset) { _, c in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(c["from"] as? String ?? "").font(.caption).strikethrough().foregroundStyle(.red)
+                                Text(c["to"] as? String ?? "").font(.callout)
+                            }
+                        }
+                        ForEach(Array(added.enumerated()), id: \.offset) { _, t in
+                            Label { Text(t).font(.callout) } icon: { Image(systemName: "plus").foregroundStyle(.blue) }
+                        }
+                        ForEach(Array(removed.enumerated()), id: \.offset) { _, t in
+                            Label { Text(t).font(.callout).strikethrough().foregroundStyle(.secondary) } icon: { Image(systemName: "minus").foregroundStyle(.red) }
+                        }
+                        if changed.isEmpty && added.isEmpty && removed.isEmpty { Text("No sentence changed.").foregroundStyle(.secondary) }
+                    } header: {
+                        Text(v["diff_base_original"] as? Bool == true ? "Changes vs your original" :
+                                "Changes vs #\(Self.num(ch["base_id"]).map { String(Int($0)) } ?? "?")")
+                    } footer: {
+                        Text("\(changed.count) reworded, \(added.count) added, \(removed.count) removed, \(Self.num(ch["same"]).map { String(Int($0)) } ?? "0") the same.")
+                    }
+                }
+                if let dropped = v["dropped"] as? [[String: Any]], !dropped.isEmpty {
+                    Section {
+                        ForEach(Array(dropped.enumerated()), id: \.offset) { _, d in
+                            VStack(alignment: .leading, spacing: 3) {
+                                if let r = d["revised"] as? String, !r.isEmpty {
+                                    Text(d["text"] as? String ?? "").font(.caption).strikethrough().foregroundStyle(.red)
+                                    Text(r).font(.callout)
+                                } else {
+                                    Text(d["text"] as? String ?? "").font(.callout).strikethrough()
+                                }
+                                if let w = d["why"] as? String, !w.isEmpty { Text(w).font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
+                    } header: { Text("Accuracy check") } footer: {
+                        Text("A claim the knowledge bank doesn't support is revised with the smallest change that makes it true (re-checked); only one with nothing supported is removed.")
+                    }
+                }
+                if let sc = (v["scores"] as? [String: Any])?["sentences"] as? [[String: Any]], !sc.isEmpty {
+                    let m = ResumeModel.sentenceMap(v["scores"], v["review"])
+                    Section("Sentences") {
+                        ForEach(Array(sc.enumerated()), id: \.offset) { _, s in
+                            let t = s["text"] as? String ?? ""
+                            ResumeSentenceRow(text: t, s: m[t])
+                        }
+                    }
+                }
+            } else if error == nil {
+                ProgressView()
+            }
+        }
+        .navigationTitle("Version #\(id)")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_resume_version", json: ["p": ["id": id]])
+            let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            let dir = FileManager.default.temporaryDirectory
+            if let b = o["pdf"] as? String, let data = Data(base64Encoded: b, options: .ignoreUnknownCharacters) {
+                pdf = data
+                let u = dir.appendingPathComponent("resume_v\(id).pdf")
+                try? data.write(to: u)
+                pdfURL = u
+            }
+            if let b = o["diff_pdf"] as? String, let data = Data(base64Encoded: b, options: .ignoreUnknownCharacters) {
+                diffPDF = data
+                let u = dir.appendingPathComponent("resume_v\(id)_changes.pdf")
+                try? data.write(to: u)
+                diffURL = u
+            }
+            if let t = o["latex"] as? String {
+                let u = dir.appendingPathComponent("resume_v\(id).tex")
+                try? t.data(using: .utf8)?.write(to: u)
+                texURL = u
+            }
+            v = o
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct PDFKitView: UIViewRepresentable {
+    let data: Data
+    func makeUIView(context: Context) -> PDFView {
+        let v = PDFView()
+        v.autoScales = true
+        v.displayMode = .singlePageContinuous
+        v.document = PDFDocument(data: data)
+        return v
+    }
+    func updateUIView(_ v: PDFView, context: Context) {}
+}
+
+/// One knowledge-bank node in a list: its title, type and how much sits under it.
+struct BankNodeRow: View {
+    let node: ResumeModel.Fact
+    let all: [ResumeModel.Fact]
+
+    var body: some View {
+        let kids = all.filter { $0.parentID == node.id }.count
+        VStack(alignment: .leading, spacing: 2) {
+            Text(node.title ?? String(node.body.prefix(80))).font(.callout)
+            Text([node.type?.capitalized, kids > 0 ? "\(kids) under it" : nil].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A knowledge-bank node (phone request #67): the AI's full understanding of it, ways to phrase it, what sits under
+/// it (Google > its role > each project), and the notes it was built from.
+struct BankNodeView: View {
+    let node: ResumeModel.Fact
+    let all: [ResumeModel.Fact]
+
+    var body: some View {
+        let kids = all.filter { $0.kind == "bank" && $0.parentID == node.id }
+        let path = node.title != nil ? String(node.body.split(separator: "\n", maxSplits: 1).first ?? "") : ""
+        let srcs = all.filter { node.sources.contains($0.id) }
+        List {
+            if path.contains(" > ") {
+                Text(path).font(.caption).foregroundStyle(.secondary)
+            }
+            if !node.detail.isEmpty {
+                Section("What it knows") { Text(node.detail).font(.callout).textSelection(.enabled) }
+            }
+            if let f = node.framing, !f.isEmpty {
+                Section {
+                    Text(f).font(.callout).textSelection(.enabled)
+                } header: { Text("Ways to phrase it") } footer: {
+                    Text("Only from what's above; the resume writer sees these, the accuracy check still checks against your notes.")
+                }
+            }
+            if !kids.isEmpty {
+                Section("Under it") {
+                    ForEach(kids) { k in
+                        NavigationLink { BankNodeView(node: k, all: all) } label: { BankNodeRow(node: k, all: all) }
+                    }
+                }
+            }
+            if !srcs.isEmpty || !node.sources.isEmpty {
+                Section("Built from") {
+                    ForEach(srcs) { f in
+                        Text("Your " + f.kind + (f.at.map { " · " + $0.formatted(.dateTime.month().day()) } ?? "")
+                             + " · " + String(f.body.prefix(60)).replacingOccurrences(of: "\n", with: " ") + "…")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if srcs.count < node.sources.count {
+                        Text("\(node.sources.count - srcs.count) removed note(s)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle(node.title ?? "Bank entry")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}

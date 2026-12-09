@@ -1,0 +1,129 @@
+# XcodeGen spec for the logging app (no Mac here: GitHub Actions generates the project and builds it, see
+# .github/workflows/ios.yml). BUNDLE_ID / BUILD_NUMBER come from the environment.
+name: PersonalLog
+options:
+  deploymentTarget:
+    iOS: "26.0"   # AlarmKit (the wake alarm)
+    watchOS: "11.0"   # double tap on the habit watch's "Not a habit"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: ${BUILD_NUMBER}
+targets:
+  PersonalLog:
+    type: application
+    platform: iOS
+    sources:
+      - PersonalLog
+      - path: Shortcuts   # the signed "Log Foods From App", offered in Settings
+        buildPhase: resources
+    dependencies:
+      - target: HabitWatch   # the watch app, embedded in Watch/
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}
+        PRODUCT_NAME: PersonalLog
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: PersonalLog/PersonalLog.entitlements   # HealthKit: water to Apple Health
+    info:
+      path: PersonalLog/Info.plist
+      properties:
+        CFBundleDisplayName: Log
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationQueriesSchemes: [shortcuts]
+        NSBluetoothAlwaysUsageDescription: The Find tab listens for a tagged item's Bluetooth signal while you search for it, to show whether you're getting closer.
+        NSCameraUsageDescription: The Find tab's camera search shows the PC what you are pointing at, to spot a lost item.
+        NSMicrophoneUsageDescription: The EEG lie detector listens for when you start and stop answering and measures your voice's pitch and pauses on the phone; no audio is recorded or uploaded.
+        NSMotionUsageDescription: Labs "AirPods head tilt" reads your AirPods' head motion while the app is open, to count minutes with your head tilted forward (posture). A Bowel Movement session ends when your motion history shows you started walking.
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [morning-alarms]
+        NSHealthUpdateUsageDescription: Water you log here (a drink's water) is saved to Apple Health, without the Shortcut.
+        NSLocationWhenInUseUsageDescription: Where you are, for your places (home, work, the gym) and how long you spend there.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Arrivals and departures at your places in the background (iOS visits, big moves and a fence around each place; low power), in place of Overland.
+        NSHealthShareUsageDescription: The app copies what the Apple Watch and iPhone measure in Apple Health into your database - heart rate, resting and walking heart rate, HRV, respiratory rate, blood oxygen, wrist temperature, sleep stages, VO2 max, steps, distance, energy, activity rings, walking and running metrics, audio exposure, daylight, heart and sleep notifications, ECGs, workouts with routes, mindfulness and state of mind - plus water.
+        NSAlarmKitUsageDescription: The wake alarm rings until the morning face and hand photos are taken.
+        NSRemindersFullAccessUsageDescription: The Chores tab keeps a Reminders list "Chores" with the next days' plan, to share, and marks a chore done when it is checked off there.
+        NSCalendarsFullAccessUsageDescription: The Chores tab plans chores in your free time, so it reads when your calendar events are (busy times only).
+        CFBundleURLTypes:
+          - CFBundleURLName: personallog
+            CFBundleURLSchemes: [personallog]
+  HabitWatch:
+    # The Apple Watch app (trial, 2026-11-29): the Pebble's habit detector in a workout session (ios/Watch).
+    type: application
+    platform: watchOS
+    sources:
+      - Watch
+    dependencies:
+      - target: HabitWidgets   # its complications, embedded in PlugIns/
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}.watchkitapp
+        PRODUCT_NAME: HabitWatch
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+    # HealthKit: the workout session, heart rate. Keychain group <team>.<bundle id>.shared: the face and the login it
+    # shares with its complications (SharedFace); a Keychain group needs no developer-portal step (an App Group did).
+    # Written by XcodeGen; the CI's ad-hoc signature fills in $(AppIdentifierPrefix) with the team id.
+    entitlements:
+      path: Watch/Watch.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)${BUNDLE_ID}.shared"
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: Habits
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconName: AppIcon
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: ${BUNDLE_ID}
+        WKBackgroundModes: [workout-processing]
+        NSHealthShareUsageDescription: The habit watch reads your heart rate during its session, to log it with the detections.
+        NSHealthUpdateUsageDescription: The habit watch runs as a workout session so it keeps sensing with the screen off; the workout is discarded, not saved.
+        NSMotionUsageDescription: The habit watch reads the wrist's motion to detect hand-to-face habits, and your steps to end a bowel movement session when you start walking.
+        NSBluetoothAlwaysUsageDescription: The habit watch listens for the home's Bluetooth beacons a few seconds a minute, to tell which room you're in, and for your pill case's tag, to log a dose when you open it.
+  HabitWidgets:
+    # The watch's complications / Smart Stack widgets (ios/WatchWidgets): the time screen on a watch face (Today,
+    # Weather, Next up, Water, Calories). They share the watch app's Keychain group (no App Group: cloud signing
+    # couldn't create one, 2026-12-01). If the export can't sign this new bundle id, the CI drops it and ships
+    # the rest (ci/ios.yml).
+    type: app-extension
+    platform: watchOS
+    sources:
+      - WatchWidgets
+      - path: Watch/WatchFace.swift
+      - path: Watch/QuickIntents.swift   # the Controls' intents
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}.watchkitapp.widgets
+        PRODUCT_NAME: HabitWidgets
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+    entitlements:
+      path: WatchWidgets/WatchWidgets.entitlements
+      properties:
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)${BUNDLE_ID}.shared"
+    info:
+      path: WatchWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Habits
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
