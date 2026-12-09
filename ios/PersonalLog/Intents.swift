@@ -196,8 +196,6 @@ struct LogShortcuts: AppShortcutsProvider {
                     shortTitle: "Log Event", systemImageName: "square.and.pencil")
         AppShortcut(intent: CalibratePostureIntent(), phrases: ["Calibrate posture in \(.applicationName)"],
                     shortTitle: "Calibrate Posture", systemImageName: "figure.stand")
-        AppShortcut(intent: LogMedicationIntent(), phrases: ["Log medication in \(.applicationName)"],
-                    shortTitle: "Log Medication", systemImageName: "pills.fill")
         AppShortcut(intent: SaveToLogIntent(), phrases: ["Save to \(.applicationName)"],
                     shortTitle: "Save to Personal Log", systemImageName: "tray.and.arrow.down")
     }

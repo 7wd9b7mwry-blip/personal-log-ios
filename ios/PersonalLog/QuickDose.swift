@@ -1,13 +1,10 @@
 import AppIntents
 import SwiftUI
 
-// Discreet medication logging (feature request 65, 2026-12-02): "auto log when I take a pill at work.
-// Discrete, not tied to desk ... can't look too hacky". The iPhone side: an App Intent that logs the chosen dose in the
-// background (no app launch, no Shortcuts screen), offered as the App Shortcut "Log Medication" so Back Tap
-// (Settings > Accessibility > Touch > Back Tap) can run it with a double / triple tap on the back of the phone. The
-// watch has the same as a Control (Watch/QuickIntents.swift LogMedicationIntent). Both go through public.app_dose_log
-// (source manual; the same dose within its merge window isn't stored twice, so a retry is harmless) and queue the dose
-// with the time it was taken when there's no network.
+// Discreet medication logging (feature request 65, 2026-12-02). The iPhone Back Tap action ("Log Medication" App
+// Intent) was removed on the user's request (phone request #153, 2026-12-09); by hand it's the watch's Control now
+// (Watch/QuickIntents.swift LogMedicationIntent), automatic is the pill case tag. The queue below stays to send doses
+// an older build saved offline (public.app_dose_log).
 
 /// Doses waiting to be sent (dose_queue in UserDefaults), oldest first.
 @MainActor
@@ -24,12 +21,6 @@ final class DoseQueue: ObservableObject {
     @Published var message: String?
     private var flushing = false
     private static let key = "dose_queue"
-
-    /// The dose the quick actions log (Doses > Quick log); empty: the server's usual dose (setting pill_tag.dose).
-    static var quickName: String {
-        get { UserDefaults.standard.string(forKey: "quick_dose") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "quick_dose") }
-    }
 
     init() {
         items = (UserDefaults.standard.data(forKey: Self.key))
@@ -71,44 +62,13 @@ final class DoseQueue: ObservableObject {
     }
 }
 
-/// Logs a dose now, in the background (the app doesn't open). For Back Tap: the App Shortcut "Log Medication".
-struct LogMedicationIntent: AppIntent {
-    static var title: LocalizedStringResource = "Log Medication"
-    static var description = IntentDescription(
-        "Logs your medication dose now without opening the app (Doses > Quick log picks which; sent later when offline).")
-    static var openAppWhenRun = false
-
-    @Parameter(title: "Dose", description: "Leave empty for the one picked in Doses > Quick log")
-    var dose: String?
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let given = dose?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let name = given.isEmpty ? DoseQueue.quickName : given
-        let q = DoseQueue.shared
-        q.add(name)
-        let left = await q.flush()
-        if let m = q.message { return .result(dialog: "\(m)") }
-        let what = name.isEmpty ? "your dose" : name
-        return .result(dialog: left == 0 ? "Logged \(what)" : "Saved \(what): sends when online")
-    }
-}
-
-/// Doses > Quick log: which dose the Back Tap action and the watch's control log, what's waiting, and the setup.
+/// Doses > Quick log: what's waiting to send, the pill case tag and the watch control's setup.
 struct QuickDoseSection: View {
     let names: [String]
     @ObservedObject private var q = DoseQueue.shared
-    @State private var choice = DoseQueue.quickName
 
     var body: some View {
         Section {
-            Picker("Back Tap logs", selection: $choice) {
-                ForEach(names.contains(choice) ? names : names + [choice], id: \.self) {
-                    Text($0.isEmpty ? "Usual dose" : $0).tag($0)
-                }
-            }
-            .pickerStyle(.menu)
-            .onChange(of: choice) { _, v in DoseQueue.quickName = v }
             if !q.items.isEmpty {
                 HStack {
                     Text("Waiting to send: \(q.items.count)")
@@ -122,16 +82,6 @@ struct QuickDoseSection: View {
             } label: {
                 Label("Pill case tag (automatic)", systemImage: "sensor.tag.radiowaves.forward")
             }
-            DisclosureGroup("Set up Back Tap") {
-                Text("""
-                1. Shortcuts app: tap +, search "Log Medication" (this app), add it, Done. One time only.
-                2. Settings > Accessibility > Touch > Back Tap > Double Tap (or Triple Tap) > pick Log Medication.
-                3. Double-tap the back of the phone (screen on, lock screen is fine). It runs in the background: \
-                iOS shows a small banner at the top ("Logged …"); the Shortcuts app doesn't open.
-                No signal: it's saved with the time and sent when the phone is online again.
-                """)
-                .font(.footnote)
-            }
             DisclosureGroup("Apple Watch") {
                 Text("""
                 Press the side button for Control Center > Edit (bottom) > Add a Control > "Log medication" (Habits). \
@@ -144,7 +94,7 @@ struct QuickDoseSection: View {
         } header: {
             Text("Quick log")
         } footer: {
-            Text("Automatic: a tag in your pill case, heard by the watch. By hand: Back Tap or the watch's control. A second log within a few minutes isn't counted twice.")
+            Text("Automatic: a tag in your pill case, heard by the watch. By hand: the watch's control. A second log within a few minutes isn't counted twice.")
         }
     }
 }
