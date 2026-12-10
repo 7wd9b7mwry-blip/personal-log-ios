@@ -59,6 +59,9 @@ struct SearchesView: View {
     var body: some View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            Section {   // Decisions (DecisionsView.swift): options, criteria, expected value
+                NavigationLink { DecisionsView() } label: { Label("Decisions", systemImage: "arrow.triangle.branch") }
+            }
             Section {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, s in
                     NavigationLink { HuntView(id: Hunt.int(s["id"]) ?? 0) } label: { row(s) }
