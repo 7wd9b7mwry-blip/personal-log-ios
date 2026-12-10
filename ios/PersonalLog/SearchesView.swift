@@ -9,7 +9,9 @@ enum Hunt {
     static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
     static func int(_ v: Any?) -> Int? { num(v).map { Int($0) } }
     static func date(_ v: Any?) -> Date? {
-        guard let s = v as? String else { return nil }
+        // "2026-12-10 08:58:05+00:00" (a Python str()) reads as ISO too
+        guard let raw = v as? String else { return nil }
+        let s = raw.replacingOccurrences(of: " ", with: "T")
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = f.date(from: s) { return d }
@@ -275,7 +277,12 @@ struct HuntSearchRow: View {
                 }
             }
             if let t = top?["title"] as? String {
-                HStack(spacing: 6) { HuntChip(v: Hunt.num(top?["total"])); Text(t).font(.caption).lineLimit(1) }
+                // quality (every criterion but price) and its tier; the price on its own line
+                HStack(spacing: 6) {
+                    HuntChip(v: Hunt.num(top?["total"]))
+                    if let tier = top?["tier"] as? String { Text(tier).font(.caption.bold()).foregroundStyle(.secondary) }
+                    Text(t).font(.caption).lineLimit(1)
+                }
                 if let p = Hunt.money(top?["price"]) {
                     HStack(spacing: 6) {
                         Text(p + ((top?["store"] as? String).map { " at \($0)" } ?? ""))
@@ -405,7 +412,9 @@ struct HuntGroupCardItem: View {
     let p: [String: Any]
 
     var body: some View {
-        let price = (Hunt.money(p["price"]) ?? "–") + ((p["store"] as? String).map { " · \($0)" } ?? "")
+        // the plan's total is with tax, so each item is too
+        let price = (Hunt.money(p["cost"] ?? p["price"]) ?? "–") + (p["tax"] != nil ? " w/ tax" : "")
+            + ((p["store"] as? String).map { " · \($0)" } ?? "")
         let deal = p["deal"] as? String
         HStack(spacing: 6) {
             Text(Hunt.short(p["title"] as? String ?? "", 34)).lineLimit(1)
@@ -500,7 +509,7 @@ struct HuntGroupPage: View {
             let of = Hunt.money(plan["budget"] ?? g["budget_usd"]) ?? "–"
             HStack(alignment: .firstTextBaseline) {
                 Text(Hunt.money(total + spent) ?? "$0").font(.title2.bold().monospacedDigit())
-                Text("of " + of).foregroundStyle(.secondary)
+                Text((plan["with_tax"] as? Bool == true ? "with tax, of " : "of ") + of).foregroundStyle(.secondary)
                 Spacer()
                 if let l = Hunt.money(plan["left"]) { Text(l + " left").font(.subheadline) }
             }
@@ -530,10 +539,16 @@ struct HuntGroupPage: View {
     private func pickedRow(_ p: [String: Any]) -> some View {
         var meta: [String] = []
         if let n = p["name"] as? String { meta.append(n) }
-        if let st = p["store"] as? String { meta.append(st) }
-        if let r = Hunt.int(p["rank"]) { meta.append("#\(r) in its search") }
-        let deal = p["deal"] as? String
+        if let tn = p["tier_name"] as? String, let q = Hunt.num(p["quality"]) { meta.append("\(tn) · quality \(Int(q.rounded()))") }
+        // the badge only for a real deal; otherwise the deal text once (no "not enough history" twice)
+        let badge = (p["deal"] as? String).flatMap { ["great deal", "good deal"].contains($0.lowercased()) ? $0 : nil }
         let price = Hunt.num(p["price"])
+        // "$184 + $11 tax = $195 at Walmart": the store's price as on the product page, the tax apart
+        var priceLine = Hunt.money(p["price"]) ?? "–"
+        if let tax = Hunt.num(p["tax"]), tax > 0 { priceLine += " + " + (Hunt.money(tax) ?? "") + " tax" }
+        if let sh = Hunt.num(p["shipping"]), sh > 0 { priceLine += " + " + (Hunt.money(sh) ?? "") + " shipping" }
+        if p["tax"] != nil { priceLine += " = " + (Hunt.money(p["cost"]) ?? "–") }
+        if let st = p["store"] as? String { priceLine += " at " + st }
         return VStack(alignment: .leading, spacing: 4) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
@@ -541,15 +556,20 @@ struct HuntGroupPage: View {
                     Spacer()
                     Text(Hunt.money(p["cost"] ?? p["price"]) ?? "–").font(.subheadline.monospacedDigit().bold())
                 }
+                Text(priceLine).font(.caption.monospacedDigit())
                 Text(meta.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 6) {
-                    if let deal { HuntBadge(text: Hunt.cap(deal)) }
+                    if let badge { HuntBadge(text: Hunt.cap(badge)) }
                     if (p["confirmed"] as? Bool) == true {
                         Label("price checked", systemImage: "checkmark.seal").foregroundStyle(.green)
                     }
                 }
                 .font(.caption)
-                if let t = p["deal_text"] as? String { Text(Hunt.cap(t)).font(.caption2).foregroundStyle(.secondary) }
+                if let w = p["why"] as? String {
+                    Text(w).font(.caption2).foregroundStyle(.secondary)
+                } else if let t = p["deal_text"] as? String {
+                    Text(Hunt.cap(t)).font(.caption2).foregroundStyle(.secondary)
+                }
             }
             .contentShape(Rectangle())
             .onTapGesture { openItem(p["search_id"], p["candidate_id"]) }
@@ -575,7 +595,7 @@ struct HuntGroupPage: View {
         }
         var cheap: String?
         if let ch {
-            let cost = Hunt.money(ch["cost"] ?? ch["price"]) ?? "–"
+            let cost = (Hunt.money(ch["cost"] ?? ch["price"]) ?? "–") + (ch["tax"] != nil ? " with tax" : "")
             let at = (ch["store"] as? String).map { " at \($0)" } ?? ""
             cheap = "Cheapest: " + Hunt.short(ch["title"] as? String ?? "", 40) + " · " + cost + at
         }
@@ -696,9 +716,20 @@ struct HuntView: View {
         return Text(t).font(.caption)
     }
 
+    /// hunt.search.tiers (scripts/hunt_tiers.py): quality tiers and what the price buys between them.
+    private var tiers: [String: Any]? { search["tiers"] as? [String: Any] }
+
     var body: some View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            if !data.isEmpty {
+                Section {
+                    AISummaryCard(headline: tiers?["headline"] as? String, notes: tiers?["lines"] as? [String] ?? [],
+                                  status: (tiers?["headline"] as? String) == nil
+                                      ? .working("Tiers appear once candidates pass every must-have and are fully scored.") : .ready)
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
+            }
             Section {
                 NavigationLink { HuntCriteriaPage(searchID: id) } label: {
                     HStack {
@@ -732,12 +763,15 @@ struct HuntView: View {
             }
             Section {
                 PickerRow(label: "Show", selection: $show,
-                          options: [("open", "Ranked"), ("cheap", "Cheapest good enough"), ("shortlist", "Shortlist"),
+                          options: [("open", "By tier"), ("quality", "Quality"), ("price", "Price"),
+                                    ("cheap", "Cheapest good enough"), ("shortlist", "Shortlist"),
                                     ("dismissed", "Dismissed (\(Hunt.int(data["dismissed"]) ?? 0))")])
                 if candidates.isEmpty { Text("Nothing here yet.").foregroundStyle(.secondary) }
                 ForEach(Array(candidates.enumerated()), id: \.offset) { i, c in
                     NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product") { await load() } } label: { row(i + 1, c) }
                 }
+            } footer: {
+                if let m = tiers?["method"] as? String { Text(m) }
             }
             if let n = Hunt.int(data["unchecked_n"]), n > 0 {
                 Section {
@@ -763,7 +797,7 @@ struct HuntView: View {
                     HStack {
                         Label("Good enough bar", systemImage: "checkmark.seal")
                         Spacer()
-                        Text("overall \(overallBar)").foregroundStyle(.secondary)
+                        Text("quality \(overallBar)").foregroundStyle(.secondary)
                     }
                 }
                 Button { sheet = "link" } label: { Label("Add a link", systemImage: "link.badge.plus") }
@@ -785,7 +819,7 @@ struct HuntView: View {
                 }
             } else if m.kind == "bar" {
                 HuntBarSheet(title: "Good enough bar", initial: String(overallBar), placeholder: "65",
-                             footer: "Cheapest good enough lists products whose overall score reaches this (and every criterion its own bar) first, cheapest first. Empty = 65.") { v in
+                             footer: "Cheapest good enough lists products whose quality (every criterion but price) reaches this, and every criterion its own bar, first, cheapest first. Empty = 65.") { v in
                     do {
                         let bar: Any = v.map { $0 as Any } ?? NSNull()
                         _ = try await Hunt.call("app_hunt_save", ["id": id, "good_enough": ["overall": bar]], store.creds)
@@ -811,6 +845,7 @@ struct HuntView: View {
         let unverified = (good?["unverified"] as? Bool) == true
         let claimed = (c["claimed"] as? Bool) == true   // a must-have passed on the listing's own word only
         let isUnchecked = (c["unchecked"] as? Bool) == true
+        let tier = c["tier"] as? [String: Any]   // attrs._tier: quality tier, best value, the value line
         return HStack(alignment: .top, spacing: 8) {
             Text("\(rank)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
             VStack(alignment: .leading, spacing: 2) {
@@ -847,10 +882,19 @@ struct HuntView: View {
                     if !failing, scored < total { Text("\(scored)/\(total) scored") }
                 }
                 .font(.caption).foregroundStyle(.secondary)
-                if failing { Text(failText(good)).font(.caption2).foregroundStyle(.secondary) }
+                if failing {
+                    Text(failText(good)).font(.caption2).foregroundStyle(.secondary)
+                } else if let line = tier?["line"] as? String {
+                    Text(line).font(.caption2).foregroundStyle((tier?["best"] as? Bool) == true ? .green : .secondary)
+                }
             }
             Spacer()
-            HuntChip(v: Hunt.num(c["total"]))
+            VStack(alignment: .trailing, spacing: 2) {
+                HuntChip(v: Hunt.num(c["total"]))   // quality: every criterion but price
+                if let tn = tier?["name"] as? String {
+                    Text(tn).font(.caption2.bold()).foregroundStyle(Hunt.int(tier?["tier"]) == 1 ? .green : .secondary)
+                }
+            }
         }
         .opacity(failing ? 0.55 : 1)
     }
@@ -937,6 +981,25 @@ struct HuntCandidatePage: View {
                     Spacer()
                     HuntChip(v: Hunt.num(c["total"]))
                 }
+                if let t = (c["attrs"] as? [String: Any])?["_tier"] as? [String: Any] {
+                    // quality (every criterion but price) and its tier, apart from the price
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text((t["name"] as? String ?? "Tier") + ((t["best"] as? Bool) == true ? " · best value" : ""))
+                                .font(.subheadline.bold()).foregroundStyle(Hunt.int(t["tier"]) == 1 ? .green : .primary)
+                            Spacer()
+                            if let q = Hunt.num(t["quality"]) {
+                                Text("quality \(Int(q.rounded()))" + (Hunt.num(t["sd"]).map { " ± \(Int($0.rounded()))" } ?? ""))
+                                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                        if let l = t["line"] as? String { Text(l).font(.caption) }
+                        if let st = t["step"] as? String { Text(st).font(.caption).foregroundStyle(.secondary) }
+                    }
+                } else if Hunt.num(c["total"]) != nil {
+                    Text("Not in a tier yet: tiers take candidates past every must-have with every criterion scored.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if let p = Hunt.money(c["price"]) { LabeledContent("Price", value: p) }
                 if let v = (c["attrs"] as? [String: Any])?["_value"] as? [String: Any], let l = v["label"] as? String {
                     // attrs._value (scripts/hunt_value.py): price vs what candidates scoring like it on your criteria cost
@@ -975,6 +1038,8 @@ struct HuntCandidatePage: View {
                             Text(s["label"] as? String ?? "").font(.subheadline.bold())
                             if (s["unsourced"] as? Bool) == true { Text("unverified").font(.caption2.bold()).foregroundStyle(.orange) }
                             else if s["evidence"] as? String == "listing" { Text("listing only").font(.caption2.bold()).foregroundStyle(.orange) }
+                            if (s["price_axis"] as? Bool) == true { Text("price, not in quality").font(.caption2).foregroundStyle(.secondary) }
+                            else if (s["offer"] as? Bool) == true { Text("the offer, not in quality").font(.caption2).foregroundStyle(.secondary) }
                             Spacer()
                             HuntChip(v: Hunt.num(s["score"]))
                         }
@@ -1100,7 +1165,11 @@ struct HuntCriteriaPage: View {
         let m = c["method"] as? String ?? "llm"
         let how = m == "llm" ? "AI-scored" : m == "transit" ? "T + walking time" : "Number"
         var line = how + " · " + String(Hunt.int(c["scored"]) ?? 0) + " scored"
-        if let b = Hunt.num((c["params"] as? [String: Any])?["bar"]) { line += " · bar " + String(Int(b)) }
+        let cp = c["params"] as? [String: Any]
+        if let b = Hunt.num(cp?["bar"]) { line += " · bar " + String(Int(b)) }
+        if cp?["hard"] as? Bool == true { line += " · must-have (out at ≤ " + String(Int(Hunt.num(cp?["hard_max"]) ?? 0)) + ")" }
+        if c["price_axis"] as? Bool == true { line += " · price: not in quality" }
+        if m == "offer" { line = "Seller trust per offer · a gate, not in quality" }
         return VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(c["label"] as? String ?? "").font(.subheadline.bold())
@@ -1150,6 +1219,7 @@ struct HuntCriterionSheet: View {
     @State private var good = ""
     @State private var bad = ""
     @State private var hard = false
+    @State private var hardMax = ""
     @State private var bar = ""
     @State private var error: String?
     @State private var loaded = false
@@ -1186,7 +1256,6 @@ struct HuntCriterionSheet: View {
                         TextField("Field (price, or a detail like sqft)", text: $field).textInputAutocapitalization(.never)
                         TextField("Scores 100 at", text: $good).keyboardType(.decimalPad)
                         TextField("Scores 0 at", text: $bad).keyboardType(.decimalPad)
-                        Toggle("Hard limit (past 0 = excluded)", isOn: $hard)
                     case "transit":
                         TextField("To (a street address)", text: $to)
                         TextField("Minutes that score 100", text: $good).keyboardType(.numberPad)
@@ -1195,6 +1264,21 @@ struct HuntCriterionSheet: View {
                         TextEditor(text: $rubric).frame(minHeight: 160)
                     }
                 } header: { Text(method == "llm" ? "Rubric: what 100 / 50 / 0 mean" : "How it scores").textCase(nil) }
+                if method == "llm" || method == "number" {
+                    Section {
+                        Toggle("Must-have", isOn: $hard)
+                        if hard {
+                            HStack {
+                                Text("Excluded at or under")
+                                Spacer()
+                                TextField("20", text: $hardMax).keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing).frame(maxWidth: 80)
+                            }
+                        }
+                    } footer: {
+                        Text("A must-have scoring at or under the cutoff rules the candidate out; until it's scored the candidate is \"not checked yet\" and stays out of the ranking. Changing this doesn't score again.")
+                    }
+                }
                 if edit.c != nil {
                     Section { Button("Turn off", role: .destructive) { Task { await off() } } }
                 }
@@ -1223,6 +1307,7 @@ struct HuntCriterionSheet: View {
         good = Hunt.num(p["good"]).map { String(format: "%g", $0) } ?? ""
         bad = Hunt.num(p["bad"]).map { String(format: "%g", $0) } ?? ""
         hard = p["hard"] as? Bool ?? false
+        hardMax = Hunt.num(p["hard_max"]).map { String(format: "%g", $0) } ?? ""
         bar = Hunt.num(p["bar"]).map { String(format: "%g", $0) } ?? ""
     }
 
@@ -1233,7 +1318,7 @@ struct HuntCriterionSheet: View {
         switch method {
         case "number":
             params["field"] = field; params["good"] = Double(good).map { $0 as Any } ?? NSNull()
-            params["bad"] = Double(bad).map { $0 as Any } ?? NSNull(); params["hard"] = hard
+            params["bad"] = Double(bad).map { $0 as Any } ?? NSNull()
             p["params"] = params
         case "transit":
             if params["to"] as? String != to { params["to_lat"] = nil; params["to_lon"] = nil; params["to_for"] = nil }
@@ -1250,6 +1335,16 @@ struct HuntCriterionSheet: View {
             if let cid = Hunt.int(edit.c?["id"]) ?? Hunt.int(r?["id"]), new != old {
                 let v: Any = new.map { $0 as Any } ?? NSNull()
                 _ = try await Hunt.call("app_hunt_criterion", ["id": cid, "bar": v], store.creds)
+            }
+            // the must-have and its cutoff: their own edit too (no re-scoring)
+            let op = edit.c?["params"] as? [String: Any]
+            let oldHard = op?["hard"] as? Bool ?? false, oldMax = Hunt.num(op?["hard_max"])
+            let newMax = Double(hardMax.trimmingCharacters(in: .whitespaces))
+            if let cid = Hunt.int(edit.c?["id"]) ?? Hunt.int(r?["id"]), method == "llm" || method == "number",
+               hard != oldHard || (hard && newMax != nil && newMax != oldMax) {
+                var hp: [String: Any] = ["id": cid, "hard": hard]
+                if let newMax { hp["hard_max"] = newMax }
+                _ = try await Hunt.call("app_hunt_criterion", hp, store.creds)
             }
             await done(); dismiss()
         } catch { self.error = APIError.describe(error) }
@@ -1361,6 +1456,9 @@ struct HuntProductSections: View {
     let candidate: [String: Any]
     @State private var offers: [[String: Any]] = []
     @State private var history: [(Date, Double)] = []
+    /// back-filled history from public sources (hunt.price_backfill): dated points + range summaries, by source
+    @State private var backPoints: [(Date, Double, String)] = []
+    @State private var backSummaries: [[String: Any]] = []
     @State private var alerts: [[String: Any]] = []
     @State private var target = ""
     @State private var saved = false
@@ -1396,7 +1494,9 @@ struct HuntProductSections: View {
                 }
                 HStack {
                     stat("Lowest seen", price["low"], sub: Hunt.date(price["low_at"])?.formatted(.dateTime.month().day()))
-                    stat("Typical (30 d)", Hunt.num(deal?["typical"]) ?? Hunt.num(price["typical"]))
+                    stat(deal?["basis"] as? String == "backfill" ? "Typical" : "Typical (30 d)",
+                         Hunt.num(deal?["typical"]) ?? Hunt.num(price["typical"]),
+                         sub: deal?["basis"] as? String == "backfill" ? "back-filled" : nil)
                     if let n = price["next"] as? [String: Any] { stat("Next store", n["price"], sub: n["store"] as? String) }
                 }
                 dealBlock
@@ -1411,11 +1511,16 @@ struct HuntProductSections: View {
                     Text(line).font(.subheadline)
                 }
             }
-            if history.count >= 2 {
+            if history.count + backPoints.count >= 2 {
                 chart
+                if !backPoints.isEmpty {
+                    Text("Dashed grey points: back-filled from " + Set(backPoints.map { Self.sourceName($0.2) }).sorted().joined(separator: " and ")
+                         + ", not our own checks.").font(.caption2).foregroundStyle(.secondary)
+                }
             } else {
                 Text("The price history builds up from here: one point a run per store.").font(.caption).foregroundStyle(.secondary)
             }
+            ForEach(Array(backSummaries.enumerated()), id: \.offset) { _, b in backSummaryRow(b) }
             HStack {
                 TextField("Target price", text: $target).keyboardType(.decimalPad)
                 Button(saved ? "Saved" : "Watch") { Task { await saveTarget() } }.buttonStyle(.bordered)
@@ -1446,12 +1551,15 @@ struct HuntProductSections: View {
     @ViewBuilder private var dealBlock: some View {
         if let d = deal {
             VStack(alignment: .leading, spacing: 3) {
-                if let t = d["text"] as? String, !t.isEmpty { Text(Hunt.cap(t)).font(.subheadline) }
-                if let n = Hunt.int(d["days"]) ?? Hunt.int(price["days"]), n > 0 {
+                let t = d["text"] as? String ?? ""
+                if !t.isEmpty { Text(Hunt.cap(t)).font(.subheadline) }
+                // the day count once: the text already says it while history is short
+                if !t.contains("day"), let n = Hunt.int(price["days"]) ?? Hunt.int(d["days"]), n > 0 {
                     Text("\(n) day\(n == 1 ? "" : "s") of prices").font(.caption).foregroundStyle(.secondary)
                 }
                 if let cat = d["cat"] as? [String: Any], let ct = cat["text"] as? String, !ct.isEmpty {
-                    Text(Hunt.cap(ct) + unitPrice(cat)).font(.caption).foregroundStyle(.secondary)
+                    // "category, per GB: $5.75 vs the category's 30-day typical $8.55 (-33 %)": the whole category's history
+                    Text(Hunt.cap(ct) + (ct.hasPrefix("category, per") ? "" : unitPrice(cat))).font(.caption).foregroundStyle(.secondary)
                 }
             }
         } else if let l = price["label"] as? String, l.hasPrefix("not enough") || l.hasPrefix("checking") {
@@ -1492,6 +1600,30 @@ struct HuntProductSections: View {
         return n
     }
 
+    static func sourceName(_ s: String) -> String {
+        switch s {
+        case "wayback": return "the Wayback Machine"
+        case "slickdeals": return "Slickdeals posts"
+        case "camelcamelcamel": return "camelcamelcamel"
+        default: return s
+        }
+    }
+
+    /// camelcamelcamel's range for a period: "camelcamelcamel, 3 months: low $239, typical $240, high $240".
+    private func backSummaryRow(_ b: [String: Any]) -> some View {
+        let days = Hunt.int(b["period_days"]) ?? 0
+        let period = days == 90 ? "3 months" : days >= 365 ? "since \(Calendar.current.component(.year, from: Date()) - days / 365)" : "\(days) days"
+        var t = Self.sourceName(b["source"] as? String ?? "") + ", " + period + ": low " + (Hunt.money(b["low"]) ?? "–")
+        t += (days == 90 ? ", typical " : ", average ") + (Hunt.money(b["typical"]) ?? "–") + ", high " + (Hunt.money(b["high"]) ?? "–")
+        let row = VStack(alignment: .leading, spacing: 1) {
+            Text(t).font(.caption.monospacedDigit())
+            if let n = b["note"] as? String { Text(n).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
+        }
+        return Group {
+            if let u = (b["url"] as? String).flatMap(URL.init(string:)) { Link(destination: u) { row }.foregroundStyle(.primary) } else { row }
+        }
+    }
+
     private func stat(_ label: String, _ v: Any?, sub: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label).font(.caption2).foregroundStyle(.secondary)
@@ -1504,11 +1636,17 @@ struct HuntProductSections: View {
     /// Lowest price across stores per day (one series, the target as a dashed rule); scrub for a day's price.
     private var chart: some View {
         let t = Double(target)
-        let picked = sel.flatMap { d in history.min { abs($0.0.timeIntervalSince(d)) < abs($1.0.timeIntervalSince(d)) } }
+        let all = history + backPoints.map { ($0.0, $0.1) }
+        let picked = sel.flatMap { d in all.min { abs($0.0.timeIntervalSince(d)) < abs($1.0.timeIntervalSince(d)) } }
         return Chart {
             ForEach(Array(history.enumerated()), id: \.offset) { _, h in
-                LineMark(x: .value("Day", h.0, unit: .day), y: .value("Lowest", h.1))
+                LineMark(x: .value("Day", h.0, unit: .day), y: .value("Lowest", h.1), series: .value("Series", "ours"))
                     .lineStyle(StrokeStyle(lineWidth: 2)).interpolationMethod(.stepEnd).foregroundStyle(Theme.accent)
+            }
+            ForEach(Array(backPoints.enumerated()), id: \.offset) { _, b in   // back-filled: dashed, grey, never joined to ours
+                LineMark(x: .value("Day", b.0, unit: .day), y: .value("Lowest", b.1), series: .value("Series", "back"))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3])).foregroundStyle(.gray)
+                PointMark(x: .value("Day", b.0, unit: .day), y: .value("Lowest", b.1)).symbolSize(18).foregroundStyle(.gray)
             }
             if let t {
                 RuleMark(y: .value("Target", t)).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3])).foregroundStyle(.secondary)
@@ -1585,6 +1723,13 @@ struct HuntProductSections: View {
                 guard let day = (h["day"] as? String).flatMap(f.date(from:)), let v = Hunt.num(h["low"]) else { return nil }
                 return (day, v)
             }
+            let back = d?["backfill"] as? [[String: Any]] ?? []
+            backPoints = back.compactMap { b in
+                guard b["kind"] as? String == "point", let day = (b["day"] as? String).flatMap(f.date(from:)),
+                      let v = Hunt.num(b["price"]) else { return nil }
+                return (day, v, b["source"] as? String ?? "")
+            }.sorted { $0.0 < $1.0 }
+            backSummaries = back.filter { $0["kind"] as? String == "summary" }
             loaded = true
         } catch { self.error = APIError.describe(error) }
     }
