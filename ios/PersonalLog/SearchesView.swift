@@ -559,6 +559,10 @@ struct HuntGroupPage: View {
                 Text(priceLine).font(.caption.monospacedDigit())
                 Text(meta.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 6) {
+                    // value vs the watch's price-for-quality curve (#125); the deal badge is its own-history sale
+                    if let v = p["value"] as? [String: Any], let l = v["label"] as? String, let t = v["title"] as? String {
+                        Text(t).bold().foregroundStyle(Hunt.dealColor(l))
+                    }
                     if let badge { HuntBadge(text: Hunt.cap(badge)) }
                     if (p["confirmed"] as? Bool) == true {
                         Label("price checked", systemImage: "checkmark.seal").foregroundStyle(.green)
@@ -866,9 +870,10 @@ struct HuntView: View {
                         if !cheap, let badge { HuntBadge(text: badge) }
                     }
                     if attrs["_alert"] != nil { Image(systemName: "bell.fill").foregroundStyle(.green) }
-                    if !product, let v = attrs["_value"] as? [String: Any], let l = v["label"] as? String,
-                       v["partial"] as? Bool != true, l == "great value" || l == "good value" {
-                        Text(l).foregroundStyle(Hunt.dealColor(l))
+                    if let v = attrs["_value"] as? [String: Any], let l = v["label"] as? String,
+                       v["partial"] as? Bool != true, l != "typical value" {
+                        // products: price vs the watch's price-for-quality curve (scripts/hunt_value.py, #125)
+                        Text(product ? (v["title"] as? String ?? l) : l).foregroundStyle(Hunt.dealColor(l))
                     }
                     if let d = attrs["_deal"] as? [String: Any], let l = d["label"] as? String,
                        l != "typical", l != "pricey" {
@@ -1005,10 +1010,12 @@ struct HuntCandidatePage: View {
                     // attrs._value (scripts/hunt_value.py): price vs what candidates scoring like it on your criteria cost
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text(valueTitle(l) + (v["partial"] as? Bool == true ? " (so far)" : ""))
+                            Text((product ? v["title"] as? String ?? valueTitle(l) : valueTitle(l)) + (v["partial"] as? Bool == true ? " (so far)" : ""))
                                 .font(.subheadline.bold()).foregroundStyle(Hunt.dealColor(l))
                             Spacer()
-                            if let f = Hunt.money(v["fair"]) { Text("typical \(f) at its score").font(.subheadline).foregroundStyle(.secondary) }
+                            if let f = Hunt.money(v["fair"]) {
+                                Text("typical \(f) " + (product ? "for its quality" : "at its score")).font(.subheadline).foregroundStyle(.secondary)
+                            }
                         }
                         if let w = v["why"] as? String { Text(w).font(.caption).foregroundStyle(.secondary) }
                     }
@@ -1616,7 +1623,8 @@ struct HuntProductSections: View {
         var t = Self.sourceName(b["source"] as? String ?? "") + ", " + period + ": low " + (Hunt.money(b["low"]) ?? "–")
         t += (days == 90 ? ", typical " : ", average ") + (Hunt.money(b["typical"]) ?? "–") + ", high " + (Hunt.money(b["high"]) ?? "–")
         let row = VStack(alignment: .leading, spacing: 1) {
-            Text(t).font(.caption.monospacedDigit())
+            Text(t).font(.caption.monospacedDigit()).foregroundStyle(b["unusable"] is String ? .secondary : .primary)
+            if let u = b["unusable"] as? String { Text("Not used: " + u).font(.caption2).foregroundStyle(.orange).lineLimit(2) }
             if let n = b["note"] as? String { Text(n).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
         }
         return Group {
@@ -1725,7 +1733,9 @@ struct HuntProductSections: View {
             }
             let back = d?["backfill"] as? [[String: Any]] ?? []
             backPoints = back.compactMap { b in
-                guard b["kind"] as? String == "point", let day = (b["day"] as? String).flatMap(f.date(from:)),
+                // rows that can't back a deal call (hunt.price_backfill.unusable) aren't drawn
+                guard b["kind"] as? String == "point", b["unusable"] == nil || b["unusable"] is NSNull,
+                      let day = (b["day"] as? String).flatMap(f.date(from:)),
                       let v = Hunt.num(b["price"]) else { return nil }
                 return (day, v, b["source"] as? String ?? "")
             }.sorted { $0.0 < $1.0 }
