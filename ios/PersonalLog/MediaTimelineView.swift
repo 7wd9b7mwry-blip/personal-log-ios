@@ -29,6 +29,8 @@ struct MediaTimelineView: View {
     private var eeg: [MTSpan] { MT.spans(raw["eeg"], name: "state") }
     private var chapters: [MTSpan] { MT.spans(raw["chapters"], name: "label") }
     private var marks: [[String: Any]] { raw["marks"] as? [[String: Any]] ?? [] }
+    /// boss attempts read from the HUD bars (media.timeline_attempts)
+    private var attempts: [MTSpan] { MT.spans(raw["attempts"], name: "outcome") }
     private var controllers: [MTPoint] {
         var out: [MTPoint] = []
         for c in raw["controllers"] as? [[String: Any]] ?? [] {
@@ -95,6 +97,17 @@ struct MediaTimelineView: View {
                        onTap: { picked = $0 })
                 MTLegend(items: MT.classOrder.filter { c in scenes.contains { $0.name == c } }
                     .map { ($0 == "boss" ? "Boss" : MT.className($0), MT.classColor($0)) })
+                if !attempts.isEmpty {
+                    // the boss attempts on the same axis, right under the scenes: one mark per attempt
+                    MTLane(spans: attempts, from: from, to: to, color: { MT.attemptColor($0.name) },
+                           text: { MT.attemptShort($0) }, caption: { MT.attemptLine($0) })
+                    ForEach(attempts) { a in
+                        HStack(spacing: 8) {
+                            Circle().fill(MT.attemptColor(a.name)).frame(width: 8, height: 8)
+                            Text(MT.attemptLine(a)).font(.caption)
+                        }
+                    }
+                }
                 ForEach(scenes) { s in
                     Button { picked = s } label: {
                         HStack(alignment: .top, spacing: 8) {
@@ -110,7 +123,8 @@ struct MediaTimelineView: View {
             }
         } header: { Text("Scenes") } footer: {
             if !scenes.isEmpty {
-                Text("From the TV's picture every 3 s: the classes come from the picture, the labels from Claude reading keyframes. Tap a scene to see it and correct it; corrections score the classifier.")
+                Text("From the TV's picture (games every second since 12-09, every 3 s before): the classes come from the picture, the labels from Claude reading keyframes. Tap a scene to see it and correct it; corrections score the classifier."
+                     + (attempts.isEmpty ? "" : " Boss attempts are read from the health bars on screen: a death is a fade then the bars back full; with frames seconds apart, quick hits merge into one."))
             }
         }
     }
@@ -419,6 +433,39 @@ enum MT {
         let m = Int((s / 60).rounded())
         if m < 1 { return "\(Int(s)) s" }
         return m < 60 ? "\(m) min" : "\(m / 60) h \(m % 60) min"
+    }
+
+    static func attemptColor(_ o: String) -> Color {
+        switch o {
+        case "win": return .green
+        case "death": return .red
+        default: return .gray
+        }
+    }
+
+    /// on the lane: "#2 ✕ 34 %", "#3 ✓"
+    static func attemptShort(_ a: MTSpan) -> String {
+        let n = num(a.extra["attempt"]).map { "#\(Int($0)) " } ?? ""
+        switch a.name {
+        case "death": return n + (num(a.extra["boss_left"]).map { "✕ \(Int($0)) %" } ?? "✕")
+        case "win": return n + "✓"
+        default: return n + "left"
+        }
+    }
+
+    /// "Attempt 2 · Boss 1 · died with the boss at 34 % · 3 min · 2.1 hits/min"
+    static func attemptLine(_ a: MTSpan) -> String {
+        var t = "Attempt " + (num(a.extra["attempt"]).map { "\(Int($0))" } ?? "?")
+        if let b = a.extra["boss"] as? String { t += " · " + b.prefix(1).uppercased() + b.dropFirst() }
+        switch a.name {
+        case "death": t += num(a.extra["boss_left"]).map { " · died with the boss at \(Int($0)) %" } ?? " · died"
+        case "win": t += " · beat it"
+        default: t += " · left the fight"
+        }
+        t += " · " + dur(a.end.timeIntervalSince(a.start))
+        if let h = num(a.extra["hits_per_min"]) { t += String(format: " · %.1f hits/min", h) }
+        if (a.extra["who"] as? String) == "guest" { t += " · guest" }
+        return t
     }
 
     static func className(_ c: String) -> String {

@@ -204,17 +204,20 @@ extension SharedFace {
         return .offline   // 401 (token), 5xx, timeouts: keep it
     }
 
-    /// Sends the queued doses, oldest first; stops at the first one that can't go now. The number still waiting.
+    /// Sends the queued doses, oldest first; stops at the first one that can't go now. The number still waiting and
+    /// the server's message for the last dose it refused (review #525: e.g. no dose picked), dropped either way.
     @discardableResult
-    static func flushDoses() async -> Int {
+    static func flushDoses() async -> (waiting: Int, refused: String?) {
         var q = queuedDoses
+        var refused: String?
         while let d = q.first {
             switch await sendDose(d) {
-            case .sent, .refused: q.removeFirst()
-            case .offline: queuedDoses = q; return q.count
+            case .sent: q.removeFirst()
+            case .refused(let msg): q.removeFirst(); refused = msg
+            case .offline: queuedDoses = q; return (q.count, refused)
             }
         }
         queuedDoses = []
-        return 0
+        return (0, refused)
     }
 }

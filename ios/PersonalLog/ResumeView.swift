@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// More > Resume: the self-improving resume (phone request #30). The knowledge bank (resume.fact: the pasted resume,
-/// details, answers) feeds a 3-hourly rewrite on the PC (scripts/resume_worker.py) that must beat the current resume on
+/// details, answers) feeds a rewrite every 30 min on the PC (scripts/resume_worker.py) that must beat the current resume on
 /// the per-sentence vector scores (technical / impact / ownership / quantified / concise) and pass an accuracy check
 /// against the bank; what it would need to say more goes to the question bank. RPCs: public.app_resume,
 /// app_resume_add, app_resume_answer. Files (phone request #39): an Overleaf zip / .tex / PDF / photo / .docx goes in

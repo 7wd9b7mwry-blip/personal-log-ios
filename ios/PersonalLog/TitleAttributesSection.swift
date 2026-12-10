@@ -13,6 +13,8 @@ struct TitleAttributesSection: View {
     private var facets: [[String: Any]] { data?["facets"] as? [[String: Any]] ?? [] }
     private var sources: [[String: Any]] { data?["sources"] as? [[String: Any]] ?? [] }
     private var scales: [[String: Any]] { data?["scales"] as? [[String: Any]] ?? [] }
+    /// my boss attempts per boss (media.title_bosses: TV screenshots' HUD bars)
+    private var bosses: [[String: Any]] { data?["bosses"] as? [[String: Any]] ?? [] }
 
     /// scale -> (name, low end, high end)
     static let scaleNames: [String: (String, String, String)] = [
@@ -62,9 +64,12 @@ struct TitleAttributesSection: View {
         Group {
             if data == nil {
                 Section("Attributes") { ProgressView() }
-            } else if !facets.isEmpty || !scales.isEmpty {
+            } else if !facets.isEmpty || !scales.isEmpty || !bosses.isEmpty {
                 Section {
                     if let st = structureLine { Text(st).font(.subheadline) }
+                    ForEach(Array(bosses.enumerated()), id: \.offset) { _, b in
+                        Text(Self.bossLine(b)).font(.subheadline)
+                    }
                     let shownScales = expanded ? scales : scales.filter { Self.mainScales.contains($0["scale"] as? String ?? "") }
                     ForEach(Array(shownScales.enumerated()), id: \.offset) { _, sc in
                         ScaleRow(scale: sc)
@@ -109,6 +114,29 @@ struct TitleAttributesSection: View {
             return "Structure (what reviews say): " + top.joined(separator: ", ")
         }
         return nil
+    }
+
+    /// "Boss 1: beaten on attempt 2 · closest death 67 % left" / "Boss 2: 5 attempts, not beaten yet · closest death 12 % left ·
+    /// getting closer, 4 points a try · hit less each try (-0.3 hits/min)"
+    static func bossLine(_ b: [String: Any]) -> String {
+        func n(_ k: String) -> Double? { (b[k] as? NSNumber)?.doubleValue }
+        let name = (b["boss"] as? String ?? "Boss")
+        var parts: [String] = []
+        let tries = Int(n("attempts") ?? 0)
+        if (b["won"] as? Bool) == true, let w = n("attempts_to_win") {
+            parts.append(w <= 1 ? "beaten first try" : "beaten on attempt \(Int(w))")
+        } else {
+            parts.append("\(tries) attempt\(tries == 1 ? "" : "s"), not beaten yet")
+        }
+        if let best = n("best_left_pct") { parts.append("closest death \(Int(best.rounded())) % left") }
+        if let sl = n("left_slope_pp"), abs(sl) >= 0.5 {
+            parts.append(sl < 0 ? String(format: "getting closer, %.0f points a try", -sl)
+                                : String(format: "further each try (+%.0f points)", sl))
+        }
+        if let h = n("hits_per_min_slope"), abs(h) >= 0.05 {
+            parts.append(String(format: h < 0 ? "hit less each try (%.1f hits/min)" : "hit more each try (+%.1f hits/min)", h))
+        }
+        return name.prefix(1).uppercased() + name.dropFirst() + ": " + parts.joined(separator: " · ")
     }
 
     private var footer: String {

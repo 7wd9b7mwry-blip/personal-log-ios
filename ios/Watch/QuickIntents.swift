@@ -83,11 +83,12 @@ struct LogMedicationIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let name = SharedFace.medicationName
         SharedFace.queuedDoses = SharedFace.queuedDoses + [SharedFace.QueuedDose(name: name, at: Date())]
-        let waiting = await SharedFace.flushDoses()
+        let (waiting, refused) = await SharedFace.flushDoses()
         #if canImport(WatchKit)
-        WKInterfaceDevice.current().play(waiting == 0 ? .success : .retry)
+        WKInterfaceDevice.current().play(refused != nil ? .failure : waiting == 0 ? .success : .retry)
         #endif
         let what = name.isEmpty ? "your dose" : name
+        if let refused { return .result(dialog: "Not logged: \(refused)") }
         if waiting == 0 { return .result(dialog: "Logged \(what)") }
         return .result(dialog: "Saved \(what): sends when online")
     }
