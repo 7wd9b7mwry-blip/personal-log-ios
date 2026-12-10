@@ -67,6 +67,8 @@ struct PersonalLogApp: App {
 struct RootView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var chores = Chores.shared
+    @State private var tab = 0
+    @State private var morePath = NavigationPath()   // a link (a price push) pushes Searches > search > product
 
     var body: some View {
         if store.creds.isComplete {
@@ -83,14 +85,28 @@ struct RootView: View {
     // there that owns a NavigationStack got a second nav bar (an empty "<" bar over the screen's own, 2026-12-06).
     // Here More is one NavigationStack and every screen it opens is pushed onto it: one bar, one back button.
     private var tabs: some View {
-        TabView {
-            LogView().trackScreen("Log").tabItem { Label("Log", systemImage: "square.grid.2x2") }
-            ChoresView().trackScreen("Tasks").tabItem { Label("Tasks", systemImage: "checklist") }
-            NavigationStack { HomeView().entityRoutes() }.trackScreen("Home").tabItem { Label("Home", systemImage: "house") }   // the map and the controls
+        TabView(selection: $tab) {
+            LogView().trackScreen("Log").tabItem { Label("Log", systemImage: "square.grid.2x2") }.tag(0)
+            ChoresView().trackScreen("Tasks").tabItem { Label("Tasks", systemImage: "checklist") }.tag(1)
+            NavigationStack { HomeView().entityRoutes() }.trackScreen("Home").tabItem { Label("Home", systemImage: "house") }.tag(2)   // the map and the controls
             // Report holds the analysis, the media recommendations and the daily news; Food is a category of Log
-            ReportView().trackScreen("Report").tabItem { Label("Report", systemImage: "chart.xyaxis.line") }
-            NavigationStack { MoreView().entityRoutes() }.trackScreen("More").tabItem { Label("More", systemImage: "ellipsis") }
+            ReportView().trackScreen("Report").tabItem { Label("Report", systemImage: "chart.xyaxis.line") }.tag(3)
+            NavigationStack(path: $morePath) { MoreView().entityRoutes() }.trackScreen("More").tabItem { Label("More", systemImage: "ellipsis") }.tag(4)
         }
+        .onChange(of: store.openHunt) { _, _ in openHunt() }
+        .onAppear { openHunt() }
+    }
+
+    /// personallog://hunt/<search>/<candidate>: More > Searches > the search > the product.
+    private func openHunt() {
+        guard let l = store.openHunt else { return }
+        store.openHunt = nil
+        var p = NavigationPath()
+        p.append(MorePage.searches)
+        p.append(HuntLink(search: l.search, candidate: nil))
+        if l.candidate != nil { p.append(l) }
+        morePath = p
+        tab = 4
     }
 }
 
@@ -168,6 +184,7 @@ struct MoreView: View {
         }
         .navigationTitle("More")
         .navigationDestination(for: MorePage.self) { $0.destination }
+        .navigationDestination(for: HuntLink.self) { HuntLinkPage(link: $0) }
         .task { await loadRetired() }
     }
 

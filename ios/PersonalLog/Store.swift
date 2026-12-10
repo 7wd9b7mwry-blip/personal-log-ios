@@ -29,6 +29,7 @@ final class Store: ObservableObject {
     @Published var report: ReportData?             // the latest report's browsable data (Report tab)
     @Published var reportDate: String?
     @Published var reportError: String?
+    @Published var openHunt: HuntLink?             // personallog://hunt/<search>/<candidate> (a price push): RootView opens it
     private var reportId: Int?
     private var catalogAt: Date?   // when app_catalog was last loaded (loadCatalog)
     private var reportFetching = false
@@ -881,6 +882,9 @@ final class Store: ObservableObject {
         case "food-done": message = "Logged in MacroFactor"
         case "food-cancel": message = "MacroFactor logging cancelled"
         case "food-error": message = "The Shortcut failed: is \"\(config.foodShortcut)\" set up?"
+        case "hunt":   // personallog://hunt/<search_id>/<candidate_id>
+            let ids = url.pathComponents.compactMap { Int($0) }
+            if let s = ids.first { openHunt = HuntLink(search: s, candidate: ids.count > 1 ? ids[1] : nil) }
         default: break
         }
     }
