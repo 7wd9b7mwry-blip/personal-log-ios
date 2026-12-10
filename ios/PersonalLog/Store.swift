@@ -30,6 +30,7 @@ final class Store: ObservableObject {
     @Published var reportDate: String?
     @Published var reportError: String?
     @Published var openHunt: HuntLink?             // personallog://hunt/<search>/<candidate> (a price push): RootView opens it
+    @Published var openDecision: DecisionLink?     // personallog://decision/<id>/review (the review-day push): RootView opens it
     private var reportId: Int?
     private var catalogAt: Date?   // when app_catalog was last loaded (loadCatalog)
     private var reportFetching = false
@@ -885,6 +886,10 @@ final class Store: ObservableObject {
         case "hunt":   // personallog://hunt/<search_id>/<candidate_id>
             let ids = url.pathComponents.compactMap { Int($0) }
             if let s = ids.first { openHunt = HuntLink(search: s, candidate: ids.count > 1 ? ids[1] : nil) }
+        case "decision":   // personallog://decision/<id>/review
+            if let d = url.pathComponents.compactMap({ Int($0) }).first {
+                openDecision = DecisionLink(id: d, review: url.pathComponents.contains("review"))
+            }
         default: break
         }
     }

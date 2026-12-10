@@ -19,18 +19,24 @@ enum Dec {
         return d.formatted(.relative(presentation: .named))
     }
 
-    static func calibration(_ c: J) -> String? {
-        guard let n = Hunt.int(c["n_uncertainties"]), n > 0, let b = Hunt.num(c["brier"]) else { return nil }
-        var t = "Your decisions' probabilities so far: Brier " + String(format: "%.2f", b)
-        t += " over \(n) uncertainties in \(Hunt.int(c["n_decisions"]) ?? 0) decisions (0 = perfect, 0.5 = a coin flip on a yes / no)"
+    /// "N reviewed, Brier ..." once 3 decisions are reviewed (the calibration nudge, 2026-12-10); nothing before.
+    static func calibration(_ c: J, reviewed: Int) -> String? {
+        guard reviewed >= 3 else { return nil }
+        var t = "\(reviewed) reviewed"
+        if let n = Hunt.int(c["n_uncertainties"]), n > 0, let b = Hunt.num(c["brier"]) {
+            t += ", Brier " + String(format: "%.2f", b) + " over \(n) uncertainties (0 = perfect, 0.5 = a coin flip on a yes / no)"
+        }
         if let s = Hunt.num(c["satisfaction"]) { t += "; satisfaction " + String(format: "%.1f", s) + " / 5" }
         return t + "."
     }
 
-    /// An option's simulation line: range, P(best), downside, expected dollars and (careful) the certainty equivalent.
-    static func simLine(_ o: J, _ sim: J, _ mc: String?) -> String {
+    /// An option's simulation line: range, P(best), best in N of K models, downside, expected dollars and (careful)
+    /// the certainty equivalent.
+    static func simLine(_ o: J, _ sim: J, _ mc: String?, k: Int) -> String {
         var t = "range " + n0(Hunt.num(sim["lo"])) + "–" + n0(Hunt.num(sim["hi"]))
-        t += " · best in " + pct(Hunt.num(sim["p_best"])) + " · downside " + n0(Hunt.num(sim["downside"]))
+        t += " · best in " + pct(Hunt.num(sim["p_best"]))
+        if k > 1, let n = Hunt.int(o["best_in"]) { t += " · best in \(n) of \(k) models" }
+        t += " · downside " + n0(Hunt.num(sim["downside"]))
         if let mc {
             if let v = (o["money"] as? J)?[mc] { t += " · " + usd(Hunt.num(v)) }
             if let v = (o["ce"] as? J)?[mc] { t += " (for sure: " + usd(Hunt.num(v)) + ")" }
@@ -225,7 +231,7 @@ struct DecisionsView: View {
                     }
                     .onDelete { idx in Task { await delete(idx) } }
                 } footer: {
-                    if let line = Dec.calibration(calib) { Text(line) }
+                    if let line = Dec.calibration(calib, reviewed: items.filter { $0["reviewed"] as? Bool == true }.count) { Text(line) }
                 }
             }
         }
@@ -293,6 +299,7 @@ struct NewDecisionSheet: View {
     @State private var text = ""
     @State private var images: [UIImage] = []
     @State private var sending = false
+    @State private var askWeights = false
     @State private var error: String?
     @FocusState private var focused: Bool
 
@@ -306,6 +313,11 @@ struct NewDecisionSheet: View {
                     ScreenshotPicker(images: $images)
                 } footer: {
                     Text("Say what you're choosing between, what you care about and any deadline. Claude looks up your data (prices the product watch has seen, spending, the PC's numbers, past decisions) and the web, then lists the options, criteria with weights and the uncertainties, each number with a range and its source. Takes a few minutes; you can edit everything after.")
+                }
+                Section {
+                    Toggle("Set the weights myself first", isOn: $askWeights)
+                } footer: {
+                    Text("The AI stops after laying out the criteria and waits for how much each matters to you, before showing any option's value.")
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             }
@@ -327,7 +339,7 @@ struct NewDecisionSheet: View {
         defer { sending = false }
         let shots = images.prefix(4).compactMap { $0.resized(width: 1400).jpegData(compressionQuality: 0.75)?.base64EncodedString() }
         do {
-            _ = try await Hunt.call("app_decision_new", ["text": text, "images": shots], store.creds)
+            _ = try await Hunt.call("app_decision_new", ["text": text, "images": shots, "ask_weights": askWeights], store.creds)
             await onDone()
             dismiss()
         } catch { self.error = APIError.describe(error) }
@@ -336,10 +348,19 @@ struct NewDecisionSheet: View {
 
 // MARK: - One decision
 
+/// A decision to open from a push (personallog://decision/<id>/review): the page, its review sheet open.
+struct DecisionLink: Hashable {
+    let id: Int
+    let review: Bool
+}
+
 struct DecisionView: View {
     @EnvironmentObject var store: Store
     let id: Int
+    var openReview = false
     @State private var d: Dec.J = [:]
+    @State private var draft: [String: Double]?   // weights being tapped (percent per criterion), not saved yet
+    @State private var opened = false
     @State private var error: String?
     @State private var question = ""
     @State private var details = ""
@@ -347,12 +368,24 @@ struct DecisionView: View {
     @State private var reviewing = false
     @State private var busy = false
 
-    private var model: Dec.J { d["model"] as? Dec.J ?? [:] }
+    private var savedModel: Dec.J { d["model"] as? Dec.J ?? [:] }
+    /// The saved model with the weights being tapped: the numbers on the page recompute from it at once.
+    private var model: Dec.J {
+        guard let dw = draft else { return savedModel }
+        var m = savedModel
+        m["criteria"] = (m["criteria"] as? [Dec.J] ?? []).map { c -> Dec.J in
+            var c = c
+            if let k = c["key"] as? String, let w = dw[k] { c["weight"] = w }
+            return c
+        }
+        return m
+    }
     private var results: Dec.J { d["results"] as? Dec.J ?? [:] }
     private var status: String { d["status"] as? String ?? "" }
     private var asks: [Dec.J] { d["asks"] as? [Dec.J] ?? [] }
     private var options: [Dec.J] { model["options"] as? [Dec.J] ?? [] }
-    private var stale: Bool { (Hunt.int(d["results_rev"]) ?? -1) < (Hunt.int(d["rev"]) ?? 0) }
+    private var stale: Bool { draft != nil || (Hunt.int(d["results_rev"]) ?? -1) < (Hunt.int(d["rev"]) ?? 0) }
+    private var setupsK: Int { Hunt.int(results["k"]) ?? 1 }
 
     var body: some View {
         List {
@@ -360,7 +393,9 @@ struct DecisionView: View {
                 summary.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-            if !options.isEmpty { optionsSection }
+            if status == "weights" { weightsSection }
+            if !options.isEmpty && status != "weights" { optionsSection }
+            if !options.isEmpty && status != "weights" { weightsSection }
             if let tor = results["tornado"] as? Dec.J, let rows = tor["rows"] as? [Dec.J], !rows.isEmpty, !stale {
                 Section {
                     ForEach(Array(rows.prefix(8).enumerated()), id: \.offset) { _, r in TornadoRow(r: r, scale: tornadoScale(rows)) }
@@ -384,6 +419,10 @@ struct DecisionView: View {
         .task {
             while !Task.isCancelled {
                 await load()
+                if openReview && !opened, d["chosen_label"] is String {
+                    opened = true
+                    reviewing = true
+                }
                 let waiting = Dec.pending(status) || asks.contains { ["open", "running"].contains($0["status"] as? String ?? "") }
                 try? await Task.sleep(nanoseconds: (waiting ? 3 : 30) * 1_000_000_000)
             }
@@ -407,6 +446,12 @@ struct DecisionView: View {
             }
             notes.append(t)
         }
+        if let ss = results["setups"] as? [Dec.J], ss.count > 1, !stale {
+            var counts: [String: Int] = [:]
+            for x in ss { counts[x["best_label"] as? String ?? "?", default: 0] += 1 }
+            notes.append("\(ss.count) independently built models of this decision: " + counts.sorted { $0.value > $1.value }
+                .map { "\($0.key) best in \($0.value)" }.joined(separator: ", ") + ".")
+        }
         if let l = results["evpi_line"] as? String, !stale { notes.append(l) }
         if let o = results["other_mode"] as? Dec.J, o["disagrees"] as? Bool == true, !stale {
             notes.append((o["mode"] as? String == "careful" ? "Careful with money: " : "Risk-neutral: ")
@@ -425,6 +470,10 @@ struct DecisionView: View {
             st = .failed(e, retry: nil)
         } else { st = .ready }
         let refresh: (() -> Void)? = Dec.pending(status) ? nil : { Task { await redo("") } }
+        if status == "weights" {
+            return AISummaryCard(headline: "Set your weights first: how much each criterion matters to you. The options' values show after.",
+                                 notes: [], status: .ready, onRefresh: nil)
+        }
         return AISummaryCard(headline: stale ? liveHeadline : results["recommendation"] as? String, notes: notes, status: st,
                              onRefresh: refresh)
     }
@@ -462,14 +511,14 @@ struct DecisionView: View {
                                 .foregroundStyle(i == 0 ? Color.accentColor : .primary)
                         }
                         if let sim, !stale {
-                            Text(Dec.simLine(o, sim, mc))
+                            Text(Dec.simLine(o, sim, mc, k: setupsK))
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }
             }
         } header: { Text("Options · expected value (0-100)") } footer: {
-            Text("Expected value = expectimax over the tree with the likely numbers (later choices take their best branch). Range, best in % and downside from \(Hunt.int(results["n_sim"]) ?? 10000) simulations drawing every number from its low–likely–high range. Tap an option for its tree.")
+            Text("Expected value = expectimax over the tree with the likely numbers (later choices take their best branch). Range, best in % and downside from \(Hunt.int(results["n_sim"]) ?? 10000) simulations" + (setupsK > 1 ? " pooled over \(setupsK) independently built models" : "") + ", every number drawn from its range (read as 10th–90th percentiles), the AI's weights drawn around themselves until you set them. Tap an option for its tree.")
         }
     }
 
@@ -512,24 +561,73 @@ struct DecisionView: View {
                 }
             }
             .disabled(busy || Dec.pending(status) || !((model["criteria"] as? [Dec.J]) ?? []).contains { $0["money"] as? Bool == true })
-            let crit = model["criteria"] as? [Dec.J] ?? []
-            let tw = crit.map { Hunt.num($0["weight"]) ?? 0 }.reduce(0, +)
-            ForEach(Array(crit.enumerated()), id: \.offset) { _, c in
-                HStack {
-                    Text(c["label"] as? String ?? "")
-                    if c["money"] as? Bool == true { Image(systemName: "dollarsign.circle").foregroundStyle(.secondary) }
-                    Spacer()
-                    Text("\(Int(((Hunt.num(c["weight"]) ?? 0) / max(tw, 1) * 100).rounded())) %").monospacedDigit().foregroundStyle(.secondary)
-                }
-                .font(.subheadline)
-            }
             ForEach(Array((model["uncertainties"] as? [Dec.J] ?? []).enumerated()), id: \.offset) { _, u in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(u["label"] as? String ?? "").font(.subheadline)
                     Text(Dec.outcomes(u)).font(.caption).foregroundStyle(.secondary)
                 }
             }
-        } header: { Text("Criteria and uncertainties") }
+        } header: { Text("Uncertainties and the model") }
+    }
+
+    /// The criteria weights, first-class: steppers recompute the values above at once (the phone's expectimax);
+    /// "Use these weights" saves them as yours (weights_by "you": the simulations stop treating them as a guess).
+    private var weightsSection: some View {
+        let crit = model["criteria"] as? [Dec.J] ?? []
+        let tw = max(crit.map { Hunt.num($0["weight"]) ?? 0 }.reduce(0, +), 1)
+        let yours = savedModel["weights_by"] as? String == "you"
+        return Section {
+            if let l = results["weights_line"] as? String, !stale, status != "weights" { Text(l).font(.subheadline) }
+            ForEach(Array(crit.enumerated()), id: \.offset) { _, c in
+                let k = c["key"] as? String ?? ""
+                Stepper(onIncrement: { bump(k, 5) }, onDecrement: { bump(k, -5) }) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(c["label"] as? String ?? k)
+                            if c["money"] as? Bool == true { Image(systemName: "dollarsign.circle").foregroundStyle(.secondary) }
+                            Spacer()
+                            Text("\(Int(((Hunt.num(c["weight"]) ?? 0) / tw * 100).rounded())) %").monospacedDigit()
+                                .foregroundStyle(draft?[k] != nil ? Color.accentColor : .secondary)
+                        }
+                        if status == "weights", let w = c["why"] as? String { Text(w).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+            if draft != nil || !yours {
+                HStack {
+                    Button(draft != nil || status == "weights" ? "Use these weights" : "These are right") { Task { await saveWeights() } }
+                        .buttonStyle(.borderless)
+                        .disabled(busy || Dec.pending(status))
+                    Spacer()
+                    if draft != nil { Button("Reset") { draft = nil }.buttonStyle(.borderless) }
+                }
+            }
+        } header: { Text("Your weights") } footer: {
+            Text(yours ? "Your weights: the simulations use them as set."
+                       : "The AI's guess at what matters to you: the simulations treat it as uncertain until you set or confirm it. The values above recompute as you tap.")
+        }
+    }
+
+    /// One criterion's weight +- 5 points, the others rescaled to fill the rest (percent of the total).
+    private func bump(_ k: String, _ step: Double) {
+        let crit = model["criteria"] as? [Dec.J] ?? []
+        let tw = max(crit.map { Hunt.num($0["weight"]) ?? 0 }.reduce(0, +), 1)
+        var w: [String: Double] = [:]
+        for c in crit { if let ck = c["key"] as? String { w[ck] = (Hunt.num(c["weight"]) ?? 0) / tw * 100 } }
+        let t = min(100, max(0, (w[k] ?? 0) + step))
+        let rest = w.filter { $0.key != k }.values.reduce(0, +)
+        for key in w.keys where key != k {
+            w[key] = rest > 0 ? (w[key] ?? 0) / rest * (100 - t) : (100 - t) / Double(max(w.count - 1, 1))
+        }
+        w[k] = t
+        draft = w
+    }
+
+    private func saveWeights() async {
+        var m = model
+        m["weights_by"] = "you"
+        await run("app_decision_save", ["id": id, "model": m, "note": "weights set"])
+        if error == nil { draft = nil }
     }
 
     @ViewBuilder private var questionsSection: some View {
@@ -623,12 +721,19 @@ struct DecisionView: View {
         let asm = model["assumptions"] as? [Dec.J] ?? []
         let used = model["data_used"] as? [String] ?? []
         let web = model["web_sources"] as? [String] ?? []
-        if !asm.isEmpty || !used.isEmpty || !web.isEmpty {
+        let critic = (model["critic"] as? Dec.J)?["changes"] as? [String] ?? []
+        if !asm.isEmpty || !used.isEmpty || !web.isEmpty || !critic.isEmpty {
             Section {
                 ForEach(Array(asm.enumerated()), id: \.offset) { _, a in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(a["text"] as? String ?? "").font(.subheadline)
                         if let s = a["source"] as? String { Text(s).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+                if !critic.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("A second model's review added / changed").font(.caption.bold())
+                        ForEach(Array(critic.enumerated()), id: \.offset) { _, c in Text("• " + c).font(.caption) }
                     }
                 }
                 if !used.isEmpty { Text("From your data: " + used.joined(separator: "; ")).font(.caption).foregroundStyle(.secondary) }
@@ -921,6 +1026,7 @@ struct DecisionEditView: View {
         guard c.indices.contains(i) else { return }
         c[i][f] = v
         model["criteria"] = c
+        if f == "weight" { model["weights_by"] = "you" }
     }
 
     private func setOpt(_ i: Int, _ label: String) {

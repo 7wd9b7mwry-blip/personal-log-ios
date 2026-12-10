@@ -129,7 +129,7 @@ struct HuntCandidateLoader: View {
             do {
                 let d = try await Hunt.call("app_hunt", ["id": link.search, "show": show], store.creds) as? [String: Any]
                 product = (d?["search"] as? [String: Any])?["kind"] as? String == "product"
-                let list = d?["candidates"] as? [[String: Any]] ?? []
+                let list = (d?["candidates"] as? [[String: Any]] ?? []) + (d?["unchecked"] as? [[String: Any]] ?? [])
                 if let c = list.first(where: { Hunt.int($0["id"]) == link.candidate }) {
                     candidate = c
                     done = true
@@ -671,10 +671,13 @@ struct HuntView: View {
     @State private var error: String?
     @State private var sheet: String?   // "link" | "settings"
     @State private var msg: String?
+    @State private var showUnchecked = false
 
     private var search: [String: Any] { data["search"] as? [String: Any] ?? [:] }
     private var criteria: [[String: Any]] { data["criteria"] as? [[String: Any]] ?? [] }
     private var candidates: [[String: Any]] { data["candidates"] as? [[String: Any]] ?? [] }
+    /// A must-have not scored yet (hunt.ranked.unchecked): kept out of the ranking, likeliest to pass first.
+    private var unchecked: [[String: Any]] { data["unchecked"] as? [[String: Any]] ?? [] }
     private var runs: [[String: Any]] { data["runs"] as? [[String: Any]] ?? [] }
     private var overallBar: Int {
         Hunt.int(((search["params"] as? [String: Any])?["good_enough"] as? [String: Any])?["overall"]) ?? 65
@@ -736,6 +739,17 @@ struct HuntView: View {
                     NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product") { await load() } } label: { row(i + 1, c) }
                 }
             }
+            if let n = Hunt.int(data["unchecked_n"]), n > 0 {
+                Section {
+                    DisclosureGroup("Not checked yet (\(n))", isExpanded: $showUnchecked) {
+                        ForEach(Array(unchecked.enumerated()), id: \.offset) { i, c in
+                            NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product") { await load() } } label: { row(i + 1, c) }
+                        }
+                    }
+                } footer: {
+                    Text("A must-have isn't scored yet, so these don't rank, count as good enough or join a group plan. Checked a few a run, likeliest first.")
+                }
+            }
             if search["kind"] as? String == "product", let sites = data["sites"] as? [[String: Any]], !sites.isEmpty {
                 Section {
                     NavigationLink { HuntStoresPage(sites: sites) } label: {
@@ -795,6 +809,8 @@ struct HuntView: View {
         let cheap = show == "cheap"
         let failing = cheap && (good?["ok"] as? Bool) == false
         let unverified = (good?["unverified"] as? Bool) == true
+        let claimed = (c["claimed"] as? Bool) == true   // a must-have passed on the listing's own word only
+        let isUnchecked = (c["unchecked"] as? Bool) == true
         return HStack(alignment: .top, spacing: 8) {
             Text("\(rank)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
             VStack(alignment: .leading, spacing: 2) {
@@ -824,6 +840,10 @@ struct HuntView: View {
                         Text(l).foregroundStyle(Hunt.dealColor(l))
                     }
                     if c["status"] as? String == "shortlist" { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                    if claimed { Text("Claimed").bold().foregroundStyle(.orange) }
+                    if isUnchecked, let t = (attrs["_triage"] as? [String: Any])?["verdict"] as? String, t == "likely" {
+                        Text("title fits")
+                    }
                     if !failing, scored < total { Text("\(scored)/\(total) scored") }
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -954,6 +974,7 @@ struct HuntCandidatePage: View {
                         HStack {
                             Text(s["label"] as? String ?? "").font(.subheadline.bold())
                             if (s["unsourced"] as? Bool) == true { Text("unverified").font(.caption2.bold()).foregroundStyle(.orange) }
+                            else if s["evidence"] as? String == "listing" { Text("listing only").font(.caption2.bold()).foregroundStyle(.orange) }
                             Spacer()
                             HuntChip(v: Hunt.num(s["score"]))
                         }

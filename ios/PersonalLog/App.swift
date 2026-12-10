@@ -94,7 +94,8 @@ struct RootView: View {
             NavigationStack(path: $morePath) { MoreView().entityRoutes() }.trackScreen("More").tabItem { Label("More", systemImage: "ellipsis") }.tag(4)
         }
         .onChange(of: store.openHunt) { _, _ in openHunt() }
-        .onAppear { openHunt() }
+        .onChange(of: store.openDecision) { _, _ in openDecision() }
+        .onAppear { openHunt(); openDecision() }
     }
 
     /// personallog://hunt/<search>/<candidate>: More > Searches > the search > the product.
@@ -105,6 +106,17 @@ struct RootView: View {
         p.append(MorePage.searches)
         p.append(HuntLink(search: l.search, candidate: nil))
         if l.candidate != nil { p.append(l) }
+        morePath = p
+        tab = 4
+    }
+
+    /// personallog://decision/<id>/review: More > Searches > Decisions > the decision, its "How did it go?" open.
+    private func openDecision() {
+        guard let l = store.openDecision else { return }
+        store.openDecision = nil
+        var p = NavigationPath()
+        p.append(MorePage.searches)
+        p.append(l)
         morePath = p
         tab = 4
     }
@@ -185,6 +197,7 @@ struct MoreView: View {
         .navigationTitle("More")
         .navigationDestination(for: MorePage.self) { $0.destination }
         .navigationDestination(for: HuntLink.self) { HuntLinkPage(link: $0) }
+        .navigationDestination(for: DecisionLink.self) { DecisionView(id: $0.id, openReview: $0.review) }
         .task { await loadRetired() }
     }
 

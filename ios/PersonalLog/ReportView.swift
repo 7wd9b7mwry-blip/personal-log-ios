@@ -432,6 +432,12 @@ struct SectionAsk: View {
                 if let r = a.remember { rememberButton(r) }
             } else if let e = qa.error {
                 Muted(text: e)
+                if let i = thread.firstIndex(where: { $0.id == qa.id }) {
+                    Button { retry(i) } label: {
+                        Label("Try again", systemImage: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
+                    }
+                    .buttonStyle(.borderless).disabled(busy)
+                }
             } else {
                 HStack(spacing: 8) { ProgressView(); Muted(text: "Thinking… (about half a minute)") }
             }
@@ -505,17 +511,41 @@ struct SectionAsk: View {
         wait(question, earlier: earlier, idx: thread.count - 1, first: false)
     }
 
+    /// "Try again" on a failed question: asks again; the server returns the stored answer when it already has one
+    /// (2026-12-10: the phone lost its connection mid-wait while the PC had answered in 45 s).
+    private func retry(_ idx: Int) {
+        guard thread.indices.contains(idx), !busy else { return }
+        let earlier = thread[..<idx].compactMap { qa in qa.answer?.answer.map { (qa.question, LinkedText.plain($0)) } }
+        thread[idx].error = nil
+        wait(thread[idx].question, earlier: Array(earlier), idx: idx, first: false)
+    }
+
+    /// One call, retried through short network drops (lost connection, timeout, offline) for about half a minute.
+    private func askRetrying(_ question: String, earlier: [(String, String)], cachedOnly: Bool) async throws -> AskAnswer {
+        var tries = 0
+        while true {
+            do {
+                return try await store.ask(page, section: section.title, question: question, thread: earlier,
+                                           cachedOnly: cachedOnly, item: item)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch is URLError where tries < 6 {
+                tries += 1
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+    }
+
     /// Asks (first: false) or only checks for the stored answer (first: nil, a question asked before), then waits.
     private func wait(_ question: String, earlier: [(String, String)], idx: Int, first: Bool?) {
         Task {
             do {
-                var a = try await store.ask(page, section: section.title, question: question, thread: earlier,
-                                            cachedOnly: first == nil, item: item)
+                var a = try await askRetrying(question, earlier: earlier, cachedOnly: first == nil)
                 if first == nil, !a.ready { a.pending = true }
                 for _ in 0..<80 where !a.ready {   // up to about 4 minutes
                     if a.queued != true && a.pending != true && a.none != true { break }
                     try await Task.sleep(nanoseconds: 3_000_000_000)
-                    a = try await store.ask(page, section: section.title, question: question, thread: earlier, cachedOnly: true, item: item)
+                    a = try await askRetrying(question, earlier: earlier, cachedOnly: true)
                     if !a.ready && a.pending != true && a.error != nil { break }
                 }
                 if a.ready {
