@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 /// More > Searches (phone request #111): searches that find new candidates on a schedule (apartments first, products
 /// next) and rank them by criteria you set, each candidate scored once per criterion (scripts/hunt_worker.py). The
@@ -92,6 +93,12 @@ struct SearchesView: View {
             }
             if let t = top?["title"] as? String {
                 HStack(spacing: 6) { HuntChip(v: Hunt.num(top?["total"])); Text(t).font(.caption).lineLimit(1) }
+                if let p = Hunt.money(top?["price"]), let st = top?["store"] as? String {
+                    Text("\(p) at \(st)" + ((top?["label"] as? String).map { " · \($0)" } ?? "")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let a = Hunt.int(s["alerts"]), a > 0 {
+                Label("\(a) at a target / new low", systemImage: "bell.fill").font(.caption.bold()).foregroundStyle(.green)
             }
             Text("\(Hunt.int(s["candidates"]) ?? 0) candidates · \(Hunt.int(s["shortlist"]) ?? 0) shortlisted")
                 .font(.caption).foregroundStyle(.secondary)
@@ -160,7 +167,15 @@ struct HuntView: View {
                           options: [("open", "Ranked"), ("shortlist", "Shortlist"), ("dismissed", "Dismissed (\(Hunt.int(data["dismissed"]) ?? 0))")])
                 if candidates.isEmpty { Text("Nothing here yet.").foregroundStyle(.secondary) }
                 ForEach(Array(candidates.enumerated()), id: \.offset) { i, c in
-                    NavigationLink { HuntCandidatePage(candidate: c) { await load() } } label: { row(i + 1, c) }
+                    NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product") { await load() } } label: { row(i + 1, c) }
+                }
+            }
+            if search["kind"] as? String == "product", let sites = data["sites"] as? [[String: Any]], !sites.isEmpty {
+                Section {
+                    NavigationLink { HuntStoresPage(sites: sites) } label: {
+                        let blocked = sites.filter { Hunt.date($0["blocked_until"]).map { $0 > Date() } ?? false }.count
+                        LabeledContent("Stores read directly", value: blocked > 0 ? "\(sites.count - blocked) ok · \(blocked) blocked" : "\(sites.count) ok")
+                    }
                 }
             }
             Section {
@@ -196,6 +211,13 @@ struct HuntView: View {
                 Text(c["title"] as? String ?? "").font(.subheadline).lineLimit(2).strikethrough(excluded)
                 HStack(spacing: 6) {
                     if let p = Hunt.money(c["price"]) { Text(p) }
+                    if let pr = (c["attrs"] as? [String: Any])?["_price"] as? [String: Any] {
+                        // the product watch: best offer's store, how many stores, its price vs its own history
+                        if let st = pr["store"] as? String { Text(st).lineLimit(1) }
+                        if let n = Hunt.int(pr["stores"]), n > 1 { Text("\(n) stores") }
+                        if let l = pr["label"] as? String, l != "typical price" { Text(l).foregroundStyle(Hunt.dealColor(l)) }
+                    }
+                    if (c["attrs"] as? [String: Any])?["_alert"] != nil { Image(systemName: "bell.fill").foregroundStyle(.green) }
                     if let v = (c["attrs"] as? [String: Any])?["_value"] as? [String: Any], let l = v["label"] as? String,
                        v["partial"] as? Bool != true, l == "great value" || l == "good value" {
                         Text(l).foregroundStyle(Hunt.dealColor(l))
@@ -273,6 +295,7 @@ struct HuntTimingPage: View {
 struct HuntCandidatePage: View {
     @EnvironmentObject var store: Store
     let candidate: [String: Any]
+    var product = false
     let changed: () async -> Void
     @State private var status = ""
     @State private var note = ""
@@ -282,6 +305,7 @@ struct HuntCandidatePage: View {
     var body: some View {
         let c = candidate
         List {
+            if product { HuntProductSections(candidate: c) }
             Section {
                 HStack(alignment: .firstTextBaseline) {
                     Text(c["title"] as? String ?? "").font(.headline)
@@ -343,7 +367,7 @@ struct HuntCandidatePage: View {
                 if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             }
         }
-        .navigationTitle("Candidate")
+        .navigationTitle(product ? "Product" : "Candidate")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if status.isEmpty { status = c["status"] as? String ?? "new"; note = c["feedback"] as? String ?? "" }
@@ -567,6 +591,7 @@ struct HuntSettingsSheet: View {
     @State private var brief = ""
     @State private var area = ""
     @State private var maxPrice = ""
+    @State private var target = ""
     @State private var sites = ""
     @State private var everyH = 12
     @State private var active = true
@@ -588,6 +613,10 @@ struct HuntSettingsSheet: View {
                 Section {
                     TextField(kind == "apartment" ? "Area" : "Where / which kind", text: $area)
                     TextField("Max price", text: $maxPrice).keyboardType(.numberPad)
+                    if kind == "product" {
+                        TextField("Target price (a push when a product past the must-haves reaches it)", text: $target, axis: .vertical)
+                            .keyboardType(.decimalPad)
+                    }
                     TextField("Sites to look on first (comma-separated, e.g. amazon.com)", text: $sites).textInputAutocapitalization(.never)
                     Stepper("Runs every \(everyH) h", value: $everyH, in: 1...168)
                     Toggle("Active", isOn: $active)
@@ -613,6 +642,7 @@ struct HuntSettingsSheet: View {
         let p = s["params"] as? [String: Any] ?? [:]
         area = p["area"] as? String ?? ""
         maxPrice = Hunt.num(p["max_price"]).map { String(Int($0)) } ?? ""
+        target = Hunt.num(p["target_price"]).map { String(format: "%g", $0) } ?? ""
         sites = (p["sites"] as? [String] ?? []).joined(separator: ", ")
         everyH = Hunt.int(s["every_h"]) ?? 12
         active = s["active"] as? Bool ?? true
@@ -620,7 +650,8 @@ struct HuntSettingsSheet: View {
 
     private func save() async {
         var params = search?["params"] as? [String: Any] ?? [:]
-        params["area"] = nil; params["max_price"] = nil; params["sites"] = nil
+        params["area"] = nil; params["max_price"] = nil; params["sites"] = nil; params["target_price"] = nil
+        if let t = Double(target), kind == "product" { params["target_price"] = t }
         if !area.isEmpty { params["area"] = area }
         if let m = Double(maxPrice) { params["max_price"] = m }
         let list = sites.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -631,5 +662,218 @@ struct HuntSettingsSheet: View {
             _ = try await Hunt.call("app_hunt_save", p, store.creds)
             await done(); dismiss()
         } catch { self.error = APIError.describe(error) }
+    }
+}
+
+/// A product of a product search (the product watch, 2026-12-09; idea #437): the AI's verdict first, then its best
+/// offer against its price history (now / lowest seen / typical, the lowest price across stores per day), the price
+/// you're waiting for (a push when an in-stock offer reaches it), and every store's offer. RPC app_hunt_offers.
+struct HuntProductSections: View {
+    @EnvironmentObject var store: Store
+    let candidate: [String: Any]
+    @State private var offers: [[String: Any]] = []
+    @State private var history: [(Date, Double)] = []
+    @State private var alerts: [[String: Any]] = []
+    @State private var target = ""
+    @State private var saved = false
+    @State private var loaded = false
+    @State private var error: String?
+    @State private var sel: Date?
+
+    private var attrs: [String: Any] { candidate["attrs"] as? [String: Any] ?? [:] }
+    private var price: [String: Any] { attrs["_price"] as? [String: Any] ?? [:] }
+
+    var body: some View {
+        Section {
+            AISummaryCard(headline: attrs["_verdict"] as? String, notes: dealNotes,
+                          status: attrs["_verdict"] == nil ? .working("The AI writes this when it first scores the product (a few products a run).") : .ready)
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
+        .task { await load() }
+        Section("Price") {
+            if let now = Hunt.num(price["now"]) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(Hunt.money(now) ?? "").font(.title2.bold().monospacedDigit())
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("at \(price["store"] as? String ?? "")").font(.subheadline)
+                        if let cnd = price["condition"] as? String, cnd != "new" { Text(cnd).font(.caption).foregroundStyle(.orange) }
+                    }
+                    Spacer()
+                    if let l = price["label"] as? String { Text(l).font(.subheadline.bold()).foregroundStyle(Hunt.dealColor(l)) }
+                }
+                HStack {
+                    stat("Lowest seen", price["low"])
+                    stat("Typical (30 d)", price["typical"])
+                    if let n = price["next"] as? [String: Any] { stat("Next store", n["price"], sub: n["store"] as? String) }
+                }
+            } else {
+                Text("No current offer in stock.").foregroundStyle(.secondary)
+            }
+            if history.count >= 2 {
+                chart
+            } else {
+                Text("The price history builds up from here: one point a run per store.").font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                TextField("Target price", text: $target).keyboardType(.decimalPad)
+                Button(saved ? "Saved" : "Watch") { Task { await saveTarget() } }.buttonStyle(.bordered)
+            }
+            Text("A push when an in-stock offer reaches it (once per drop); a new low 10% under typical also pushes for shortlisted, watched and top-3 products.")
+                .font(.caption2).foregroundStyle(.secondary)
+            if let e = error { Text(e).font(.footnote).foregroundStyle(.red) }
+        }
+        Section("Offers (\(offers.count))") {
+            if offers.isEmpty { Text(loaded ? "No offers." : "Loading…").foregroundStyle(.secondary) }
+            ForEach(Array(offers.enumerated()), id: \.offset) { _, o in offerRow(o) }
+        }
+        if !alerts.isEmpty {
+            Section("Alerts") {
+                ForEach(Array(alerts.enumerated()), id: \.offset) { _, a in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(a["message"] as? String ?? "").font(.caption)
+                        Text((Hunt.date(a["at"])?.formatted(.dateTime.month().day().hour().minute()) ?? "")
+                             + ((a["sent"] as? Bool) == true ? " · sent" : " · waiting (quiet hours)"))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Plain numbers under the verdict: where the price stands against its history and the other stores.
+    private var dealNotes: [String] {
+        var n: [String] = []
+        if let now = Hunt.num(price["now"]), let st = price["store"] as? String {
+            var t = "Best offer \(Hunt.money(now) ?? "") at \(st)"
+            if let pct = Hunt.num(price["pct"]), let ty = Hunt.money(price["typical"]) {
+                t += String(format: ", %+.0f%% vs its typical ", pct) + ty
+            }
+            if let x = price["next"] as? [String: Any], let np = Hunt.num(x["price"]), np > now {
+                t += "; \(Hunt.money(np - now) ?? "") under \(x["store"] as? String ?? "the next store")"
+            }
+            n.append(t + ".")
+        }
+        if let a = attrs["_alert"] as? [String: Any], let p = Hunt.money(a["price"]) {
+            n.append((a["why"] as? String == "target" ? "At your target: " : "New low: ") + p + ".")
+        }
+        return n
+    }
+
+    private func stat(_ label: String, _ v: Any?, sub: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(Hunt.money(v) ?? "–").font(.subheadline.monospacedDigit())
+            if let sub { Text(sub).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Lowest price across stores per day (one series, the target as a dashed rule); scrub for a day's price.
+    private var chart: some View {
+        let t = Double(target)
+        let picked = sel.flatMap { d in history.min { abs($0.0.timeIntervalSince(d)) < abs($1.0.timeIntervalSince(d)) } }
+        return Chart {
+            ForEach(Array(history.enumerated()), id: \.offset) { _, h in
+                LineMark(x: .value("Day", h.0, unit: .day), y: .value("Lowest", h.1))
+                    .lineStyle(StrokeStyle(lineWidth: 2)).interpolationMethod(.stepEnd).foregroundStyle(Theme.accent)
+            }
+            if let t {
+                RuleMark(y: .value("Target", t)).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3])).foregroundStyle(.secondary)
+                    .annotation(position: .top, alignment: .leading) { Text("target").font(.caption2).foregroundStyle(.secondary) }
+            }
+            if let p = picked {
+                PointMark(x: .value("Day", p.0, unit: .day), y: .value("Lowest", p.1)).symbolSize(60).foregroundStyle(Theme.accent)
+                    .annotation(position: .top) {
+                        Text("\(p.0.formatted(.dateTime.month().day())): \(Hunt.money(p.1) ?? "")").font(.caption2.monospacedDigit())
+                    }
+            }
+        }
+        .chartYScale(domain: .automatic(includesZero: false))
+        .chartXSelection(value: $sel)
+        .frame(height: 150)
+    }
+
+    private func offerRow(_ o: [String: Any]) -> some View {
+        let open = o["status"] as? String == "open"
+        let out = (o["in_stock"] as? Bool) == false
+        let row = VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(o["store"] as? String ?? "").font(.subheadline.bold())
+                if let cnd = o["condition"] as? String, cnd != "new" { Text(cnd).font(.caption).foregroundStyle(.orange) }
+                Spacer()
+                Text(Hunt.money(o["price"]) ?? "–").font(.subheadline.monospacedDigit()).strikethrough(out)
+            }
+            Text(o["title"] as? String ?? "").font(.caption).lineLimit(2)
+            HStack(spacing: 6) {
+                if out { Text("out of stock") }
+                if let posted = Hunt.date(o["posted"]) { Text("deal posted \(posted.formatted(.dateTime.month().day().year()))") }
+                if let v = Hunt.int(o["votes"]) { Text("\(v) votes") }
+                if let r = Hunt.num(o["rating"]), r > 0 { Text(String(format: "%.1f★", r) + (Hunt.int(o["rating_count"]).map { " (\($0))" } ?? "")) }
+                if let lo = Hunt.num(o["low"]), let p = Hunt.num(o["price"]), lo < p { Text("low \(Hunt.money(lo) ?? "")") }
+                if !open { Text("set aside") }
+            }
+            .font(.caption2).foregroundStyle(.secondary)
+            if let tr = Hunt.num(o["trust"]), tr < 60, let why = o["trust_reason"] as? String {
+                Text("Trust \(Int(tr)): \(why)").font(.caption2).foregroundStyle(.orange)
+            }
+        }
+        return Group {
+            if let u = (o["url"] as? String).flatMap(URL.init(string:)) {
+                Link(destination: u) { row }.foregroundStyle(.primary)
+            } else {
+                row
+            }
+        }
+        .opacity(open ? 1 : 0.5)
+    }
+
+    private func load() async {
+        if target.isEmpty { target = Hunt.num(candidate["target_price"]).map { String(format: "%g", $0) } ?? "" }
+        do {
+            let d = try await Hunt.call("app_hunt_offers", ["id": Hunt.int(candidate["id"]) ?? 0], store.creds) as? [String: Any]
+            offers = d?["offers"] as? [[String: Any]] ?? []
+            alerts = d?["alerts"] as? [[String: Any]] ?? []
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd"
+            history = (d?["history"] as? [[String: Any]] ?? []).compactMap { h in
+                guard let day = (h["day"] as? String).flatMap(f.date(from:)), let v = Hunt.num(h["low"]) else { return nil }
+                return (day, v)
+            }
+            loaded = true
+        } catch { self.error = APIError.describe(error) }
+    }
+
+    private func saveTarget() async {
+        do {
+            let v: Any = Double(target) ?? NSNull()
+            _ = try await Hunt.call("app_hunt_candidate", ["id": Hunt.int(candidate["id"]) ?? 0, "target_price": v], store.creds)
+            saved = true
+        } catch { self.error = APIError.describe(error) }
+    }
+}
+
+/// Which stores the PC reads directly, when each last worked, and the blocked ones (skipped for a day; web search
+/// covers them).
+struct HuntStoresPage: View {
+    let sites: [[String: Any]]
+
+    var body: some View {
+        List {
+            ForEach(Array(sites.enumerated()), id: \.offset) { _, s in
+                let blocked = Hunt.date(s["blocked_until"]).map { $0 > Date() } ?? false
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(s["site"] as? String ?? "").font(.subheadline.bold())
+                        Spacer()
+                        Text(blocked ? "blocked" : "ok").font(.caption.bold()).foregroundStyle(blocked ? .orange : .green)
+                    }
+                    if let ok = Hunt.date(s["ok_at"]) {
+                        Text("Last read \(ok.formatted(.dateTime.month().day().hour().minute())) · \(Hunt.int(s["last_count"]) ?? 0) listings").font(.caption)
+                    }
+                    if blocked, let e = s["last_error"] as? String { Text(e).font(.caption2).foregroundStyle(.secondary) }
+                }
+            }
+        }
+        .navigationTitle("Stores")
     }
 }
