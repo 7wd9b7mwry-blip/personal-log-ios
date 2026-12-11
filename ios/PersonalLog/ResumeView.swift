@@ -63,8 +63,10 @@ final class ResumeModel: ObservableObject {
                            ("quantified", "Quantified"), ("concise", "Concise")]
     static let reviewNames = [("technical", "Technical"), ("complexity", "Complexity"), ("impact", "Impact"),
                               ("ownership", "Ownership"), ("clarity", "Clarity"), ("accuracy", "Accuracy")]
-    /// Whole-document scores from the typeset page (phone request #88), in the review's aspects.
-    static let docNames = [("space", "Uses space"), ("clean", "Clean & simple"), ("fit", "Specialty fit")]
+    /// Whole-document scores from the typeset page (phone request #88), in the review's aspects; level / breadth of
+    /// experience rate the body of work as a whole (phone request #211).
+    static let docNames = [("space", "Uses space"), ("clean", "Clean & simple"), ("fit", "Specialty fit"),
+                           ("level", "Level of experience"), ("breadth", "Breadth of experience")]
 
     /// text -> scores, from a version's scores (vector) and review (AI rubric) JSON.
     static func sentenceMap(_ scores: Any?, _ review: Any?) -> [String: Sentence] {
