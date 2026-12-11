@@ -188,7 +188,11 @@ final class HealthSync {
         if !force, let l = lastRun, Date().timeIntervalSince(l) < 15 * 60 { return }
         running = true
         runStarted = Date()
-        defer { running = false }
+        // a run started by a background delivery was suspended mid-upload and failed on resume as "took too long"
+        // (12-11 01:17 start -> 01:22 timeout at day 12-09, every run unfinished so the backfill never completed,
+        // #171): iOS's extra background time keeps it going; when that runs out the result says so
+        let hold = BackgroundHold("Health sync")
+        defer { running = false; hold.end() }
         // what the server sees of each run (applewatch.client_seen 'phone_health_start' / 'phone_health_result'):
         // nothing reached the database after 12-06 14:46 and a failure only showed in Settings (#60)
         let unfinished = stage
@@ -216,9 +220,12 @@ final class HealthSync {
             var from = backfilled ? cal.date(byAdding: .day, value: -1, to: today)!
                                   : max(doneThrough ?? .distantPast, cal.date(byAdding: .day, value: -21, to: today)!)
             var sent: [String] = []
-            while from < Date() {
+            // one 'now' for the loop: with Date() each time, the last pass was a sub-second window (from = to at the
+            // payload's seconds) that app_health_workouts rejected, failing every run from 12-07 (#171)
+            let now = Date()
+            while from < now {
                 stage = "day " + Self.fmt.string(from: from)
-                let to = min(cal.date(byAdding: .day, value: backfilled ? 2 : 1, to: from)!, Date())
+                let to = min(cal.date(byAdding: .day, value: backfilled ? 2 : 1, to: from)!, now)
                 var metrics = try await payload(from, to)
                 metrics += await watchPayload(from, to)
                 if !metrics.isEmpty {
@@ -260,7 +267,7 @@ final class HealthSync {
             await report(creds, "phone_health_result", ["ok": true, "result": lastResult ?? ""])
         } catch {
             lastResult = "failed: \(error.localizedDescription) · " + Date().formatted(date: .omitted, time: .shortened)
-            await report(creds, "phone_health_result", ["ok": false, "stage": stage ?? "",
+            await report(creds, "phone_health_result", ["ok": false, "stage": stage ?? "", "bg_expired": hold.expired,
                                                         "error": String(APIError.describe(error).prefix(300))])
         }
         stage = nil
@@ -678,6 +685,26 @@ final class HealthSync {
         case .other: return "other"
         default: return "type_\(t.rawValue)"
         }
+    }
+}
+
+/// iOS background time for one run (UIApplication.beginBackgroundTask): ended once, by the run or by iOS's expiry
+@MainActor
+private final class BackgroundHold {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+    private(set) var expired = false
+    init(_ name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.expired = true
+                self?.end()
+            }
+        }
+    }
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 
