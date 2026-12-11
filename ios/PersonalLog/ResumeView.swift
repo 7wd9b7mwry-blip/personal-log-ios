@@ -63,10 +63,10 @@ final class ResumeModel: ObservableObject {
                            ("quantified", "Quantified"), ("concise", "Concise")]
     static let reviewNames = [("technical", "Technical"), ("complexity", "Complexity"), ("impact", "Impact"),
                               ("ownership", "Ownership"), ("clarity", "Clarity"), ("accuracy", "Accuracy")]
-    /// Whole-document scores from the typeset page (phone request #88), in the review's aspects; level / breadth of
-    /// experience rate the body of work as a whole (phone request #211).
-    static let docNames = [("space", "Uses space"), ("clean", "Clean & simple"), ("fit", "Specialty fit"),
-                           ("level", "Level of experience"), ("breadth", "Breadth of experience")]
+    /// Whole-document scores (phone request #88), in the review's aspects; level / breadth of experience and competence
+    /// rate the body of work as a whole, clean & simple dropped (phone request #211).
+    static let docNames = [("space", "Uses space"), ("fit", "Specialty fit"), ("level", "Level of experience"),
+                           ("breadth", "Breadth of experience"), ("competence", "Level of competence")]
 
     /// text -> scores, from a version's scores (vector) and review (AI rubric) JSON.
     static func sentenceMap(_ scores: Any?, _ review: Any?) -> [String: Sentence] {
@@ -783,7 +783,7 @@ struct ResumeReviewSection: View {
                 }
             }
         } header: { Text("AI review") } footer: {
-            Text("A separate model rates each claim 0-100 on the attribute itself (technical depth, complexity of the problem, impact, ownership, clarity, technical accuracy: only clearly wrong details cost), as a hiring manager would, with a line of feedback; from the typeset page it rates the whole resume on using its space and on being clean & simple (not too compact). Degree lines and skill lists count for clarity and accuracy only.")
+            Text("A separate model rates each claim 0-100 on the attribute itself (technical depth, complexity of the problem, impact, ownership, clarity, technical accuracy: only clearly wrong details cost), as a hiring manager would, with a line of feedback; it rates the whole resume on using its space (every detail adds value), level of experience, breadth of experience (how many distinct contributions are each impactful and technically complex) and level of competence. Degree lines and skill lists count for clarity and accuracy only.")
         }
     }
 }
