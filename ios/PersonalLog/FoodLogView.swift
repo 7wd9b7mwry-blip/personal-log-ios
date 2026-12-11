@@ -155,6 +155,9 @@ struct DayPicker: View {
             Button { step(1) } label: { Image(systemName: "chevron.right") }
                 .disabled(day >= LogDay.today())
         }
+        // in a List row the default style makes the whole row one tap target that fires both chevrons (back then
+        // forward cancel out, so › did nothing on a past day): borderless buttons only take their own taps (#210)
+        .buttonStyle(.borderless)
     }
 
     private func step(_ n: Int) {
