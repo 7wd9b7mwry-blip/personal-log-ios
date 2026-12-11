@@ -177,11 +177,14 @@ final class ResumeModel: ObservableObject {
         loaded = true
     }
 
-    /// Uploads files one by one (app_resume_upload); the PC reads them within ~10 minutes.
-    func upload(_ files: [PickedFile], _ creds: Credentials) async -> Bool {
+    /// Uploads files one by one (app_resume_upload); the PC reads them within ~10 minutes. kind "detail": a file for
+    /// the knowledge bank (read in as a detail, never the resume / template; phone request #215).
+    func upload(_ files: [PickedFile], _ creds: Credentials, kind: String = "resume") async -> Bool {
         do {
             for f in files {
-                _ = try await API(creds: creds).rpc("app_resume_upload", json: ["p": f.payload])
+                var p = f.payload
+                p["kind"] = kind
+                _ = try await API(creds: creds).rpc("app_resume_upload", json: ["p": p])
             }
             await load(creds)
             return true
@@ -322,14 +325,18 @@ struct ResumeView: View {
     }
 }
 
-/// The add / answer sheet bound to the model (paste a resume, add a detail).
+/// The add / answer sheet bound to the model (paste a resume, add a detail). A detail can also be files or photos
+/// (phone request #215): the PC reads them in as details and folds them into the knowledge bank tree.
 struct ResumeAddSheet: View {
     @EnvironmentObject var store: Store
     @ObservedObject var model: ResumeModel
     let kind: String
     var body: some View {
         ResumeSheet(title: kind == "resume" ? "Paste your resume" : "Add to the bank",
-                    prompt: kind == "resume" ? "The whole resume, as text" : "A project, a number, a tool, an outcome…") { text in
+                    prompt: kind == "resume" ? "The whole resume, as text" : "A project, a number, a tool, an outcome, a link…",
+                    attach: kind == "resume" ? nil : { files in
+                        await model.upload(files, store.creds, kind: "detail")
+                    }) { text in
             await model.call("app_resume_add", ["body": text, "kind": kind], store.creds)
         }
     }
@@ -795,10 +802,15 @@ struct ResumeSheet: View {
     let prompt: String
     var context: String? = nil
     var initial: String = ""
+    /// Set: files / photos can go along with (or instead of) the text, uploaded on Save.
+    var attach: (([PickedFile]) async -> Bool)? = nil
     let save: (String) async -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var saving = false
+    @State private var files: [PickedFile] = []
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var photoError: String?
 
     var body: some View {
         NavigationStack {
@@ -810,6 +822,33 @@ struct ResumeSheet: View {
                 } footer: {
                     if let c = context, !c.isEmpty { Text("For: " + c) }
                 }
+                if attach != nil {
+                    Section {
+                        FileAttachPicker(files: $files, title: "Add files (PDF, .docx, text, images…)", maxFiles: 6,
+                                         maxBytes: 14_000_000)
+                        PhotosPicker(selection: $photos, maxSelectionCount: 6, matching: .images) {
+                            Label("Add photos", systemImage: "photo.on.rectangle")
+                        }
+                        .buttonStyle(.borderless)
+                        .onChange(of: photos) { _, items in
+                            guard !items.isEmpty else { return }
+                            Task {
+                                for (i, item) in items.enumerated() where files.count < 6 {
+                                    if let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d),
+                                       let jpg = img.resized(width: 2000).jpegData(compressionQuality: 0.85) {
+                                        files.append(PickedFile(name: "photo_\(i + 1).jpg", mime: "image/jpeg", data: jpg))
+                                    } else {
+                                        photoError = "Couldn't read a photo"
+                                    }
+                                }
+                                photos = []
+                            }
+                        }
+                        if let photoError { Text(photoError).font(.caption).foregroundStyle(.red) }
+                    } footer: {
+                        Text("Certificates, project write-ups, reviews, screenshots… The PC reads them within ~10 minutes and adds them to the knowledge bank tree.")
+                    }
+                }
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
@@ -820,11 +859,18 @@ struct ResumeSheet: View {
                     Button(saving ? "Saving…" : "Save") {
                         saving = true
                         Task {
-                            if await save(text) { dismiss() }
+                            let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            var ok = true
+                            if hasText { ok = await save(text) }
+                            if ok, !files.isEmpty, let attach {
+                                ok = await attach(files)
+                                if ok { files = [] }
+                            }
+                            if ok { dismiss() }
                             saving = false
                         }
                     }
-                    .disabled(saving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(saving || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty))
                 }
             }
         }
