@@ -887,6 +887,9 @@ struct HuntView: View {
                     if !failing, scored < total { Text("\(scored)/\(total) scored") }
                 }
                 .font(.caption).foregroundStyle(.secondary)
+                if let sc = pr?["scam"] as? [String: Any], let t = sc["text"] as? String {
+                    Text(t).font(.caption2).foregroundStyle(.red).lineLimit(2)
+                }
                 if failing {
                     Text(failText(good)).font(.caption2).foregroundStyle(.secondary)
                 } else if let line = tier?["line"] as? String {
@@ -1177,6 +1180,7 @@ struct HuntCriteriaPage: View {
         if cp?["hard"] as? Bool == true { line += " · must-have (out at ≤ " + String(Int(Hunt.num(cp?["hard_max"]) ?? 0)) + ")" }
         if c["price_axis"] as? Bool == true { line += " · price: not in quality" }
         if m == "offer" { line = "Seller trust per offer · a gate, not in quality" }
+        if m == "brand" { line = "The maker's reputation (AI with web search, 3 runs, monthly) · " + String(Hunt.int(c["scored"]) ?? 0) + " scored" }
         return VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(c["label"] as? String ?? "").font(.subheadline.bold())
@@ -1477,6 +1481,17 @@ struct HuntProductSections: View {
     private var price: [String: Any] { attrs["_price"] as? [String: Any] ?? [:] }
     private var deal: [String: Any]? { price["deal"] as? [String: Any] }
 
+    /// "Brand: NutriChef, reputation 58 (rebadged generic, 1-year warranty)" + what it rests on (attrs._brand).
+    @ViewBuilder private var brandLine: some View {
+        if let b = attrs["_brand"] as? [String: Any], let t = b["text"] as? String {
+            let sc = Hunt.num(b["score"])
+            Text(t).font(.caption).foregroundStyle(sc.map { $0 < 40 } ?? false ? .orange : .secondary)
+            if let why = b["why"] as? String, !why.isEmpty {
+                Text(why).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     var body: some View {
         Section {
             AISummaryCard(headline: attrs["_verdict"] as? String, notes: dealNotes,
@@ -1499,7 +1514,9 @@ struct HuntProductSections: View {
                     Spacer()
                     if let b = deal?["badge"] as? String { HuntBadge(text: b) }
                 }
-                if let sl = price["seller"] as? String, !sl.isEmpty {
+                // brand vs seller (the user 12-10): the maker's reputation (scripts/hunt_brand.py) and who sells it
+                brandLine
+                if let sl = (price["seller_line"] as? String) ?? (price["seller"] as? String), !sl.isEmpty {
                     Text(sl).font(.caption).foregroundStyle((Hunt.num(price["trust"]) ?? 100) < 60 ? .orange : .secondary)
                 }
                 if let w = price["weak"] as? [String: Any], let wt = w["text"] as? String {
@@ -1515,6 +1532,12 @@ struct HuntProductSections: View {
                 dealBlock
             } else {
                 Text("No current offer in stock.").foregroundStyle(.secondary)
+                brandLine
+            }
+            if let sc = price["scam"] as? [String: Any], let t = sc["text"] as? String {
+                // scam flag per offer (scripts/hunt_scam.py): labelled, never the price or a pick
+                Text("\(t) (\(sc["store"] as? String ?? "")\(Hunt.money(sc["price"]).map { " at " + $0 } ?? ""))")
+                    .font(.caption).foregroundStyle(.red)
             }
             if let u = price["used"] as? [String: Any], let up = Hunt.money(u["price"]) {
                 let line = usedLine(u, up)
@@ -1694,7 +1717,11 @@ struct HuntProductSections: View {
                 Text(Hunt.money(o["price"]) ?? "—").font(.subheadline.monospacedDigit()).strikethrough(out)
             }
             Text(o["title"] as? String ?? "").font(.caption).lineLimit(2)
-            if let h = o["held"] as? String, !h.isEmpty { Text("Doesn't count: " + h).font(.caption2).foregroundStyle(.orange) }
+            if let sc = o["scam"] as? [String: Any], let t = sc["text"] as? String {
+                Text(t).font(.caption2).foregroundStyle(.red)
+            } else if let h = o["held"] as? String, !h.isEmpty {
+                Text("Doesn't count: " + h).font(.caption2).foregroundStyle(.orange)
+            }
             if let g = o["gone_why"] as? String, !g.isEmpty { Text("Gone: " + g).font(.caption2).foregroundStyle(.secondary) }
             HStack(spacing: 6) {
                 if checked { Text("price checked on the page") }
@@ -1712,7 +1739,8 @@ struct HuntProductSections: View {
             }
             .font(.caption2).foregroundStyle(.secondary)
             if let tr = Hunt.num(o["trust"]), let why = o["trust_reason"] as? String {
-                Text("Trust \(Int(tr)): \(why)").font(.caption2).foregroundStyle(tr < 60 ? .orange : .secondary)
+                Text(((o["seller_line"] as? String) ?? why) + " · trust \(Int(tr))")
+                    .font(.caption2).foregroundStyle(tr < 60 ? .orange : .secondary)
             }
         }
         return Group {
