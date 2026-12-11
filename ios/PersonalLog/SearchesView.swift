@@ -1135,7 +1135,21 @@ struct HuntCriteriaPage: View {
                             Text(c["label"] as? String ?? "").font(.subheadline.bold())
                             if let r = c["rubric"] as? String, !r.isEmpty { Text(r).font(.caption) }
                             if let w = c["why"] as? String, !w.isEmpty { Text(w).font(.caption).foregroundStyle(.secondary) }
-                            if Hunt.int(c["replaces"]) != nil { Text("Replaces: \(label(Hunt.int(c["replaces"])))").font(.caption2).foregroundStyle(.orange) }
+                            let pp = c["params"] as? [String: Any]
+                            if pp?["hard"] as? Bool == true, let ev = pp?["evidence"] as? String {
+                                Text("Must-have · evidence: " + HuntCriterionSheet.evidenceName(ev)
+                                     + ((pp?["evidence_why"] as? String).map { " · " + $0 } ?? ""))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            if let pr = pp?["_proposal"] as? [String: Any] {
+                                let kind = pr["kind"] as? String ?? ""
+                                if Hunt.int(c["replaces"]) != nil {
+                                    Text((kind == "weight" ? "Changes the weight of: " : kind == "evidence" ? "Changes the evidence for: " : "Replaces: ")
+                                         + label(Hunt.int(c["replaces"]))).font(.caption2).foregroundStyle(.orange)
+                                }
+                                Text([pr["source"] as? String, (pr["model"] as? String).map { "by " + $0 }].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.caption2).foregroundStyle(.tertiary)
+                            } else if Hunt.int(c["replaces"]) != nil { Text("Replaces: \(label(Hunt.int(c["replaces"])))").font(.caption2).foregroundStyle(.orange) }
                             HStack {
                                 Button("Approve") { Task { await act(c, "approve") } }.buttonStyle(.borderedProminent)
                                 Button("Reject") { Task { await act(c, "reject") } }.buttonStyle(.bordered)
@@ -1177,7 +1191,10 @@ struct HuntCriteriaPage: View {
         var line = how + " · " + String(Hunt.int(c["scored"]) ?? 0) + " scored"
         let cp = c["params"] as? [String: Any]
         if let b = Hunt.num(cp?["bar"]) { line += " · bar " + String(Int(b)) }
-        if cp?["hard"] as? Bool == true { line += " · must-have (out at ≤ " + String(Int(Hunt.num(cp?["hard_max"]) ?? 0)) + ")" }
+        if cp?["hard"] as? Bool == true {
+            line += " · must-have (out at ≤ " + String(Int(Hunt.num(cp?["hard_max"]) ?? 0)) + ")"
+            if m == "llm" { line += " · evidence: " + HuntCriterionSheet.evidenceName(cp?["evidence"] as? String ?? "listing") }
+        }
         if c["price_axis"] as? Bool == true { line += " · price: not in quality" }
         if m == "offer" { line = "Seller trust per offer · a gate, not in quality" }
         if m == "brand" { line = "The maker's reputation (AI with web search, 3 runs, monthly) · " + String(Hunt.int(c["scored"]) ?? 0) + " scored" }
@@ -1231,9 +1248,19 @@ struct HuntCriterionSheet: View {
     @State private var bad = ""
     @State private var hard = false
     @State private var hardMax = ""
+    @State private var evidence = "listing"
     @State private var bar = ""
     @State private var error: String?
     @State private var loaded = false
+
+    /// A must-have's evidence level in words (hunt.evidence_ok; the category's norm, #136).
+    static func evidenceName(_ e: String) -> String {
+        switch e {
+        case "maker": return "maker's spec sheet"
+        case "independent": return "independent tests / reviews"
+        default: return "the listing (seller's claim)"
+        }
+    }
 
     /// The search's default bar for this criterion (hunt.good_enough): 50 for subjective AI-scored ones, else 60.
     private var defaultBar: String {
@@ -1285,9 +1312,16 @@ struct HuntCriterionSheet: View {
                                 TextField("20", text: $hardMax).keyboardType(.numberPad)
                                     .multilineTextAlignment(.trailing).frame(maxWidth: 80)
                             }
+                            if method == "llm" {
+                                PickerRow(label: "Evidence needed", selection: $evidence,
+                                          options: [("listing", "Listing"), ("maker", "Maker's spec"), ("independent", "Independent")])
+                                if let why = (edit.c?["params"] as? [String: Any])?["evidence_why"] as? String, !why.isEmpty {
+                                    Text(why).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     } footer: {
-                        Text("A must-have scoring at or under the cutoff rules the candidate out; until it's scored the candidate is \"not checked yet\" and stays out of the ranking. Changing this doesn't score again.")
+                        Text("A must-have scoring at or under the cutoff rules the candidate out; until it's scored the candidate is \"not checked yet\" and stays out of the ranking. Evidence: what a pass needs, by the category's norm: the listing (a seller's claim is taken as true), the maker's spec sheet, or independent tests (e.g. an air purifier's CADR). Changing these doesn't score again.")
                     }
                 }
                 if edit.c != nil {
@@ -1319,6 +1353,7 @@ struct HuntCriterionSheet: View {
         bad = Hunt.num(p["bad"]).map { String(format: "%g", $0) } ?? ""
         hard = p["hard"] as? Bool ?? false
         hardMax = Hunt.num(p["hard_max"]).map { String(format: "%g", $0) } ?? ""
+        evidence = p["evidence"] as? String ?? "listing"
         bar = Hunt.num(p["bar"]).map { String(format: "%g", $0) } ?? ""
     }
 
@@ -1356,6 +1391,11 @@ struct HuntCriterionSheet: View {
                 var hp: [String: Any] = ["id": cid, "hard": hard]
                 if let newMax { hp["hard_max"] = newMax }
                 _ = try await Hunt.call("app_hunt_criterion", hp, store.creds)
+            }
+            // the evidence level: its own edit too (no re-scoring)
+            if let cid = Hunt.int(edit.c?["id"]) ?? Hunt.int(r?["id"]), method == "llm", hard,
+               evidence != (op?["evidence"] as? String ?? "listing") {
+                _ = try await Hunt.call("app_hunt_criterion", ["id": cid, "evidence": evidence], store.creds)
             }
             await done(); dismiss()
         } catch { self.error = APIError.describe(error) }
