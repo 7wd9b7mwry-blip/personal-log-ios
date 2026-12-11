@@ -441,6 +441,13 @@ struct HuntGroupPage: View {
     @State private var paid = ""
     @State private var open: HuntLink?
     @State private var showHistory = false
+    // the settings Save's own state, shown on the button (the page's error / updating lines are scrolled off by then)
+    @State private var saving = false
+    @State private var savedFlash = false
+    @State private var savedCount = 0
+    @State private var settingsPending = false
+    @State private var saveError: String?
+    @FocusState private var budgetFocused: Bool
 
     private var plan: [String: Any]? { g["plan"] as? [String: Any] }
     private var picked: [[String: Any]] { plan?["picked"] as? [[String: Any]] ?? [] }
@@ -466,11 +473,14 @@ struct HuntGroupPage: View {
                 HStack {
                     Text("Budget")
                     Spacer()
-                    TextField("750", text: $budget).keyboardType(.decimalPad)
+                    TextField("750", text: $budget).keyboardType(.decimalPad).focused($budgetFocused)
                         .multilineTextAlignment(.trailing).frame(maxWidth: 120)
                 }
                 Stepper("At least \(minItems) item\(minItems == 1 ? "" : "s")", value: $minItems, in: 1...20)
-                Button("Save") { Task { await saveSettings() } }
+                Button { Task { await saveSettings() } } label: { saveLabel }
+                    .disabled(saving)
+                    .sensoryFeedback(.success, trigger: savedCount)
+                if let saveError { Text(saveError).font(.footnote).foregroundStyle(.red) }
             } footer: {
                 if let m = plan?["method"] as? String { Text(m) }
             }
@@ -650,10 +660,40 @@ struct HuntGroupPage: View {
         } catch { self.error = APIError.describe(error) }
     }
 
+    /// Save -> Saving… (spinner) -> ✓ Saved (green, haptic) -> Saved · updating the plan… -> Save.
+    @ViewBuilder private var saveLabel: some View {
+        if saving {
+            HStack(spacing: 8) { ProgressView(); Text("Saving…") }.foregroundStyle(.secondary)
+        } else if savedFlash {
+            Label("Saved", systemImage: "checkmark.circle.fill").foregroundStyle(.green).fontWeight(.semibold)
+        } else if settingsPending && waiting {
+            HStack(spacing: 8) { ProgressView(); Text("Saved · updating the plan…") }.foregroundStyle(.secondary)
+        } else {
+            Text("Save")
+        }
+    }
+
     private func saveSettings() async {
+        budgetFocused = false
         var p: [String: Any] = ["id": id, "min_items": minItems]
         if let b = Double(budget.replacingOccurrences(of: "$", with: "").trimmingCharacters(in: .whitespaces)) { p["budget_usd"] = b }
-        await edit(p)
+        saving = true
+        saveError = nil
+        settingsPending = true
+        await edit(p) { ok in
+            withAnimation { saving = false; savedFlash = ok }
+            if ok {
+                savedCount += 1
+                Task {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    withAnimation { savedFlash = false }
+                }
+            } else {
+                saveError = error
+            }
+        }
+        saving = false
+        settingsPending = false
     }
 
     /// Bought / skip / undo (state nil clears) for one search of the group.
@@ -666,15 +706,18 @@ struct HuntGroupPage: View {
     }
 
     /// Saves, then reloads every 10 s until the PC has recomputed the plan (plan_at moves), up to 2 minutes.
-    private func edit(_ p: [String: Any]) async {
+    /// `saved` runs once the save itself is done (true) or failed (false), before the wait for the new plan.
+    private func edit(_ p: [String: Any], saved: ((Bool) -> Void)? = nil) async {
         let before = planAt
         do {
             if let r = try await Hunt.call("app_hunt_group", p, store.creds) as? [String: Any] { g = r }
             error = nil
         } catch {
             self.error = APIError.describe(error)
+            saved?(false)
             return
         }
+        saved?(true)
         waiting = true
         for _ in 0..<12 {
             try? await Task.sleep(for: .seconds(10))
