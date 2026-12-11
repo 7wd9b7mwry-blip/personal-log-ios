@@ -1499,6 +1499,12 @@ struct HuntProductSections: View {
                     Spacer()
                     if let b = deal?["badge"] as? String { HuntBadge(text: b) }
                 }
+                if let sl = price["seller"] as? String, !sl.isEmpty {
+                    Text(sl).font(.caption).foregroundStyle((Hunt.num(price["trust"]) ?? 100) < 60 ? .orange : .secondary)
+                }
+                if let w = price["weak"] as? [String: Any], let wt = w["text"] as? String {
+                    Text("Cheaper from a weaker seller: " + wt).font(.caption2).foregroundStyle(.orange)
+                }
                 HStack {
                     stat("Lowest seen", price["low"], sub: Hunt.date(price["low_at"])?.formatted(.dateTime.month().day()))
                     stat(deal?["basis"] as? String == "backfill" ? "Typical" : "Typical (30 d)",
@@ -1705,8 +1711,8 @@ struct HuntProductSections: View {
                 if !open { Text("set aside") }
             }
             .font(.caption2).foregroundStyle(.secondary)
-            if let tr = Hunt.num(o["trust"]), tr < 60, let why = o["trust_reason"] as? String {
-                Text("Trust \(Int(tr)): \(why)").font(.caption2).foregroundStyle(.orange)
+            if let tr = Hunt.num(o["trust"]), let why = o["trust_reason"] as? String {
+                Text("Trust \(Int(tr)): \(why)").font(.caption2).foregroundStyle(tr < 60 ? .orange : .secondary)
             }
         }
         return Group {
