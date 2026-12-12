@@ -673,7 +673,6 @@ struct ChoresView: View {
     @State private var editing: Chore?
     @State private var editingGroup: ChoreGroup?
     @State private var measuring: Chore?   // a task with numbers to enter (ChoreMeasureView)
-    @State private var openEEG = false     // the brain check / behavior task step's Start (the EEG screen)
     @State private var askAI = false
     @State private var morningSettings = false
     @State private var path = NavigationPath()   // a food goal's task pushes the food page by value: an isPresented push
@@ -797,7 +796,6 @@ struct ChoresView: View {
             .sheet(item: $editing) { c in ChoreEditView(chore: c) }
             .sheet(item: $editingGroup) { g in ChoreGroupEditView(group: g) }
             .sheet(item: $measuring) { c in ChoreMeasureView(choreId: c.id ?? 0, name: c.name) }
-            .navigationDestination(isPresented: $openEEG) { EEGView() }
             // report pages (metric / pair rows) pushed inside this tab, e.g. from the headband's brain health markers
             .navigationDestination(for: EntityRoute.self) { $0.destination }   // a metric's own page (MetricView), by value
             .navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
@@ -1075,7 +1073,7 @@ struct ChoresView: View {
             Spacer()
             if !isDone && ChoresView.opensEEG(c) {
                 // the brain check / behavior task run from the EEG screen: one tap to get there
-                Button { openEEG = true } label: {
+                Button { path.append(EntityRoute.eeg) } label: {   // by value: an isPresented push misroutes EEGView's own links (#447)
                     Text("Start").font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderless)
