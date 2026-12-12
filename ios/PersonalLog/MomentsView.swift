@@ -45,7 +45,7 @@ struct MomentsSection: View {
             }
         }
         .task { await load() }
-        .sheet(item: $picked) { s in MomentDetail(s: s, creds: store.creds) }
+        .pushPage(item: $picked) { .moment(Carried(id: $0.id, value: $0)) }
     }
 
     private var viewings: [String] {
@@ -243,8 +243,14 @@ private struct MomentRow: View {
     }
 }
 
+/// A stretch's page (EntityRoute.moment): the detail with the signed-in credentials.
+struct MomentPage: View {
+    @EnvironmentObject var store: Store
+    let s: MomentSeg
+    var body: some View { MomentDetail(s: s, creds: store.creds) }
+}
+
 private struct MomentDetail: View {
-    @Environment(\.dismiss) private var dismiss
     let s: MomentSeg
     let creds: Credentials
     @State private var thumb: UIImage?
@@ -253,60 +259,56 @@ private struct MomentDetail: View {
     private var isScene: Bool { (s.moment?["kind"] as? String) == "scene" }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text(MomentSeg.time(s.start) + " to " + MomentSeg.time(s.end))
-                    Text(String(format: "%.0f min · %.1f clean EEG min", s.minutes, s.cleanMin) + (s.thin ? " · thin (under 3 clean min)" : ""))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                if isScene, let m = s.moment {
-                    Section("Scene (from the TV picture)") {
-                        if let img = thumb {
-                            Image(uiImage: img).resizable().aspectRatio(16 / 9, contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                        }
-                        Text(m["label"] as? String ?? "").font(.headline)
+        List {
+            Section {
+                Text(MomentSeg.time(s.start) + " to " + MomentSeg.time(s.end))
+                Text(String(format: "%.0f min · %.1f clean EEG min", s.minutes, s.cleanMin) + (s.thin ? " · thin (under 3 clean min)" : ""))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if isScene, let m = s.moment {
+                Section("Scene (from the TV picture)") {
+                    if let img = thumb {
+                        Image(uiImage: img).resizable().aspectRatio(16 / 9, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
-                } else if let m = s.moment {
-                    Section("Ends at") {
-                        Text(m["label"] as? String ?? "").font(.headline)
-                        if let d = m["description"] as? String { Text(d) }
-                        if let r = MomentSeg.num(m["rarity_pct"]) {
-                            Text(String(format: "%.1f%% of players have it", r) + ((m["type"] as? String).map { " · \($0)" } ?? ""))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
+                    Text(m["label"] as? String ?? "").font(.headline)
                 }
-                Section("What it was about") {
-                    if let n = s.note {
-                        if let t = n["title"] as? String { Text(t).font(.headline) }
-                        if let t = n["summary"] as? String { Text(t) }
-                        if let p = n["progress"] as? String { Text(p).font(.footnote).foregroundStyle(.secondary) }
-                        ForEach(Array((n["sources"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, src in
-                            if let u = src["url"] as? String, let url = URL(string: u) {
-                                Link(src["title"] as? String ?? u, destination: url).font(.footnote)
-                            }
-                        }
-                    } else {
-                        Text("Being written on the PC (web search over wikis and guides); back in a few minutes.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Section("Brain in this stretch") {
-                    ForEach(MomentSeg.scoreNames, id: \.0) { k in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(k.1).font(.subheadline)
-                            Text(line(k.0)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                        }
+            } else if let m = s.moment {
+                Section("Ends at") {
+                    Text(m["label"] as? String ?? "").font(.headline)
+                    if let d = m["description"] as? String { Text(d) }
+                    if let r = MomentSeg.num(m["rarity_pct"]) {
+                        Text(String(format: "%.1f%% of players have it", r) + ((m["type"] as? String).map { " · \($0)" } ?? ""))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
-            .navigationTitle(s.label)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            Section("What it was about") {
+                if let n = s.note {
+                    if let t = n["title"] as? String { Text(t).font(.headline) }
+                    if let t = n["summary"] as? String { Text(t) }
+                    if let p = n["progress"] as? String { Text(p).font(.footnote).foregroundStyle(.secondary) }
+                    ForEach(Array((n["sources"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, src in
+                        if let u = src["url"] as? String, let url = URL(string: u) {
+                            Link(src["title"] as? String ?? u, destination: url).font(.footnote)
+                        }
+                    }
+                } else {
+                    Text("Being written on the PC (web search over wikis and guides); back in a few minutes.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section("Brain in this stretch") {
+                ForEach(MomentSeg.scoreNames, id: \.0) { k in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(k.1).font(.subheadline)
+                        Text(line(k.0)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
-        .presentationDetents([.medium, .large])
+        .navigationTitle(s.label)
+        .navigationBarTitleDisplayMode(.inline)
         .task { await loadThumb() }
     }
 

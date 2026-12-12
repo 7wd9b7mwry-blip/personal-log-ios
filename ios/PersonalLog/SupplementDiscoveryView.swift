@@ -47,7 +47,7 @@ struct SupplementDiscoveryView: View {
         .navigationTitle("Supplements")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(tab)|\(sort)|\(scope)|\(changeSort)|\(action)|\(allSort)") { await load() }
-        .sheet(item: $open) { x in DiscoverySheet(item: x) }
+        .pushPage(item: $open) { .discovery(Carried(id: $0.id, value: $0)) }
     }
 
     @ViewBuilder private var controls: some View {
@@ -342,7 +342,6 @@ struct DiscoveryItem: Identifiable {
 /// medications, papers) or one suggested change (reason, impact per group, $ a month, what my data says, papers);
 /// laid out like the Rankings' Supplements sheet.
 struct DiscoverySheet: View {
-    @Environment(\.dismiss) private var dismiss
     let item: DiscoveryItem
     @State private var reasonsVersion = 0
 
@@ -350,29 +349,26 @@ struct DiscoverySheet: View {
     private func str(_ k: String) -> String? { (item.raw[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if let k = str("key") { SupplementReasonsSection(key: k, taken: item.change, version: reasonsVersion) }
-                if item.change { changeSections } else { pickSections }
-                if let k = str("key") { SupplementWatchSection(key: k) }   // its product watch (#248)
-                if let k = str("key") {
-                    SupplementAskSection(page: "supplements_discovery", key: k, name: str("name") ?? k, taken: item.change) { reasonsVersion += 1 }
-                }
-                let cites = item.raw["citations"] as? [[String: Any]] ?? []
-                if !cites.isEmpty {
-                    Section("Papers") {
-                        ForEach(Array(cites.enumerated()), id: \.offset) { _, c in
-                            let title = (c["title"] as? String ?? "") + ((c["year"] as? NSNumber).map { " (\($0.intValue))" } ?? "")
-                            if let u = Self.link(c) { Link(title, destination: u).font(.system(size: 13)) }
-                            else { Text(title).font(.system(size: 13)) }
-                        }
+        Form {
+            if let k = str("key") { SupplementReasonsSection(key: k, taken: item.change, version: reasonsVersion) }
+            if item.change { changeSections } else { pickSections }
+            if let k = str("key") { SupplementWatchSection(key: k) }   // its product watch (#248)
+            if let k = str("key") {
+                SupplementAskSection(page: "supplements_discovery", key: k, name: str("name") ?? k, taken: item.change) { reasonsVersion += 1 }
+            }
+            let cites = item.raw["citations"] as? [[String: Any]] ?? []
+            if !cites.isEmpty {
+                Section("Papers") {
+                    ForEach(Array(cites.enumerated()), id: \.offset) { _, c in
+                        let title = (c["title"] as? String ?? "") + ((c["year"] as? NSNumber).map { " (\($0.intValue))" } ?? "")
+                        if let u = Self.link(c) { Link(title, destination: u).font(.system(size: 13)) }
+                        else { Text(title).font(.system(size: 13)) }
                     }
                 }
             }
-            .navigationTitle(str("name") ?? "Supplement")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
+        .navigationTitle(str("name") ?? "Supplement")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder private var pickSections: some View {

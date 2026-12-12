@@ -122,7 +122,7 @@ struct MediaRankView: View {
         .searchable(text: $query, prompt: "Search \(noun): name, year, genre")
         .task(id: "\(sort)|\(rank)|\(order)") { await load() }
         .task(id: query.isEmpty ? "" : apiKey) { if !query.isEmpty && allKey != apiKey { await loadAll() } }
-        .sheet(item: $open) { t in EntityEffectSheet(target: t) }
+        .pushPage(item: $open) { .effect($0) }
     }
 
     private func num(_ x: [String: Any], _ k: String) -> Double? { (x[k] as? NSNumber)?.doubleValue }

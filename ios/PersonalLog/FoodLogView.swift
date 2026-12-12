@@ -352,7 +352,7 @@ struct FoodTodayView: View {
         .sheet(item: $amount, onDismiss: { Task { await reload() } }) { a in
             FoodAmountView(edit: a, mirror: shown?.mirror_macrofactor ?? false)
         }
-        .sheet(item: $healthOpen) { t in FoodHealthSheet(title: t.title, health: t.health, servings: t.servings) }
+        .pushPage(item: $healthOpen) { .foodHealth(Carried(id: $0.id, value: $0)) }
         .refreshable { await reload() }
         .task(id: day) { await reload() }
         .onChange(of: store.deletedChange) { _, _ in Task { await reload() } }   // an Undo / Restore

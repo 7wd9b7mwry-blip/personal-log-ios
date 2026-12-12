@@ -467,6 +467,13 @@ enum EntityRoute: Hashable {
     case supplementWatches                       // one product watch per supplement (SupplementWatchesView, #248)
     case mediaRank(String)                       // a media ranking (shows / movies / games)
     case eegRange(from: String, to: String?, title: String)   // a headband day / range (EEGSessionView)
+    // detail pages that were sheets (phone request #252: open a page, not a popup)
+    case effect(EffectTarget)                    // what a thing helps / hurts (EntityEffectSheet)
+    case supplement(Carried<SupplementItem>)     // a Rankings supplement: research, my data, price (SupplementSheet)
+    case discovery(Carried<DiscoveryItem>)       // a discovery pick / suggested change (DiscoverySheet)
+    case foodHealth(Carried<FoodHealthTarget>)   // a food's health breakdown (FoodHealthSheet)
+    case moment(Carried<MomentSeg>)              // one stretch of a play (MomentDetail)
+    case lookup(Carried<LookupTarget>)           // a movie / show / game's details (LookupSheet)
 
     @MainActor @ViewBuilder var destination: some View {
         switch self {
@@ -497,7 +504,67 @@ enum EntityRoute: Hashable {
         case .supplementWatches: SupplementWatchesView()
         case let .mediaRank(kind): MediaRankView(kind: kind)
         case let .eegRange(from, to, title): EEGSessionView(from: from, to: to, title: title)
+        case let .effect(t): EntityEffectSheet(target: t)
+        case let .supplement(c): SupplementSheet(item: c.value) { await c.value.saved() }
+        case let .discovery(c): DiscoverySheet(item: c.value)
+        case let .foodHealth(c): FoodHealthSheet(title: c.value.title, health: c.value.health, servings: c.value.servings)
+        case let .moment(c): MomentPage(s: c.value)
+        case let .lookup(c): LookupSheet(title: c.value.title, rated: c.value.rated)
         }
+    }
+}
+
+/// A page's data carried by value in an EntityRoute: equal and hashed by its id alone, so the payload (raw RPC rows,
+/// a reload callback) needn't be Hashable.
+struct Carried<T>: Hashable {
+    let id: String
+    let value: T
+    static func == (a: Self, b: Self) -> Bool { a.id == b.id }
+    func hash(into h: inout Hasher) { h.combine(id) }
+}
+
+/// Pushes a page by value onto the tab's own path stack (set by each tab root: pushRoutes). Nil inside a sheet's own
+/// stack, where pushPage falls back to a sheet.
+private struct PushRouteKey: EnvironmentKey { static let defaultValue: ((EntityRoute) -> Void)? = nil }
+extension EnvironmentValues {
+    var pushRoute: ((EntityRoute) -> Void)? {
+        get { self[PushRouteKey.self] }
+        set { self[PushRouteKey.self] = newValue }
+    }
+}
+
+/// A detail page opened by setting `item`: pushed by value on the tab's stack (a view push under a path stack misroutes
+/// the value links pushed after it, #447), then `item` is cleared. With no tab stack to push on, it's a sheet.
+private struct PushPage<T>: ViewModifier {
+    @Environment(\.pushRoute) private var push
+    @Binding var item: T?
+    let route: (T) -> EntityRoute
+    @State private var fallback: FallbackPage?
+
+    struct FallbackPage: Identifiable { let id = UUID(); let route: EntityRoute }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: item != nil) { _, set in
+                guard set, let i = item else { return }
+                item = nil
+                if let push { push(route(i)) } else { fallback = FallbackPage(route: route(i)) }
+            }
+            .sheet(item: $fallback) { f in
+                NavigationStack { f.route.destination.entityRoutes().pushRoutes(nil) }
+            }
+    }
+}
+
+extension View {
+    /// Opens `item` as its own page (phone request #252: pages, not popups, for details).
+    func pushPage<T>(item: Binding<T?>, _ route: @escaping (T) -> EntityRoute) -> some View {
+        modifier(PushPage(item: item, route: route))
+    }
+
+    /// A tab root stack's push action for pushPage (nil: none, e.g. a sheet's own stack).
+    func pushRoutes(_ path: Binding<NavigationPath>?) -> some View {
+        environment(\.pushRoute, path.map { p in { (r: EntityRoute) in p.wrappedValue.append(r) } })
     }
 }
 

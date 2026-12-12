@@ -801,7 +801,7 @@ struct ChoresView: View {
             .navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
             .sheet(isPresented: $askAI) { AskAIView(kind: "chore") { await chores.refresh() } }
             .sheet(isPresented: $morningSettings) { MorningSettingsView() }
-            .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
+            .pushPage(item: $effectOpen) { .effect($0) }
             .task {
                 if chores.loadedAt == nil || Date().timeIntervalSince(chores.loadedAt!) > 60 { await chores.refresh() }
                 mediaToRate = await MediaToRateView.titles(store).count
@@ -809,6 +809,7 @@ struct ChoresView: View {
                 await NotifyBudget.shared.load(store.creds)
             }
         }
+        .pushRoutes($path)   // detail pages pushed by value (pushPage, #252)
     }
 
     @ViewBuilder
@@ -1446,7 +1447,7 @@ struct ChoreEditView: View {
                 }
             }
             .sheet(isPresented: $enterNumbers) { ChoreMeasureView(choreId: chore.id ?? 0, name: chore.name) }
-            .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
+            .pushPage(item: $effectOpen) { .effect($0) }
             .confirmationDialog("Remove \(chore.name)?", isPresented: $confirmDelete) {
                 Button(chore.isSensor ? "Turn off" : "Delete", role: .destructive) {
                     Task { await chores.delete(chore); dismiss() }
@@ -1461,6 +1462,7 @@ struct ChoreEditView: View {
             }
             .task { await chores.loadSensors() }
         }
+        .pushRoutes(nil)   // a sheet: its effect page opens inside it, not on the tab under it
     }
 }
 

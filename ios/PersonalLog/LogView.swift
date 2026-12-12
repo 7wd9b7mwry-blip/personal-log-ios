@@ -125,6 +125,7 @@ struct LogView: View {
                 }
             }
         }
+        .pushRoutes($path)   // detail pages pushed by value (pushPage, #252)
         .environment(\.musclePush, MusclePush { path.append($0) })   // Training's muscle pages by value (TrainingSection.swift)
         .sheet(item: $amountFor) { b in AmountSheet(button: b) }
         // a stool type: a Bowel Movement just stopped (ButtonGrid, here so it shows from any Log screen) or a pending

@@ -216,16 +216,13 @@ struct WatchedView: View {
         .navigationDestination(for: Int.self) { k in report(k) }
         .searchable(text: $query, prompt: "Any movie, show or game")
         .onSubmit(of: .search) { Task { await search() } }
-        .sheet(item: $looking) { t in LookupSheet(title: t, rate: {
-            looking = nil   // one sheet at a time: the rating sheet once this one is gone
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { rating = t }
-        }) }
+        .pushPage(item: $looking) { t in .lookup(Carried(id: t.id, value: LookupTarget(title: t) { await load() })) }
         .navigationTitle(embedded ? "Recommendations" : "Media")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .task { await BrainItems.shared.load(store.creds) }
         .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
-        .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
+        .pushPage(item: $effectOpen) { .effect($0) }
     }
 
     private var lists: [[String: Any]] { data["lists"] as? [[String: Any]] ?? [] }
@@ -721,11 +718,17 @@ struct RateSheet: View {
 }
 
 /// One title from a list or the search: where it sits in every list, my rating, what people think, rate it.
+/// What a title's page needs: the title and its list's reload once it's rated there.
+struct LookupTarget {
+    let title: WatchedView.Title
+    let rated: () async -> Void
+}
+
 struct LookupSheet: View {
     @EnvironmentObject var store: Store
-    @Environment(\.dismiss) private var dismiss
     let title: WatchedView.Title
-    let rate: () -> Void
+    let rated: () async -> Void   // the list it came from reloads after a rating
+    @State private var rating: WatchedView.Title?
     @State private var info: [String: Any] = [:]
     @State private var meta: [String: Any] = [:]
     @State private var error: String?
@@ -736,89 +739,86 @@ struct LookupSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text(title.subtitle).foregroundStyle(.secondary)
-                    if !title.scores.isEmpty { Text(title.scores) }
-                    if title.imdbRating == nil, let r = meta["imdbRating"] as? String, !r.isEmpty { Text("IMDb \(r)") }
-                    if let g = meta["genres"] as? [String], !g.isEmpty { Text(g.joined(separator: " · ")).font(.caption) }
-                    if let d = meta["description"] as? String { Text(d).font(.caption).foregroundStyle(.secondary) }
-                    if let f = info["film"] as? [String: Any], let rt = f["rt_critics"] as? Int {
-                        Text("Rotten Tomatoes \(rt)%" + ((f["rt_audience"] as? Int).map { ", audience \($0)%" } ?? ""))
-                    }
-                    if let g = info["game"] as? [String: Any],
-                       let h = (g["total_h"] as? NSNumber ?? g["playtime_h"] as? NSNumber)?.doubleValue {
-                        // the hours the game was on, all players and platforms, as Watched > To rate and Games (#160)
-                        Text(String(format: "Played %.1f h", h) + ((g["hours_note"] as? String).map { " (\($0))" } ?? ""))
-                    }
-                    if let g = info["game"] as? [String: Any], let m = g["model_note"] as? String {
-                        Text(m.prefix(1).uppercased() + m.dropFirst()).font(.caption).foregroundStyle(.secondary)
-                    }
+        List {
+            Section {
+                Text(title.subtitle).foregroundStyle(.secondary)
+                if !title.scores.isEmpty { Text(title.scores) }
+                if title.imdbRating == nil, let r = meta["imdbRating"] as? String, !r.isEmpty { Text("IMDb \(r)") }
+                if let g = meta["genres"] as? [String], !g.isEmpty { Text(g.joined(separator: " · ")).font(.caption) }
+                if let d = meta["description"] as? String { Text(d).font(.caption).foregroundStyle(.secondary) }
+                if let f = info["film"] as? [String: Any], let rt = f["rt_critics"] as? Int {
+                    Text("Rotten Tomatoes \(rt)%" + ((f["rt_audience"] as? Int).map { ", audience \($0)%" } ?? ""))
                 }
-                Section("Brain") {
-                    // the Muse EEG while I watched / played it (public.app_brain_items; video ids are "yt:<id>")
-                    BrainLine(keys: [title.id])
+                if let g = info["game"] as? [String: Any],
+                   let h = (g["total_h"] as? NSNumber ?? g["playtime_h"] as? NSNumber)?.doubleValue {
+                    // the hours the game was on, all players and platforms, as Watched > To rate and Games (#160)
+                    Text(String(format: "Played %.1f h", h) + ((g["hours_note"] as? String).map { " (\($0))" } ?? ""))
                 }
-                // trophies / achievements / episodes / film scenes with the EEG per stretch (public.app_title_moments)
-                MomentsSection(keys: [title.id])
-                TitleAttributesSection(ref: title.id)   // media.title_attr in the shared vocabulary
-                if (info["scoring"] as? Bool) == true && overall == nil {
-                    Section {
-                        HStack { ProgressView(); Text("Scoring this title on the PC: a minute or two.").foregroundStyle(.secondary) }
-                    }
+                if let g = info["game"] as? [String: Any], let m = g["model_note"] as? String {
+                    Text(m.prefix(1).uppercased() + m.dropFirst()).font(.caption).foregroundStyle(.secondary)
                 }
-                if let c = overall {
-                    Section {
-                        Text("Pick score for you: \(c)").font(.headline)
-                        let names = ["discovery": "Where similar-taste lists put it", "model": "My predicted score",
-                                     "effect": "Effect on my key markers"]
-                        ForEach(["discovery", "model", "effect"], id: \.self) { k in
-                            HStack {
-                                Text(names[k] ?? k)
-                                Spacer()
-                                Text(parts[k].map { "\($0)" } ?? "–").monospacedDigit().foregroundStyle(.secondary)
-                            }
-                        }
-                        if let c = predictedContext { Text(c).font(.caption).foregroundStyle(.secondary) }
-                    } footer: { Text("My predicted score: " + predictedHow) }
-                }
-                if overall == nil, let p = predicted {   // the predicted score alone, when there's no overall
-                    Section {
-                        Text("Predicted for you: \(p)").font(.headline)
-                        if let c = predictedContext { Text(c).font(.caption).foregroundStyle(.secondary) }
-                    } footer: { Text("Made " + predictedHow) }
-                }
-                Section("In your lists") {
-                    let ranks = info["ranks"] as? [[String: Any]] ?? []
-                    if ranks.isEmpty {
-                        Text("Not on any list: Couchmoney, Trakt and Steam don't rank it for you.").foregroundStyle(.secondary)
-                    }
-                    ForEach(ranks.indices, id: \.self) { k in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("#\(ranks[k]["rank"] as? Int ?? 0) of \(ranks[k]["of"] as? Int ?? 0) in \(label(ranks[k]))")
-                            // what of mine put it there (related / Steam lists: "Like Review, Silicon Valley, ...")
-                            if let w = ranks[k]["why"] as? String, !w.isEmpty {
-                                Text(w).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                Section {
-                    if let r = info["rating"] as? [String: Any], let s = r["score"] as? Int {
-                        Text("You rated it \(s)")
-                    }
-                    Button { rate() } label: { Label("Rate it", systemImage: "star") }
-                }
-                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             }
-            .navigationTitle(title.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-            .task { await load() }
-            .task { await BrainItems.shared.load(store.creds) }
+            Section("Brain") {
+                // the Muse EEG while I watched / played it (public.app_brain_items; video ids are "yt:<id>")
+                BrainLine(keys: [title.id])
+            }
+            // trophies / achievements / episodes / film scenes with the EEG per stretch (public.app_title_moments)
+            MomentsSection(keys: [title.id])
+            TitleAttributesSection(ref: title.id)   // media.title_attr in the shared vocabulary
+            if (info["scoring"] as? Bool) == true && overall == nil {
+                Section {
+                    HStack { ProgressView(); Text("Scoring this title on the PC: a minute or two.").foregroundStyle(.secondary) }
+                }
+            }
+            if let c = overall {
+                Section {
+                    Text("Pick score for you: \(c)").font(.headline)
+                    let names = ["discovery": "Where similar-taste lists put it", "model": "My predicted score",
+                                 "effect": "Effect on my key markers"]
+                    ForEach(["discovery", "model", "effect"], id: \.self) { k in
+                        HStack {
+                            Text(names[k] ?? k)
+                            Spacer()
+                            Text(parts[k].map { "\($0)" } ?? "–").monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    }
+                    if let c = predictedContext { Text(c).font(.caption).foregroundStyle(.secondary) }
+                } footer: { Text("My predicted score: " + predictedHow) }
+            }
+            if overall == nil, let p = predicted {   // the predicted score alone, when there's no overall
+                Section {
+                    Text("Predicted for you: \(p)").font(.headline)
+                    if let c = predictedContext { Text(c).font(.caption).foregroundStyle(.secondary) }
+                } footer: { Text("Made " + predictedHow) }
+            }
+            Section("In your lists") {
+                let ranks = info["ranks"] as? [[String: Any]] ?? []
+                if ranks.isEmpty {
+                    Text("Not on any list: Couchmoney, Trakt and Steam don't rank it for you.").foregroundStyle(.secondary)
+                }
+                ForEach(ranks.indices, id: \.self) { k in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("#\(ranks[k]["rank"] as? Int ?? 0) of \(ranks[k]["of"] as? Int ?? 0) in \(label(ranks[k]))")
+                        // what of mine put it there (related / Steam lists: "Like Review, Silicon Valley, ...")
+                        if let w = ranks[k]["why"] as? String, !w.isEmpty {
+                            Text(w).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            Section {
+                if let r = info["rating"] as? [String: Any], let s = r["score"] as? Int {
+                    Text("You rated it \(s)")
+                }
+                Button { rating = title } label: { Label("Rate it", systemImage: "star") }
+            }
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
         }
-        .presentationDetents([.medium, .large])
+        .navigationTitle(title.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .task { await BrainItems.shared.load(store.creds) }
+        .sheet(item: $rating, onDismiss: { Task { await load(); await rated() } }) { t in RateSheet(title: t) }
     }
 
     private var overall: Int? { (info["combined"] as? NSNumber)?.intValue ?? title.combined }

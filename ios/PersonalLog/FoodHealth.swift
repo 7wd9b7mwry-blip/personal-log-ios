@@ -114,18 +114,14 @@ struct FoodHealthSection: View {
 
 /// The breakdown on its own (from a log entry).
 struct FoodHealthSheet: View {
-    @Environment(\.dismiss) private var dismiss
     let title: String
     let health: FoodHealth
     var servings: Double = 1
 
     var body: some View {
-        NavigationStack {
-            Form { FoodHealthSection(health: health, servings: servings) }
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }
+        Form { FoodHealthSection(health: health, servings: servings) }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 

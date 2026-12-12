@@ -23,8 +23,8 @@ struct FoodView: View {
         }
         .sheet(item: $chosen) { c in RecipeSheet(name: c.name, startServings: c.servings) }
         .sheet(isPresented: $askAI) { AskAIView(kind: "food") { await store.refresh() } }
-        .sheet(item: $effectOpen) { t in EntityEffectSheet(target: t) }
-        .sheet(item: $healthOpen) { t in FoodHealthSheet(title: t.title, health: t.health) }
+        .pushPage(item: $effectOpen) { .effect($0) }
+        .pushPage(item: $healthOpen) { .foodHealth(Carried(id: $0.id, value: $0)) }
     }
 
     /// The food screen; inside Log (embedded) it rides Log's navigation, on its own it has its own.

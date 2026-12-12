@@ -82,47 +82,40 @@ struct EffectBadge: View {
 /// raw estimate, its q and how likely it is real), per outcome group, and how to read it.
 struct EntityEffectSheet: View {
     @EnvironmentObject var store: Store
-    @Environment(\.dismiss) private var dismiss
     let target: EffectTarget
     @State private var data: [String: Any] = [:]
     @State private var error: String?
     @State private var ids: [String: Int] = [:]   // outcome metric key -> id: each outcome opens its report page
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Theme.page.ignoresSafeArea()
-                ScrollView {
-                    LazyVStack(spacing: 14) {
-                        if let error { Muted(text: error) }
-                        summary
-                        if let opts = (data["extra"] as? [String: Any])?["options"] as? [[String: Any]], !opts.isEmpty {
-                            optionsCard(opts)
-                        } else if let t = data["timing"] as? [String: Any] { timingCard(t) }
-                        outcomes("Helps", data["helps"] as? [[String: Any]] ?? [], good: true)
-                        outcomes("Hurts", data["hurts"] as? [[String: Any]] ?? [], good: false)
-                        groupsCard
-                        if let r = data["reading"] as? String {
-                            Card(title: "How to read it") {
-                                Text(r).font(.system(size: 13)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                                if let ev = data["evidence"] as? [String: Any], let pi0 = (ev["pi0"] as? NSNumber)?.doubleValue {
-                                    Muted(text: String(format: "From %d estimates; about %.0f%% of all effects look like noise right now.",
-                                                       (ev["pairs"] as? NSNumber)?.intValue ?? 0, pi0 * 100)).padding(.top, 6)
-                                }
+        ZStack {
+            Theme.page.ignoresSafeArea()
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    if let error { Muted(text: error) }
+                    summary
+                    if let opts = (data["extra"] as? [String: Any])?["options"] as? [[String: Any]], !opts.isEmpty {
+                        optionsCard(opts)
+                    } else if let t = data["timing"] as? [String: Any] { timingCard(t) }
+                    outcomes("Helps", data["helps"] as? [[String: Any]] ?? [], good: true)
+                    outcomes("Hurts", data["hurts"] as? [[String: Any]] ?? [], good: false)
+                    groupsCard
+                    if let r = data["reading"] as? String {
+                        Card(title: "How to read it") {
+                            Text(r).font(.system(size: 13)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                            if let ev = data["evidence"] as? [String: Any], let pi0 = (ev["pi0"] as? NSNumber)?.doubleValue {
+                                Muted(text: String(format: "From %d estimates; about %.0f%% of all effects look like noise right now.",
+                                                   (ev["pairs"] as? NSNumber)?.intValue ?? 0, pi0 * 100)).padding(.top, 6)
                             }
                         }
                     }
-                    .padding(16)
                 }
+                .padding(16)
             }
-            .navigationTitle(target.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task { await load() }
-            // the outcome rows open their metric (and its entity page) inside the sheet
-            .navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
-            .navigationDestination(for: EntityRoute.self) { $0.destination }
         }
+        .navigationTitle(target.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
     }
 
     @ViewBuilder private var summary: some View {
@@ -436,8 +429,8 @@ struct RecsSectionView: View {
         .searchable(text: $query, prompt: "Search \(title ?? "this list")")
         .task(id: loadKey) { await load() }
         .task(id: query.isEmpty ? "" : loadKey) { if !query.isEmpty && allKey != loadKey { await loadAll() } }
-        .sheet(item: $open) { t in EntityEffectSheet(target: t) }
-        .sheet(item: $openSupplement) { s in SupplementSheet(item: s) { await load() } }
+        .pushPage(item: $open) { .effect($0) }
+        .pushPage(item: $openSupplement) { .supplement(Carried(id: $0.id, value: $0)) }
     }
 
     @ViewBuilder private var controls: some View {
@@ -558,7 +551,7 @@ struct RecsSectionView: View {
         let name = x["name"] as? String ?? x["key"] as? String ?? "?"
         return Button {
             if section == "food_attributes" { return }
-            if section == "supplements" { openSupplement = SupplementItem(raw: x); return }
+            if section == "supplements" { openSupplement = SupplementItem(raw: x) { await load() }; return }
             if isMedia {   // opens in its app (YouTube, Podcasts, Books / Audible, YouTube Music, Open Library)
                 if let u = (x["url"] as? String).flatMap(URL.init(string:)) { openURL(u) }
             } else {
@@ -1009,6 +1002,7 @@ struct BookProgressSheet: View {
 /// One row of the Rankings' Supplements section (public.app_recs_section 'supplements'), for its sheet.
 struct SupplementItem: Identifiable {
     let raw: [String: Any]
+    var saved: () async -> Void = {}   // the list's reload after a price change
     var id: String { raw["key"] as? String ?? "" }
 }
 
@@ -1027,118 +1021,113 @@ struct SupplementSheet: View {
 
     private func num(_ k: String) -> Double? { (item.raw[k] as? NSNumber)?.doubleValue }
 
-    var body: some View { sheetBody.undoToast() }   // a reason deleted in here: its Undo over this sheet
+    var body: some View { sheetBody.undoToast() }   // a reason deleted in here: its Undo over this page
 
     @ViewBuilder private var sheetBody: some View {
-        NavigationStack {
-            Form {
-                SupplementReasonsSection(key: item.id, version: reasonsVersion)
-                // the same supplement's other pages: the dose (change / stop / taken by day) and its report view
-                Section {
-                    NavigationLink(value: EntityRoute.doses) { Label("Dose: change, stop, taken or skipped by day", systemImage: "pills") }
-                    if let m = metric {
-                        NavigationLink(value: EntityRoute.analysis(m.id)) { Label("In the analysis: what it moves (\(m.n) days)", systemImage: "chart.xyaxis.line") }
-                    }
+        Form {
+            SupplementReasonsSection(key: item.id, version: reasonsVersion)
+            // the same supplement's other pages: the dose (change / stop / taken by day) and its report view
+            Section {
+                NavigationLink(value: EntityRoute.doses) { Label("Dose: change, stop, taken or skipped by day", systemImage: "pills") }
+                if let m = metric {
+                    NavigationLink(value: EntityRoute.analysis(m.id)) { Label("In the analysis: what it moves (\(m.n) days)", systemImage: "chart.xyaxis.line") }
                 }
-                .task { metric = await store.catalogMetric(key: item.id) }
-                SupplementWatchSection(key: item.id)   // its product watch (#248)
-                Section {
-                    if let s = item.raw["summary"] as? String, !s.isEmpty { Text(s).font(.system(size: 14)) }
-                    if let d = item.raw["dose_note"] as? String, !d.isEmpty { Text(d).font(.system(size: 13)).foregroundStyle(Theme.muted) }
-                    if let r = num("research") {
-                        LabeledContent("Expected effect", value: String(format: "%+.3f", r) + " · " + (item.raw["grade"] as? String ?? "none"))
-                    } else {
-                        Text("No research yet: the PC's research job adds it within the week.").foregroundStyle(Theme.muted)
-                    }
-                    ForEach(Array((item.raw["research_groups"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, g in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(g["scope"] as? String ?? "").font(.system(size: 14, weight: .semibold))
-                                Spacer()
-                                let e = (g["effect"] as? NSNumber)?.doubleValue ?? 0
-                                Text(String(format: "%+.2f", e)).font(.system(size: 14).monospacedDigit())
-                                    .foregroundStyle(e > 0 ? Theme.good : e < 0 ? Color.red : Theme.muted)
-                                if let gr = g["grade"] as? String { Pill(text: gr, kind: gr == "strong" ? .good : gr == "moderate" ? .info : .warn) }
-                            }
-                            if let t = g["tags"] as? String, !t.isEmpty { Text(t).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted) }
-                            if let w = g["rationale"] as? String, !w.isEmpty { Text(w).font(.system(size: 12)).foregroundStyle(Theme.muted) }
-                        }
-                    }
-                } header: {
-                    Text("Research")
-                } footer: {
-                    Text("Effects are in usual day-to-day swings of the outcome at your dose; + = better. Expected effect: all your goal outcomes, each group weighted by its share; the rows below it: one outcome group or category each (Habits, Liver, Kidney and Long-term health are outside the goal outcomes, so not in the expected effect).")
-                }
-                Section {
-                    if let o = num("own"), let se = num("own_se") {
-                        LabeledContent((item.raw["pack"] as? String).map { "\($0), day on vs off" } ?? "Day on vs off",
-                                       value: String(format: "%+.3f ± %.3f", o, se))
-                    } else {
-                        Text("No own estimate (too few days on or off).").foregroundStyle(Theme.muted)
-                    }
-                    if let on = (item.raw["days_on"] as? NSNumber)?.intValue, let off = (item.raw["days_off"] as? NSNumber)?.intValue {
-                        LabeledContent("Days on / off", value: "\(on) / \(off)")
-                    }
-                    if let pack = item.raw["pack"] as? String, !pack.isEmpty {
-                        let n = (item.raw["pack_size"] as? NSNumber)?.intValue ?? 0
-                        Text("Part of \(pack)" + (n > 0 ? " (\(n) supplements taken on exactly the same days)" : "")
-                             + ": your data measures the pack as one, so the number above is the whole pack's. This supplement's combined value is its research value plus its share of the pack's difference from research, in proportion to how uncertain its research is.")
-                            .font(.system(size: 13)).foregroundStyle(Theme.muted)
-                    } else if let n = (item.raw["same_days"] as? NSNumber)?.intValue, n > 0 {
-                        Text("Taken on exactly the same days as \(n) other supplements: your data can't tell them apart.")
-                            .font(.system(size: 13)).foregroundStyle(Theme.muted)
-                    }
-                } header: {
-                    Text("My data")
-                } footer: {
-                    Text("The next day's average goal outcome after a day on vs a day off, with the day before and the weekend held equal; ± = how uncertain.")
-                }
-                Section {
-                    if let c = num("combined"), let sd = num("combined_sd") {
-                        LabeledContent("Research + my data", value: String(format: "%+.3f ± %.3f", c, sd))
-                    }
-                    if let p = num("per_usd") { LabeledContent("Per $ a day", value: String(format: "%+.3f", p)) }
-                } header: {
-                    Text("Combined")
-                } footer: {
-                    Text("The research as the starting point, moved by your own data as far as its precision allows.")
-                }
-                let cites = item.raw["citations"] as? [[String: Any]] ?? []
-                if !cites.isEmpty {
-                    Section("Papers") {
-                        ForEach(Array(cites.enumerated()), id: \.offset) { _, c in
-                            let title = (c["title"] as? String ?? "") + ((c["year"] as? NSNumber).map { " (\($0.intValue))" } ?? "")
-                            if let u = link(c) {
-                                Link(title, destination: u).font(.system(size: 13))
-                            } else {
-                                Text(title).font(.system(size: 13))
-                            }
-                        }
-                    }
-                }
-                SupplementAskSection(page: "supplements", key: item.id, name: item.raw["name"] as? String ?? item.id) { reasonsVersion += 1 }
-                Section {
-                    TextField("$ a day", text: $price).keyboardType(.decimalPad)
-                    Button("Save price") { save(Double(price.replacingOccurrences(of: "$", with: ""))) }
-                        .disabled(Double(price.replacingOccurrences(of: "$", with: "")) == nil)
-                    if (item.raw["price_source"] as? String) == "user" {
-                        Button("Back to the estimate", role: .destructive) { save(nil) }
-                    }
-                } header: {
-                    Text("Price")
-                } footer: {
-                    Text(((item.raw["price_source"] as? String) == "user" ? "Set by you." : "Estimate")
-                         + ((item.raw["product"] as? String).map { ": " + $0 } ?? "."))
-                }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
             }
-            .navigationTitle(item.raw["name"] as? String ?? "Supplement")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
-            .navigationDestination(for: EntityRoute.self) { $0.destination }
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-            .onAppear { if let u = num("usd_per_day") { price = String(format: "%.2f", u) } }
+            .task { metric = await store.catalogMetric(key: item.id) }
+            SupplementWatchSection(key: item.id)   // its product watch (#248)
+            Section {
+                if let s = item.raw["summary"] as? String, !s.isEmpty { Text(s).font(.system(size: 14)) }
+                if let d = item.raw["dose_note"] as? String, !d.isEmpty { Text(d).font(.system(size: 13)).foregroundStyle(Theme.muted) }
+                if let r = num("research") {
+                    LabeledContent("Expected effect", value: String(format: "%+.3f", r) + " · " + (item.raw["grade"] as? String ?? "none"))
+                } else {
+                    Text("No research yet: the PC's research job adds it within the week.").foregroundStyle(Theme.muted)
+                }
+                ForEach(Array((item.raw["research_groups"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, g in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(g["scope"] as? String ?? "").font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                            let e = (g["effect"] as? NSNumber)?.doubleValue ?? 0
+                            Text(String(format: "%+.2f", e)).font(.system(size: 14).monospacedDigit())
+                                .foregroundStyle(e > 0 ? Theme.good : e < 0 ? Color.red : Theme.muted)
+                            if let gr = g["grade"] as? String { Pill(text: gr, kind: gr == "strong" ? .good : gr == "moderate" ? .info : .warn) }
+                        }
+                        if let t = g["tags"] as? String, !t.isEmpty { Text(t).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted) }
+                        if let w = g["rationale"] as? String, !w.isEmpty { Text(w).font(.system(size: 12)).foregroundStyle(Theme.muted) }
+                    }
+                }
+            } header: {
+                Text("Research")
+            } footer: {
+                Text("Effects are in usual day-to-day swings of the outcome at your dose; + = better. Expected effect: all your goal outcomes, each group weighted by its share; the rows below it: one outcome group or category each (Habits, Liver, Kidney and Long-term health are outside the goal outcomes, so not in the expected effect).")
+            }
+            Section {
+                if let o = num("own"), let se = num("own_se") {
+                    LabeledContent((item.raw["pack"] as? String).map { "\($0), day on vs off" } ?? "Day on vs off",
+                                   value: String(format: "%+.3f ± %.3f", o, se))
+                } else {
+                    Text("No own estimate (too few days on or off).").foregroundStyle(Theme.muted)
+                }
+                if let on = (item.raw["days_on"] as? NSNumber)?.intValue, let off = (item.raw["days_off"] as? NSNumber)?.intValue {
+                    LabeledContent("Days on / off", value: "\(on) / \(off)")
+                }
+                if let pack = item.raw["pack"] as? String, !pack.isEmpty {
+                    let n = (item.raw["pack_size"] as? NSNumber)?.intValue ?? 0
+                    Text("Part of \(pack)" + (n > 0 ? " (\(n) supplements taken on exactly the same days)" : "")
+                         + ": your data measures the pack as one, so the number above is the whole pack's. This supplement's combined value is its research value plus its share of the pack's difference from research, in proportion to how uncertain its research is.")
+                        .font(.system(size: 13)).foregroundStyle(Theme.muted)
+                } else if let n = (item.raw["same_days"] as? NSNumber)?.intValue, n > 0 {
+                    Text("Taken on exactly the same days as \(n) other supplements: your data can't tell them apart.")
+                        .font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+            } header: {
+                Text("My data")
+            } footer: {
+                Text("The next day's average goal outcome after a day on vs a day off, with the day before and the weekend held equal; ± = how uncertain.")
+            }
+            Section {
+                if let c = num("combined"), let sd = num("combined_sd") {
+                    LabeledContent("Research + my data", value: String(format: "%+.3f ± %.3f", c, sd))
+                }
+                if let p = num("per_usd") { LabeledContent("Per $ a day", value: String(format: "%+.3f", p)) }
+            } header: {
+                Text("Combined")
+            } footer: {
+                Text("The research as the starting point, moved by your own data as far as its precision allows.")
+            }
+            let cites = item.raw["citations"] as? [[String: Any]] ?? []
+            if !cites.isEmpty {
+                Section("Papers") {
+                    ForEach(Array(cites.enumerated()), id: \.offset) { _, c in
+                        let title = (c["title"] as? String ?? "") + ((c["year"] as? NSNumber).map { " (\($0.intValue))" } ?? "")
+                        if let u = link(c) {
+                            Link(title, destination: u).font(.system(size: 13))
+                        } else {
+                            Text(title).font(.system(size: 13))
+                        }
+                    }
+                }
+            }
+            SupplementAskSection(page: "supplements", key: item.id, name: item.raw["name"] as? String ?? item.id) { reasonsVersion += 1 }
+            Section {
+                TextField("$ a day", text: $price).keyboardType(.decimalPad)
+                Button("Save price") { save(Double(price.replacingOccurrences(of: "$", with: ""))) }
+                    .disabled(Double(price.replacingOccurrences(of: "$", with: "")) == nil)
+                if (item.raw["price_source"] as? String) == "user" {
+                    Button("Back to the estimate", role: .destructive) { save(nil) }
+                }
+            } header: {
+                Text("Price")
+            } footer: {
+                Text(((item.raw["price_source"] as? String) == "user" ? "Set by you." : "Estimate")
+                     + ((item.raw["product"] as? String).map { ": " + $0 } ?? "."))
+            }
+            if let error { Section { Text(error).foregroundStyle(.red) } }
         }
+        .navigationTitle(item.raw["name"] as? String ?? "Supplement")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { if let u = num("usd_per_day") { price = String(format: "%.2f", u) } }
     }
 
     private func link(_ c: [String: Any]) -> URL? {

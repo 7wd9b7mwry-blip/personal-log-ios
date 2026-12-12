@@ -62,6 +62,7 @@ struct ReportView: View {
             }
             .task { await load(); if store.report == nil { await store.refreshReport() } }
         }
+        .pushRoutes($path)   // detail pages pushed by value (pushPage, #252)
         // the AI's inline links (pdb://m/<id>, pdb://p/<lever>/<target>) open those pages
         .environment(\.openURL, OpenURLAction { url in
             if let route = Route(url: url) { path.append(route); return .handled }

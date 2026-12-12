@@ -8,7 +8,6 @@ struct TonightSection: View {
     @EnvironmentObject var store: Store
     @State private var data: [String: Any] = [:]
     @State private var looking: WatchedView.Title?
-    @State private var rating: WatchedView.Title?
     @State private var error: String?
 
     private var pick: [String: Any]? { data["pick"] as? [String: Any] }
@@ -42,13 +41,7 @@ struct TonightSection: View {
             Text("Suggested for tonight")
         }
         .task { await load() }
-        .sheet(item: $looking) { t in
-            LookupSheet(title: t, rate: {
-                looking = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { rating = t }
-            })
-        }
-        .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
+        .pushPage(item: $looking) { t in .lookup(Carried(id: t.id, value: LookupTarget(title: t) { await load() })) }
     }
 
     /// "Show · 3 × 21 min · wind-down 11:30 PM · score 91"
