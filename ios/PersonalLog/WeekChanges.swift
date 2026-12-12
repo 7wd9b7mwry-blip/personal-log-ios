@@ -193,6 +193,14 @@ struct WeekChangesView: View {
                 CardRow { Text(t["text"] as? String ?? "").font(.system(size: 13)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true) }
             }
         }
+        let air = data["home_air"] as? [[String: Any]] ?? []
+        if !air.isEmpty {
+            Card(title: "Indoor air", intro: "Kitchen and bathroom PM2.5 episodes, the biggest this week with their likely source.") {
+                ForEach(Array(air.enumerated()), id: \.offset) { _, a in
+                    CardRow { Text(a["text"] as? String ?? "").font(.system(size: 13)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
+        }
         let health = data["health"] as? [[String: Any]] ?? []
         Card(title: "Model and data health") {
             if health.isEmpty {
