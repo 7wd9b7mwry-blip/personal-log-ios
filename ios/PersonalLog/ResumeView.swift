@@ -17,6 +17,9 @@ final class ResumeModel: ObservableObject {
         let total: Double; let dims: [(String, Double)]
         var reviewTotal: Double? = nil; var reviewDims: [(String, Double)] = []; var feedback: String? = nil
     }
+    /// An Experience / Projects entry's (or the summary's) AI review score as a whole (phone request #233): its
+    /// overlapping bullets count once, next to the mean of its bullets' own scores and how much its lines overlap.
+    struct ItemScore { let total: Double; let whole: Bool; let bullets: Double?; let overlap: Double?; let dims: [(String, Double)] }
     /// The AI review of a version (phone request #58): rubric means, the overall read per attribute, the top changes.
     struct Review { let total: Double?; let dims: [(String, Double)]; let overall: [(String, String)]; let top: [String] }
     struct Question: Identifiable { let id: Int; let angle: String; let bullet: String?; let question: String }
@@ -50,6 +53,7 @@ final class ResumeModel: ObservableObject {
     @Published var uploads: [Upload] = []
     @Published var dims: [(String, Double)] = []
     @Published var sentences: [String: Sentence] = [:]
+    @Published var items: [String: ItemScore] = [:]
     @Published var review: Review?
     @Published var questions: [Question] = []
     @Published var facts: [Fact] = []
@@ -83,6 +87,20 @@ final class ResumeModel: ObservableObject {
                 .compactMap { k, n in num(s[k]).map { (n, $0) } }
             x.feedback = (s["feedback"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             m[t] = x
+        }
+        return m
+    }
+
+    /// item heading (as the markdown writes it) -> its score, from a version's review JSON (items, phone request #233).
+    static func itemMap(_ review: Any?) -> [String: ItemScore] {
+        var m: [String: ItemScore] = [:]
+        for (_, v) in (review as? [String: Any])?["items"] as? [String: Any] ?? [:] {
+            guard let x = v as? [String: Any], let h = x["head"] as? String,
+                  let t = num((x["total"] as? [String: Any])?["mean"]) else { continue }
+            m[h] = ItemScore(total: t, whole: x["basis"] as? String == "whole",
+                             bullets: num((x["bullets"] as? [String: Any])?["mean"]),
+                             overlap: num((x["overlap"] as? [String: Any])?["mean"]),
+                             dims: reviewNames.compactMap { k, n in num((x[k] as? [String: Any])?["mean"]).map { (n, $0) } })
         }
         return m
     }
@@ -130,6 +148,7 @@ final class ResumeModel: ObservableObject {
             let dd = sc["dims"] as? [String: Any] ?? [:]
             dims = Self.dimNames.compactMap { k, n in Self.num(dd[k]).map { (n, $0) } }
             sentences = Self.sentenceMap(sc, cur?["review"])
+            items = Self.itemMap(cur?["review"])
             review = Self.review(cur?["review"])
             questions = (o["questions"] as? [[String: Any]] ?? []).compactMap {
                 guard let id = Self.num($0["id"]), let q = $0["question"] as? String else { return nil }
@@ -178,13 +197,16 @@ final class ResumeModel: ObservableObject {
     }
 
     /// Uploads files one by one (app_resume_upload); the PC reads them within ~10 minutes. kind "detail": a file for
-    /// the knowledge bank (read in as a detail, never the resume / template; phone request #215).
-    func upload(_ files: [PickedFile], _ creds: Credentials, kind: String = "resume") async -> Bool {
+    /// the knowledge bank (read in as a detail, never the resume / template; phone request #215). `sent` fires per file
+    /// that went through, so a retry after a partial failure re-sends only the rest (#779).
+    func upload(_ files: [PickedFile], _ creds: Credentials, kind: String = "resume",
+                sent: ((PickedFile) -> Void)? = nil) async -> Bool {
         do {
             for f in files {
                 var p = f.payload
                 p["kind"] = kind
                 _ = try await API(creds: creds).rpc("app_resume_upload", json: ["p": p])
+                sent?(f)
             }
             await load(creds)
             return true
@@ -400,7 +422,11 @@ struct ResumeTextPage: View {
         } else if t.hasPrefix("## ") {
             Text(t.dropFirst(3)).font(.headline)
         } else if t.hasPrefix("### ") {
-            Text(t.dropFirst(4)).font(.subheadline.bold())
+            HStack(alignment: .firstTextBaseline) {
+                Text(t.dropFirst(4)).font(.subheadline.bold())
+                Spacer(minLength: 4)
+                if let sc = model.items[String(t.dropFirst(4))] { ResumeItemBadge(s: sc) }
+            }
         } else if t.hasPrefix("- ") {
             let s = String(t.dropFirst(2))
             HStack(alignment: .firstTextBaseline) {
@@ -623,7 +649,7 @@ struct ResumeUploadRows: View {
             Button(uploading ? "Uploading…" : "Upload \(files.count == 1 ? "it" : "them")") {
                 uploading = true
                 Task {
-                    if await model.upload(files, store.creds) { files = [] }
+                    _ = await model.upload(files, store.creds) { f in files.removeAll { $0.id == f.id } }
                     uploading = false
                 }
             }
@@ -672,6 +698,28 @@ struct ResumeScoreBadge: View {
         .padding(.horizontal, 6).padding(.vertical, 2)
         .background(resumeColor(v).opacity(0.18), in: Capsule())
         .foregroundStyle(resumeColor(v))
+    }
+}
+
+/// An item's score as a whole (phone request #233); tap for its breakdown next to its bullets' mean.
+struct ResumeItemBadge: View {
+    let s: ResumeModel.ItemScore
+    var body: some View {
+        Menu {
+            Section(s.whole ? "AI review, the item as a whole" : "AI review, mean of its bullets") {
+                ForEach(s.dims, id: \.0) { n, v in Text("\(n): \(Int(v.rounded()))") }
+            }
+            if s.whole, let b = s.bullets { Text("Its bullets on their own: \(Int(b.rounded()))") }
+            if let o = s.overlap { Text("Overlap between its bullets: \(Int(o.rounded()))") }
+        } label: {
+            HStack(spacing: 2) {
+                Image(systemName: "square.stack").font(.system(size: 8))
+                Text("\(Int(s.total.rounded()))").font(.caption.monospacedDigit().bold())
+            }
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(resumeColor(s.total).opacity(0.18), in: Capsule())
+            .foregroundStyle(resumeColor(s.total))
+        }
     }
 }
 
@@ -861,10 +909,16 @@ struct ResumeSheet: View {
                         Task {
                             let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             var ok = true
-                            if hasText { ok = await save(text) }
-                            if ok, !files.isEmpty, let attach {
-                                ok = await attach(files)
-                                if ok { files = [] }
+                            if hasText {
+                                ok = await save(text)
+                                if ok { text = "" }  // a retry after a failed upload doesn't add the text twice (#779)
+                            }
+                            if let attach {
+                                // One file at a time, each dropped once it's through: a retry sends only what failed.
+                                while ok, let f = files.first {
+                                    ok = await attach([f])
+                                    if ok { files.removeFirst() }
+                                }
                             }
                             if ok { dismiss() }
                             saving = false
