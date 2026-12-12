@@ -125,7 +125,13 @@ struct DailyOverview: View {
 }
 
 /// Daily News: the overview's top stories across topics, then a page per topic.
+/// A News page opened (app_news_open action 'view', #716): which topic pages I read, apart from source taps.
+func logNewsView(_ store: Store, _ page: String) async {
+    _ = try? await API(creds: store.creds).rpc("app_news_open", json: ["p_page": page, "p_title": "", "p_action": "view"])
+}
+
 struct NewsView: View {
+    @EnvironmentObject var store: Store
     let data: NewsData
     let reload: () async -> Void
 
@@ -161,6 +167,7 @@ struct NewsView: View {
         }
         .navigationTitle("Daily News")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await logNewsView(store, "news:all") }
     }
 }
 
@@ -206,6 +213,7 @@ struct NewsTopicView: View {
         }
         .navigationTitle(p?.title ?? data.topics.first(where: { "news:" + $0.key == page })?.title ?? "News")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await logNewsView(store, page) }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
