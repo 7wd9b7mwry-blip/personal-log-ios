@@ -749,7 +749,7 @@ struct ResumeItemsSection: View {
                     }
                 }
             } header: { Text("Experience & projects") } footer: {
-                Text("Each entry rated as a whole by the AI review: lines that repeat each other count once, so overlap shows as a lower score. Tap a score for its breakdown and its bullets' own average.")
+                Text("Each entry rated as a whole by the AI review, its heading (role, tools) included, so a one-line entry has its own score too: lines that repeat each other count once, so overlap shows as a lower score. Tap a score for its breakdown and its bullets' own average.")
             }
         }
     }
@@ -983,6 +983,11 @@ struct ResumeVersionView: View {
     @State private var error: String?
 
     private static func num(_ x: Any?) -> Double? { ResumeModel.num(x) }
+    /// The vector score is only the counted checks (no Technical attribute, phone request #243): not a quality score.
+    private var counted: Bool {
+        let s = (v?["scores"] as? [String: Any])?["sentences"] as? [[String: Any]] ?? []
+        return !s.isEmpty && !s.contains { $0["technical"] != nil }
+    }
 
     var body: some View {
         List {
@@ -992,7 +997,16 @@ struct ResumeVersionView: View {
                     HStack {
                         Image(systemName: v["accepted"] as? Bool == true ? "checkmark.circle.fill" : "minus.circle")
                             .foregroundStyle(v["accepted"] as? Bool == true ? .green : .secondary)
-                        Text(Self.num(v["score"]).map { String(format: "%.1f", $0) } ?? "–").font(.title3.monospacedDigit().bold())
+                        // the same numbers as the Versions list (phone request #247): the AI review total under the
+                        // current scoring leads; the vector score only when it's more than the counted checks (#243)
+                        let review = Self.num(v["review_total"])
+                        if !counted || review == nil {
+                            Text(Self.num(v["score"]).map { String(format: "%.1f", $0) } ?? "–").font(.title3.monospacedDigit().bold())
+                        }
+                        if let r = review {
+                            Text("AI \(String(format: "%.1f", r))").font(counted ? .title3.monospacedDigit().bold() : .body.monospacedDigit())
+                                .foregroundStyle(counted ? .primary : .secondary)
+                        }
                         if let a = Self.num(v["ats_score"]) { Text("ATS \(String(format: "%.0f", a))").monospacedDigit().foregroundStyle(.secondary) }
                         Spacer()
                         if let a = ResumeModel.date(v["at"]) { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary) }
