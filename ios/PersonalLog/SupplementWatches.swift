@@ -11,6 +11,36 @@ enum SupplementWatches {
         return (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
     }
 
+    /// The best combinations (phone request #254, public.app_supplement_plans): scope "stack" / "stack_plus".
+    static func plans(_ creds: Credentials) async throws -> [[String: Any]] {
+        let d = try await API(creds: creds).rpc("app_supplement_plans")
+        return (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
+    }
+
+    /// "$0.51 a day (now $1.41) · 6 of 51 covered · quality 65"
+    static func planLine(_ p: [String: Any]) -> String {
+        if let e = p["error"] as? String { return e }
+        var parts: [String] = []
+        if let u = Hunt.num(p["usd_per_day"]) {
+            var t = String(format: "$%.2f a day", u)
+            if let n = Hunt.num(p["now_usd_per_day"]), n > 0 { t += String(format: " (now $%.2f)", n) }
+            parts.append(t)
+        }
+        parts.append("\(Hunt.int(p["covered"]) ?? 0) of \(Hunt.int(p["targets"]) ?? 0) covered")
+        if let q = Hunt.num(p["quality"]) { parts.append("quality \(Int(q.rounded()))") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "$0.25 a day · score 90 · Amazon · saves $0.24 a day vs the next best"
+    static func pickLine(_ p: [String: Any]) -> String {
+        var parts: [String] = []
+        if let u = Hunt.num(p["usd_per_day"]) { parts.append(String(format: "$%.2f a day", u)) }
+        if let t = Hunt.num(p["total"]) { parts.append("score \(Int(t.rounded()))") }
+        if let s = p["store"] as? String { parts.append(s) }
+        if let v = Hunt.num(p["value"]), v >= 0.005 { parts.append(String(format: "worth $%.2f a day over the next best", v)) }
+        return parts.joined(separator: " · ")
+    }
+
     /// "Thorne Magnesium Bisglycinate · $0.21 a day · 74"
     static func line(_ p: [String: Any]?) -> String? {
         guard let p, let t = p["title"] as? String else { return nil }
@@ -22,10 +52,12 @@ enum SupplementWatches {
     }
 }
 
-/// Meds & supplements > Product watches: switch suggestions first, then what you take, then the recommended ones.
+/// Meds & supplements > Product watches: the best combinations, switch suggestions, then what you take grouped by the
+/// pack you take it in (its combo watch first: multis covering the pack, #254), then the recommended ones.
 struct SupplementWatchesView: View {
     @EnvironmentObject var store: Store
     @State private var items: [[String: Any]] = []
+    @State private var plans: [[String: Any]] = []
     @State private var error: String?
     @State private var loaded = false
 
@@ -38,10 +70,33 @@ struct SupplementWatchesView: View {
                 Text("One product watch per supplement you take and the top recommended ones: stores incl. Nootropics Depot, ranked on the research-backed form and dose, third-party testing, the brand, cost a day and the seller. Open a product and tap \"I take this one\"; a better or much cheaper one then shows as a switch.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if !plans.isEmpty {
+                Section {
+                    ForEach(Array(plans.enumerated()), id: \.offset) { _, p in
+                        NavigationLink { SupplementPlanView(plan: p) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(SupplementPlanView.title(p)).font(.subheadline.bold())
+                                Text(SupplementWatches.planLine(p)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: { Text("Best combination") } footer: {
+                    Text("The cheapest set of products, single supplements and multis, covering each supplement at its dose, weighted by quality.")
+                }
+            }
             let sw = part { $0["switch"] as? Bool == true }
             if !sw.isEmpty { Section("Switch suggested") { ForEach(Array(sw.enumerated()), id: \.offset) { _, w in row(w) } } }
             let taken = part { $0["switch"] as? Bool != true && $0["taken"] as? Bool == true }
-            if !taken.isEmpty { Section("What you take") { ForEach(Array(taken.enumerated()), id: \.offset) { _, w in row(w) } } }
+            let packs = Array(Set(taken.compactMap { $0["pack"] as? String })).sorted()
+            ForEach(packs, id: \.self) { pk in
+                let ws = taken.filter { $0["pack"] as? String == pk }
+                    .sorted { ($0["combo"] as? Bool == true ? 0 : 1) < ($1["combo"] as? Bool == true ? 0 : 1) }
+                Section(pk) { ForEach(Array(ws.enumerated()), id: \.offset) { _, w in row(w) } }
+            }
+            let single = taken.filter { ($0["pack"] as? String) == nil }
+            if !single.isEmpty {
+                Section(packs.isEmpty ? "What you take" : "Taken on their own") { ForEach(Array(single.enumerated()), id: \.offset) { _, w in row(w) } }
+            }
             let recs = part { $0["switch"] as? Bool != true && $0["taken"] as? Bool != true }
             if !recs.isEmpty { Section("Recommended") { ForEach(Array(recs.enumerated()), id: \.offset) { _, w in row(w) } } }
             if loaded && items.isEmpty && error == nil { Text("No supplement watches yet.").foregroundStyle(.secondary) }
@@ -56,7 +111,7 @@ struct SupplementWatchesView: View {
         NavigationLink { HuntView(id: Hunt.int(w["search_id"]) ?? 0) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(w["name"] as? String ?? "?").font(.subheadline.bold())
+                    Text(w["combo"] as? Bool == true ? "Multis covering all of it" : w["name"] as? String ?? "?").font(.subheadline.bold())
                     if w["switch"] as? Bool == true { Pill(text: "switch", kind: .warn) }
                     Spacer()
                     Text("\(Hunt.int(w["products"]) ?? 0) products").font(.caption2).foregroundStyle(.secondary)
@@ -77,7 +132,64 @@ struct SupplementWatchesView: View {
 
     private func load() async {
         do { items = try await SupplementWatches.load(store.creds); error = nil } catch { self.error = error.localizedDescription }
+        plans = (try? await SupplementWatches.plans(store.creds)) ?? []
         loaded = true
+    }
+}
+
+/// One best combination (phone request #254): its picks, most effective first (how much worse the best plan without
+/// each one is), what each covers, extras a multi adds (none harmful: those are left out), and what isn't covered yet.
+struct SupplementPlanView: View {
+    let plan: [String: Any]
+
+    static func title(_ p: [String: Any]) -> String {
+        p["scope"] as? String == "stack_plus" ? "What you take + recommended" : "What you take"
+    }
+
+    var body: some View {
+        let picks = plan["picks"] as? [[String: Any]] ?? []
+        List {
+            Section {
+                Text(SupplementWatches.planLine(plan)).font(.subheadline)
+                Text(plan["scope"] as? String == "stack_plus"
+                     ? "Your supplements at your doses plus the top recommended ones at their research doses."
+                     : "Your supplements at your doses; \"now\" is what the covered ones cost you today.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !picks.isEmpty {
+                Section("Most effective picks first") {
+                    ForEach(Array(picks.enumerated()), id: \.offset) { _, p in
+                        NavigationLink { HuntView(id: Hunt.int(p["search_id"]) ?? 0) } label: { pickRow(p) }
+                    }
+                }
+            }
+            if let m = plan["missing"] as? [String], !m.isEmpty {
+                Section {
+                    Text(m.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                } header: { Text("Not covered yet (\(m.count))") } footer: {
+                    Text("No checked product with a price and a dose count yet. Each watch runs once a day, so this fills in.")
+                }
+            }
+        }
+        .navigationTitle(Self.title(plan))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func pickRow(_ p: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(p["title"] as? String ?? "?").font(.subheadline.bold()).lineLimit(2)
+                if p["combo"] as? Bool == true { Pill(text: "multi", kind: .info) }
+                if p["mine"] as? Bool == true { Pill(text: "yours", kind: .good) }
+            }
+            Text(SupplementWatches.pickLine(p)).font(.caption).foregroundStyle(.secondary)
+            if let c = p["covers"] as? [String], !c.isEmpty {
+                Text("Covers: " + c.joined(separator: ", ")).font(.caption).lineLimit(3)
+            }
+            if let x = p["extras"] as? [String], !x.isEmpty {
+                Text("Also gives: " + x.joined(separator: ", ")).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
     }
 }
 
