@@ -18,8 +18,8 @@ final class ResumeModel: ObservableObject {
         var reviewTotal: Double? = nil; var reviewDims: [(String, Double)] = []; var feedback: String? = nil
     }
     /// An Experience / Projects entry's (or the summary's) AI review score as a whole (phone request #233): its
-    /// overlapping bullets count once, next to the mean of its bullets' own scores and how much its lines overlap.
-    struct ItemScore { let total: Double; let whole: Bool; let bullets: Double?; let overlap: Double?; let dims: [(String, Double)] }
+    /// overlapping bullets count once (so overlap shows as a lower score, #239), next to the mean of its bullets' scores.
+    struct ItemScore { let total: Double; let whole: Bool; let bullets: Double?; let dims: [(String, Double)] }
     /// The AI review of a version (phone request #58): rubric means, the overall read per attribute, the top changes.
     struct Review { let total: Double?; let dims: [(String, Double)]; let overall: [(String, String)]; let top: [String] }
     struct Question: Identifiable { let id: Int; let angle: String; let bullet: String?; let question: String }
@@ -91,15 +91,15 @@ final class ResumeModel: ObservableObject {
         return m
     }
 
-    /// item heading (as the markdown writes it) -> its score, from a version's review JSON (items, phone request #233).
-    static func itemMap(_ review: Any?) -> [String: ItemScore] {
+    /// item heading (as the markdown writes it) -> its score, from a version's items (phone request #233: its re-score
+    /// under the current scoring, else its own review; #239).
+    static func itemMap(_ items: Any?) -> [String: ItemScore] {
         var m: [String: ItemScore] = [:]
-        for (_, v) in (review as? [String: Any])?["items"] as? [String: Any] ?? [:] {
+        for (_, v) in items as? [String: Any] ?? [:] {
             guard let x = v as? [String: Any], let h = x["head"] as? String,
                   let t = num((x["total"] as? [String: Any])?["mean"]) else { continue }
             m[h] = ItemScore(total: t, whole: x["basis"] as? String == "whole",
                              bullets: num((x["bullets"] as? [String: Any])?["mean"]),
-                             overlap: num((x["overlap"] as? [String: Any])?["mean"]),
                              dims: reviewNames.compactMap { k, n in num((x[k] as? [String: Any])?["mean"]).map { (n, $0) } })
         }
         return m
@@ -148,7 +148,7 @@ final class ResumeModel: ObservableObject {
             let dd = sc["dims"] as? [String: Any] ?? [:]
             dims = Self.dimNames.compactMap { k, n in Self.num(dd[k]).map { (n, $0) } }
             sentences = Self.sentenceMap(sc, cur?["review"])
-            items = Self.itemMap(cur?["review"])
+            items = Self.itemMap(cur?["items"] ?? (cur?["review"] as? [String: Any])?["items"])
             review = Self.review(cur?["review"])
             questions = (o["questions"] as? [[String: Any]] ?? []).compactMap {
                 guard let id = Self.num($0["id"]), let q = $0["question"] as? String else { return nil }
@@ -381,6 +381,7 @@ struct ResumeScoresPage: View {
             } header: { Text("Score") } footer: {
                 Text("Vector checks: each sentence's similarity to strong vs weak example bullets (technical, impact, ownership; so it rewards resembling the examples, not the attribute itself); quantified and concise are counted. The AI review below rates the attribute directly. A rewrite (one an hour, the specialties in turn) replaces the resume only when it scores higher and passes a separate accuracy check against your knowledge bank. Hard limits: it fits on one page and doesn't read worse in the ATS dry runs (3 PDF text readers + a parser; the worst one counts). It's typeset in LaTeX" + (model.template.map { " from your template (\($0))" } ?? "") + ".")
             }
+            ResumeItemsSection(items: model.items, markdown: model.markdown)
             if let r = model.review { ResumeReviewSection(r: r) }
         }
         .navigationTitle("Scores")
@@ -710,7 +711,6 @@ struct ResumeItemBadge: View {
                 ForEach(s.dims, id: \.0) { n, v in Text("\(n): \(Int(v.rounded()))") }
             }
             if s.whole, let b = s.bullets { Text("Its bullets on their own: \(Int(b.rounded()))") }
-            if let o = s.overlap { Text("Overlap between its bullets: \(Int(o.rounded()))") }
         } label: {
             HStack(spacing: 2) {
                 Image(systemName: "square.stack").font(.system(size: 8))
@@ -719,6 +719,31 @@ struct ResumeItemBadge: View {
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(resumeColor(s.total).opacity(0.18), in: Capsule())
             .foregroundStyle(resumeColor(s.total))
+        }
+    }
+}
+
+/// Each Experience / Projects entry and the summary with its score as a whole (phone request #239), in resume order.
+struct ResumeItemsSection: View {
+    let items: [String: ResumeModel.ItemScore]
+    let markdown: String?
+    var body: some View {
+        let heads = (markdown ?? "").components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.hasPrefix("### ") }.map { String($0.dropFirst(4)) }
+        let order = ["Summary"] + heads
+        let rows = order.filter { items[$0] != nil } + items.keys.filter { !order.contains($0) }.sorted()
+        if !rows.isEmpty {
+            Section {
+                ForEach(rows, id: \.self) { h in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(h).font(.callout)
+                        Spacer(minLength: 4)
+                        if let sc = items[h] { ResumeItemBadge(s: sc) }
+                    }
+                }
+            } header: { Text("Experience & projects") } footer: {
+                Text("Each entry rated as a whole by the AI review: lines that repeat each other count once, so overlap shows as a lower score. Tap a score for its breakdown and its bullets' own average.")
+            }
         }
     }
 }
@@ -1014,6 +1039,8 @@ struct ResumeVersionView: View {
                         Text("Each reads the PDF's text as an applicant tracking system does (poppler in reading order, poppler by layout, pypdf), then checks the text comes out in order, the headings, contact, dates and glyphs. The score is the worst reader's.")
                     }
                 }
+                ResumeItemsSection(items: ResumeModel.itemMap(v["items"] ?? (v["review"] as? [String: Any])?["items"]),
+                                   markdown: v["markdown"] as? String)
                 if let r = ResumeModel.review(v["review"]) { ResumeReviewSection(r: r) }
                 if let ch = (v["review"] as? [String: Any])?["changes"] as? [String: Any] {
                     let changed = ch["changed"] as? [[String: Any]] ?? []
