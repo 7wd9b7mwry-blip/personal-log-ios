@@ -16,6 +16,8 @@ final class ResumeModel: ObservableObject {
     struct Sentence {
         let total: Double; let dims: [(String, Double)]
         var reviewTotal: Double? = nil; var reviewDims: [(String, Double)] = []; var feedback: String? = nil
+        /// Only the counted checks (Labs resume_vector_counted, phone request #243): their total isn't a quality score.
+        var counted: Bool { !dims.isEmpty && !dims.contains { $0.0 == "Technical" } }
     }
     /// An Experience / Projects entry's (or the summary's) AI review score as a whole (phone request #233): its
     /// overlapping bullets count once (so overlap shows as a lower score, #239), next to the mean of its bullets' scores.
@@ -45,6 +47,10 @@ final class ResumeModel: ObservableObject {
 
     @Published var markdown: String?
     @Published var score: Double?
+    /// The vector score is only the counted checks (quantified, concise; phone request #243): the AI review leads.
+    var counted: Bool { !dims.isEmpty && !dims.contains { $0.0 == "Technical" } }
+    /// The headline score: the AI review's total when the vector score is only the counted checks.
+    var headline: Double? { counted ? review?.total : score }
     @Published var updated: Date?
     @Published var currentID: Int?
     @Published var ats: Double?
@@ -322,9 +328,9 @@ struct ResumeView: View {
     /// Score, AI review and ATS in one line; the bars and the review open behind it.
     private var scoreRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(model.score.map { String(format: "%.1f", $0) } ?? "–").font(.title2.monospacedDigit().bold())
-            Text("/ 100").font(.caption).foregroundStyle(.secondary)
-            if let t = model.review?.total { chip("AI", t) }
+            Text(model.headline.map { String(format: "%.1f", $0) } ?? "–").font(.title2.monospacedDigit().bold())
+            Text(model.counted ? "/ 100 AI" : "/ 100").font(.caption).foregroundStyle(.secondary)
+            if !model.counted, let t = model.review?.total { chip("AI", t) }
             if let a = model.ats { chip("ATS", a) }
             Spacer(minLength: 4)
             if let u = model.updated { Text(u, format: .dateTime.month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary) }
@@ -371,15 +377,15 @@ struct ResumeScoresPage: View {
         List {
             Section {
                 HStack {
-                    Text(model.score.map { String(format: "%.1f", $0) } ?? "–").font(.title2.monospacedDigit().bold())
-                    Text("/ 100").foregroundStyle(.secondary)
+                    Text(model.headline.map { String(format: "%.1f", $0) } ?? "–").font(.title2.monospacedDigit().bold())
+                    Text(model.counted ? "/ 100 AI review" : "/ 100").foregroundStyle(.secondary)
                     Spacer()
                     if let u = model.updated { Text(u, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary) }
                 }
                 if let a = model.ats { ResumeBar(name: "ATS", v: a) }
                 ForEach(model.dims, id: \.0) { n, v in ResumeBar(name: n, v: v) }
             } header: { Text("Score") } footer: {
-                Text("Vector checks: each sentence's similarity to strong vs weak example bullets (technical, impact, ownership; so it rewards resembling the examples, not the attribute itself); quantified and concise are counted. The AI review below rates the attribute directly. A rewrite (one an hour, the specialties in turn) replaces the resume only when it scores higher and passes a separate accuracy check against your knowledge bank. Hard limits: it fits on one page and doesn't read worse in the ATS dry runs (3 PDF text readers + a parser; the worst one counts). It's typeset in LaTeX" + (model.template.map { " from your template (\($0))" } ?? "") + ".")
+                Text((model.counted ? "Counted checks: quantified (numbers in a line) and concise (words past 32 cost) only. The vector checks for technical, impact and ownership were dropped: on 529 reviewed lines they agreed with the AI review at 0.08-0.49 (Spearman), new technical terms no worse than known ones, and they had blocked rewrites the review passed. They never gate a rewrite; the AI review below rates each attribute. " : "Vector checks: each sentence's similarity to strong vs weak example bullets (technical, impact, ownership; so it rewards resembling the examples, not the attribute itself); quantified and concise are counted. The AI review below rates the attribute directly. ") + "A rewrite (one an hour, the specialties in turn) replaces the resume only when it scores higher and passes a separate accuracy check against your knowledge bank. Hard limits: it fits on one page and doesn't read worse in the ATS dry runs (3 PDF text readers + a parser; the worst one counts). It's typeset in LaTeX" + (model.template.map { " from your template (\($0))" } ?? "") + ".")
             }
             ResumeItemsSection(items: model.items, markdown: model.markdown)
             if let r = model.review { ResumeReviewSection(r: r) }
@@ -521,7 +527,7 @@ struct ResumeVersionsPage: View {
                             Image(systemName: v.accepted ? "checkmark.circle.fill" : "minus.circle").foregroundStyle(v.accepted ? .green : .secondary)
                             if v.original { Text("Original").font(.caption.bold()).foregroundStyle(.blue) }
                             if v.track != "general" { Text(model.tracks.first { $0.key == v.track }?.name ?? v.track).font(.caption.bold()).foregroundStyle(.purple) }
-                            Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit()
+                            if !model.counted { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
                             if let r = v.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
@@ -679,14 +685,15 @@ struct ResumeScoreBadge: View {
     let s: ResumeModel.Sentence
     var body: some View {
         Menu {
-            Section("Vector checks") { ForEach(s.dims, id: \.0) { n, v in Text("\(n): \(Int(v.rounded()))") } }
+            Section(s.counted ? "Counted checks" : "Vector checks") { ForEach(s.dims, id: \.0) { n, v in Text("\(n): \(Int(v.rounded()))") } }
             if !s.reviewDims.isEmpty {
                 Section("AI review") { ForEach(s.reviewDims, id: \.0) { n, v in Text("\(n): \(Int(v.rounded()))") } }
             }
             if let f = s.feedback { Section("Feedback") { Text(f) } }
         } label: {
             HStack(spacing: 3) {
-                capsule(s.total)
+                // the counted checks' total isn't a quality score (phone request #243): the AI review's only
+                if !s.counted || s.reviewTotal == nil { capsule(s.total) }
                 if let r = s.reviewTotal { capsule(r, ai: true) }
             }
         }
@@ -767,7 +774,7 @@ struct ResumeSentenceRow: View {
         }
     }
     private func dimLine(_ d: [(String, Double)], ai: Bool = false) -> some View {
-        var t = Text(ai ? "AI  " : "Vec  ").foregroundColor(.secondary)
+        var t = Text(ai ? "AI  " : d.contains(where: { $0.0 == "Technical" }) ? "Vec  " : "Count  ").foregroundColor(.secondary)
         for (i, x) in d.enumerated() {
             let label = Text((i > 0 ? " · " : "") + x.0 + " ")
             let value = Text(String(Int(x.1.rounded()))).foregroundColor(resumeColor(x.1)).bold()
