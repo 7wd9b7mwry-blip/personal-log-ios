@@ -194,6 +194,13 @@ struct SearchesView: View {
                         }
                     }
                 }
+                // supplement product watches (#248): their own list, not in Products
+                NavigationLink { SupplementWatchesView() } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label("Supplements", systemImage: "pills").font(.headline)
+                        Text("A product watch per supplement you take or are recommended").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 // Decisions (DecisionsView.swift): options, criteria, expected value
                 NavigationLink { DecisionsView() } label: {
                     VStack(alignment: .leading, spacing: 3) {
@@ -815,7 +822,7 @@ struct HuntView: View {
                                     ("dismissed", "Dismissed (\(Hunt.int(data["dismissed"]) ?? 0))")])
                 if candidates.isEmpty { Text("Nothing here yet.").foregroundStyle(.secondary) }
                 ForEach(Array(candidates.enumerated()), id: \.offset) { i, c in
-                    NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product") { await load() } } label: { row(i + 1, c) }
+                    NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
                 }
             } footer: {
                 if let m = tiers?["method"] as? String { Text(m) }
@@ -824,7 +831,7 @@ struct HuntView: View {
                 Section {
                     DisclosureGroup("Not checked yet (\(n))", isExpanded: $showUnchecked) {
                         ForEach(Array(unchecked.enumerated()), id: \.offset) { i, c in
-                            NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product") { await load() } } label: { row(i + 1, c) }
+                            NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
                         }
                     }
                 } footer: {
@@ -879,6 +886,12 @@ struct HuntView: View {
         }
     }
 
+    /// A supplement watch (#248): whether c is the product I take (params.mine); nil for other watches.
+    private func mine(_ c: [String: Any]) -> Bool? {
+        guard let p = search["params"] as? [String: Any], p["supplement"] != nil else { return nil }
+        return Hunt.int(p["mine"]) != nil && Hunt.int(p["mine"]) == Hunt.int(c["id"])
+    }
+
     private func row(_ rank: Int, _ c: [String: Any]) -> some View {
         let excluded = c["excluded"] as? Bool ?? false
         let scored = Hunt.int(c["scored"]) ?? 0, total = Hunt.int(c["criteria"]) ?? 0
@@ -904,6 +917,7 @@ struct HuntView: View {
                     }
                 }
                 Text(c["title"] as? String ?? "").font(.subheadline).lineLimit(2).strikethrough(excluded)
+                if mine(c) == true { Text("You take this one").font(.caption2.bold()).foregroundStyle(Theme.good) }
                 HStack(spacing: 6) {
                     if !cheap, let p = Hunt.money(c["price"]) { Text(p) }
                     if let pr {
@@ -1016,7 +1030,10 @@ struct HuntCandidatePage: View {
     @EnvironmentObject var store: Store
     let candidate: [String: Any]
     var product = false
+    /// a supplement watch's product (#248): whether it's the one I take; nil elsewhere
+    var mine: Bool? = nil
     let changed: () async -> Void
+    @State private var mineNow: Bool?
     @State private var status = ""
     @State private var note = ""
     @State private var error: String?
@@ -1025,6 +1042,13 @@ struct HuntCandidatePage: View {
     var body: some View {
         let c = candidate
         List {
+            if let m = mineNow ?? mine {
+                Section {
+                    Button(m ? "You take this one · undo" : "I take this one") { Task { await setMine(!m) } }
+                } footer: {
+                    Text("Marks your product in this supplement's watch: a clearly better or much cheaper one then shows as a switch, and its cost a day feeds your supplement costs.")
+                }
+            }
             if product { HuntProductSections(candidate: c) }
             Section {
                 HStack(alignment: .firstTextBaseline) {
@@ -1153,6 +1177,14 @@ struct HuntCandidatePage: View {
         do {
             _ = try await Hunt.call("app_hunt_candidate", ["id": Hunt.int(candidate["id"]) ?? 0, "status": status, "feedback": note], store.creds)
             saved = true
+            await changed()
+        } catch { self.error = APIError.describe(error) }
+    }
+
+    private func setMine(_ on: Bool) async {
+        do {
+            _ = try await Hunt.call("app_hunt_candidate", ["id": Hunt.int(candidate["id"]) ?? 0, "mine": on], store.creds)
+            mineNow = on
             await changed()
         } catch { self.error = APIError.describe(error) }
     }

@@ -354,6 +354,7 @@ struct DiscoverySheet: View {
             Form {
                 if let k = str("key") { SupplementReasonsSection(key: k, taken: item.change, version: reasonsVersion) }
                 if item.change { changeSections } else { pickSections }
+                if let k = str("key") { SupplementWatchSection(key: k) }   // its product watch (#248)
                 if let k = str("key") {
                     SupplementAskSection(page: "supplements_discovery", key: k, name: str("name") ?? k, taken: item.change) { reasonsVersion += 1 }
                 }

@@ -463,6 +463,8 @@ enum EntityRoute: Hashable {
     case urineReading(Int)         // one strip photo's reading (UrineReadingView)
     case eegContext, brainEngagement, eegFunLab   // the headband's "More" pages (EEGMoreCard)
     case recs(section: String, title: String)    // a Rankings section (RecsSectionView: habits / food / supplements)
+    case supplementRecs                          // Recommendations > Supplements (SupplementDiscoveryView)
+    case supplementWatches                       // one product watch per supplement (SupplementWatchesView, #248)
     case mediaRank(String)                       // a media ranking (shows / movies / games)
     case eegRange(from: String, to: String?, title: String)   // a headband day / range (EEGSessionView)
 
@@ -491,6 +493,8 @@ enum EntityRoute: Hashable {
         case .brainEngagement: BrainEngagementView()
         case .eegFunLab: EEGFunLabView()
         case let .recs(section, title): RecsSectionView(section: section, title: title)
+        case .supplementRecs: SupplementDiscoveryView()
+        case .supplementWatches: SupplementWatchesView()
         case let .mediaRank(kind): MediaRankView(kind: kind)
         case let .eegRange(from, to, title): EEGSessionView(from: from, to: to, title: title)
         }

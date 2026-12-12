@@ -195,6 +195,18 @@ struct MedsHubView: View {
         let groups = LogHubs.medsGroups(store)
         List {
             SupplementsSection()
+            // Rankings / Recommendations / product watches from the hub (phone request #248)
+            Section("Research and products") {
+                NavigationLink(value: EntityRoute.supplementRecs) {
+                    Label("Recommended: new ones and changes", systemImage: "sparkles").font(.subheadline)
+                }
+                NavigationLink(value: EntityRoute.recs(section: "supplements", title: "Supplements")) {
+                    Label("Rankings: what you take, by effect", systemImage: "list.number").font(.subheadline)
+                }
+                NavigationLink(value: EntityRoute.supplementWatches) {
+                    Label("Product watches: best product, switch", systemImage: "scope").font(.subheadline)
+                }
+            }
             Section {
                 if let d = curves {
                     Group {
