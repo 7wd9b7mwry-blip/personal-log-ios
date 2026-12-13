@@ -170,7 +170,7 @@ struct EventEditView: View {
     private var isSessionPart: Bool { event.kind == "start" || event.kind == "end" }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("Name", text: $name)
@@ -260,7 +260,7 @@ struct EventAddView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("What: a button's name or anything", text: $name)

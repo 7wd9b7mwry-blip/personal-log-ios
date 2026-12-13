@@ -592,7 +592,7 @@ struct WorkoutEditView: View {
     private let rpes: [Double] = [6, 7, 7.5, 8, 8.5, 9, 9.5, 10]
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if draft.source == "ai" && (draft.request != nil || draft.aiNotes != nil) {
                     Section {
@@ -809,7 +809,7 @@ struct HevyTemplatePicker: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             List {
                 let used = matches.filter { $0.uses > 0 }
                 let rest = matches.filter { $0.uses == 0 }

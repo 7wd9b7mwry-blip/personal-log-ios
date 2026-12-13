@@ -73,7 +73,7 @@ struct DeviceEdit: View {
     private var name: String { device["name"] as? String ?? "" }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 Section {

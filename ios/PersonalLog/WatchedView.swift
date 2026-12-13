@@ -158,7 +158,7 @@ struct WatchedView: View {
     private func list(_ key: String) -> [Title] { (data[key] as? [[String: Any]] ?? []).map(Title.init) }
 
     var body: some View {
-        if embedded { page } else { NavigationStack { page } }
+        if embedded { page } else { OwnStack { page } }
     }
 
     private var page: some View {
@@ -652,7 +652,7 @@ struct RateSheet: View {
     @State private var saving = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     Text("\(Int(score))").font(.system(size: 56, weight: .bold).monospacedDigit()).frame(maxWidth: .infinity)

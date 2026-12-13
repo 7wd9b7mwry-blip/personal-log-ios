@@ -85,7 +85,7 @@ struct HubLogSheet: View {
     @State private var stoolPrompt: StoolPrompt?
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             VStack(spacing: 0) {
                 TimeBar()
                 StatusLine()

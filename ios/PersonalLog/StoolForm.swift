@@ -66,7 +66,7 @@ struct StoolFormSheet: View {
     var onDone: (() -> Void)? = nil
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             List {
                 Section {
                     ForEach(Bristol.kinds) { k in

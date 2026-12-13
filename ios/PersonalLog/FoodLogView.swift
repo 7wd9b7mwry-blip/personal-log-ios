@@ -385,7 +385,7 @@ struct FoodAmountView: View {
     private var timeChanged: Bool { edit.at.map { abs($0.timeIntervalSince(time)) >= 60 } ?? false }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     HStack {
@@ -437,7 +437,7 @@ struct FoodTargetsView: View {
     @State private var error: String?
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     ForEach(foodMacros, id: \.key) { m in

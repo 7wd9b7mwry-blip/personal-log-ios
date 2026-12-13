@@ -119,7 +119,7 @@ struct ReasonEditSheet: View {
     @State private var busy = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("What it's for (e.g. sleep)", text: $target)

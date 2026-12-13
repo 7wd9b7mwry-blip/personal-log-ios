@@ -106,7 +106,7 @@ struct DoseEdit: View {
     @State private var metric: CatalogMetric?   // the dose's own metric (its key), when it has days in the analysis
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 if dose == nil {

@@ -1434,7 +1434,7 @@ struct HuntCriterionSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("Name", text: $label)
@@ -1593,7 +1593,7 @@ struct HuntSettingsSheet: View {
     @State private var loaded = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("Name", text: $name)
@@ -2142,7 +2142,7 @@ struct HuntBarSheet: View {
     @State private var loaded = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField(placeholder, text: $text).keyboardType(.numberPad)

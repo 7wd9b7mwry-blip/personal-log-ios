@@ -584,7 +584,7 @@ struct SymptomLogSheet: View {
     @State private var logged: String?   // the context line after a symptom log: the ECG prompt shows with it
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let logged {
                     Section {

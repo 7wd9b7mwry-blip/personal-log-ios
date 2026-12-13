@@ -101,7 +101,7 @@ struct CommentThread: View {
         .task(id: itemID) { await reload() }
         .onChange(of: store.deletedChange) { _, _ in Task { await reload() } }   // a delete / Undo
         .sheet(item: $editing) { c in
-            NavigationStack {
+            OwnStack {
                 Form { TextField("Comment", text: $editText, axis: .vertical).lineLimit(3...12) }
                     .navigationTitle("Edit comment").navigationBarTitleDisplayMode(.inline)
                     .toolbar {

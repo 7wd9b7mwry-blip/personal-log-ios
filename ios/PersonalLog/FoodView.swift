@@ -19,7 +19,7 @@ struct FoodView: View {
 
     var body: some View {
         Group {
-            if embedded { content } else { NavigationStack { content } }
+            if embedded { content } else { OwnStack { content } }
         }
         .sheet(item: $chosen) { c in RecipeSheet(name: c.name, startServings: c.servings) }
         .sheet(isPresented: $askAI) { AskAIView(kind: "food") { await store.refresh() } }
@@ -215,7 +215,7 @@ struct RecipeSheet: View {
 
     @ViewBuilder private var sheetBody: some View {
         let recipe = store.recipes.recipes[name]
-        NavigationStack {
+        OwnStack {
             Form {
                 Section(recipe?.prompt ?? "How many?") {
                     Stepper(value: $servings, in: 1...20, step: 1) {

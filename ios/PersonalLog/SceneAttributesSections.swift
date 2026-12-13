@@ -229,7 +229,7 @@ private struct FacetEditor: View {
     @State private var picked: Set<String> = []
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             List {
                 Section {
                     ForEach(options, id: \.self) { o in

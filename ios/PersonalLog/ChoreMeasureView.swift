@@ -92,7 +92,7 @@ struct ChoreMeasureView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.red)

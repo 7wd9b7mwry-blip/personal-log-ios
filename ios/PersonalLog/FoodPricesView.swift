@@ -311,7 +311,7 @@ struct FoodPriceView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if edit.title.isEmpty {
                     Section { TextField("Food name, as logged", text: $title) }

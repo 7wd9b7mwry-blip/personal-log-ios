@@ -54,6 +54,9 @@ final class ResumeModel: ObservableObject {
     var counted: Bool { !dims.isEmpty && !dims.contains { $0.0 == "Technical" } }
     /// The headline score: the AI review's total when the vector score is only the counted checks.
     var headline: Double? { counted ? review?.total : score }
+    /// One lead rule for the list, the version page and the header (#896): the AI review leads (and the vector score
+    /// is hidden) when the shown vector score is only the counted checks and there is a review total.
+    static func leadsWithReview(counted: Bool, review: Double?) -> Bool { counted && review != nil }
     @Published var updated: Date?
     @Published var currentID: Int?
     @Published var ats: Double?
@@ -531,7 +534,7 @@ struct ResumeVersionsPage: View {
                             Image(systemName: v.accepted ? "checkmark.circle.fill" : "minus.circle").foregroundStyle(v.accepted ? .green : .secondary)
                             if v.original { Text("Original").font(.caption.bold()).foregroundStyle(.blue) }
                             if v.track != "general" { Text(model.tracks.first { $0.key == v.track }?.name ?? v.track).font(.caption.bold()).foregroundStyle(.purple) }
-                            if !model.counted { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
+                            if !ResumeModel.leadsWithReview(counted: model.counted, review: v.review) { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
                             if let r = v.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
@@ -910,7 +913,7 @@ struct ResumeSheet: View {
     @State private var photoError: String?
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextEditor(text: $text).frame(minHeight: 240)
@@ -1000,8 +1003,10 @@ struct ResumeVersionView: View {
     @State private var error: String?
 
     private static func num(_ x: Any?) -> Double? { ResumeModel.num(x) }
-    /// The vector score is only the counted checks (no Technical attribute, phone request #243): not a quality score.
+    /// The shown vector score is only the counted checks (phone request #243): not a quality score. The RPC's
+    /// score_counted describes the scoring behind the shown (re-)score (#896); older servers: the stored sentences.
     private var counted: Bool {
+        if let c = v?["score_counted"] as? Bool { return c }
         let s = (v?["scores"] as? [String: Any])?["sentences"] as? [[String: Any]] ?? []
         return !s.isEmpty && !s.contains { $0["technical"] != nil }
     }
@@ -1017,12 +1022,13 @@ struct ResumeVersionView: View {
                         // the same numbers as the Versions list (phone request #247): the AI review total under the
                         // current scoring leads; the vector score only when it's more than the counted checks (#243)
                         let review = Self.num(v["review_total"])
-                        if !counted || review == nil {
+                        let lead = ResumeModel.leadsWithReview(counted: counted, review: review)
+                        if !lead {
                             Text(Self.num(v["score"]).map { String(format: "%.1f", $0) } ?? "–").font(.title3.monospacedDigit().bold())
                         }
                         if let r = review {
-                            Text("AI \(String(format: "%.1f", r))").font(counted ? .title3.monospacedDigit().bold() : .body.monospacedDigit())
-                                .foregroundStyle(counted ? .primary : .secondary)
+                            Text("AI \(String(format: "%.1f", r))").font(lead ? .title3.monospacedDigit().bold() : .body.monospacedDigit())
+                                .foregroundStyle(lead ? .primary : .secondary)
                         }
                         if let a = Self.num(v["ats_score"]) { Text("ATS \(String(format: "%.0f", a))").monospacedDigit().foregroundStyle(.secondary) }
                         Spacer()

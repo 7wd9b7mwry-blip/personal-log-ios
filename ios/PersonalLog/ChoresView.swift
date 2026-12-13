@@ -1292,7 +1292,7 @@ struct ChoreEditView: View {
     private let weekdayNames = [(1, "M"), (2, "T"), (3, "W"), (4, "T"), (5, "F"), (6, "S"), (7, "S")]
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("Name", text: $chore.name)

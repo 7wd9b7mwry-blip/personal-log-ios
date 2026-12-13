@@ -55,7 +55,7 @@ struct AskAIView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             List {
                 Section {
                     TextField(placeholder, text: $text, axis: .vertical)

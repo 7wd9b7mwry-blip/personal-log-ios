@@ -453,7 +453,7 @@ struct UrineBlockPicker: View {
     let pick: (Int) -> Void
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             List {
                 ForEach(Array(pad.blocks.enumerated()), id: \.offset) { i, b in
                     Button {
@@ -487,7 +487,7 @@ struct UrineManualView: View {
     @State private var error: String?
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 DatePicker("Taken", selection: $when)
                 Section("Pads") {

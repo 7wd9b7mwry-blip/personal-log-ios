@@ -551,9 +551,18 @@ private struct PushPage<T>: ViewModifier {
                 if let push { push(route(i)) } else { fallback = FallbackPage(route: route(i)) }
             }
             .sheet(item: $fallback) { f in
-                NavigationStack { f.route.destination.entityRoutes().pushRoutes(nil) }
+                OwnStack { f.route.destination.entityRoutes() }
             }
     }
+}
+
+/// A NavigationStack of its own (a sheet's, or a screen shown standalone). Sheets inherit the presenter's environment,
+/// so a tab's pushRoute would push pages onto the hidden tab under the sheet (#914): this stack clears it and pushPage
+/// opens its pages over the sheet instead. Tab roots with a path use NavigationStack(path:) + pushRoutes($path).
+struct OwnStack<Root: View>: View {
+    let root: Root
+    init(@ViewBuilder root: () -> Root) { self.root = root() }
+    var body: some View { NavigationStack { root }.pushRoutes(nil) }
 }
 
 extension View {

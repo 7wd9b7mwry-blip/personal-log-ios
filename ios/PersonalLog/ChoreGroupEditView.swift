@@ -18,7 +18,7 @@ struct ChoreGroupEditView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("Name", text: $group.name)

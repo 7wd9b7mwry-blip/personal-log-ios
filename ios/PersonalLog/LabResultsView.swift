@@ -443,7 +443,7 @@ struct LabResultEditView: View {
     private var known: LabTest? { all?.tests.first { $0.name.caseInsensitiveCompare(name.trimmingCharacters(in: .whitespaces)) == .orderedSame } }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("Test (e.g. Vitamin D, 25-Hydroxy)", text: $name)

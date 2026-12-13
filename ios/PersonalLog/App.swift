@@ -78,7 +78,7 @@ struct RootView: View {
                 // the wake alarm's "Take photos" opens the photo steps over whichever tab is showing
                 .fullScreenCover(isPresented: $chores.showMorningPhotos) { MorningPhotosView().environmentObject(store) }
         } else {
-            NavigationStack { SettingsView() }
+            OwnStack { SettingsView() }
         }
     }
 
@@ -129,7 +129,7 @@ struct RootStack<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        if embedded { content } else { NavigationStack { content } }
+        if embedded { content } else { OwnStack { content } }
     }
 }
 

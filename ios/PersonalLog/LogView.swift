@@ -224,7 +224,7 @@ struct AmountSheet: View {
     @State private var text = ""
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 HStack {
                     TextField("Amount", text: $text).keyboardType(.decimalPad).font(.title2)

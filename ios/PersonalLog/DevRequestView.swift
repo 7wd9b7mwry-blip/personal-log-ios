@@ -676,7 +676,7 @@ struct ClaudeDoView: View {
     @State private var error: String?
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             List {
                 if let sentID, let r = model.request(sentID) {
                     Section("Your request") { DevRequestRow(r: r) }

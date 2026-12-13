@@ -956,7 +956,7 @@ struct BookProgressSheet: View {
     @State private var error: String?
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     LabeledContent("Now", value: "\(Int(book.progress))%")

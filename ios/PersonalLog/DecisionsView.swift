@@ -304,7 +304,7 @@ struct NewDecisionSheet: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             List {
                 Section {
                     TextField("e.g. Buy the UPS now at ~$230 or wait for a deal before my birthday in January", text: $text, axis: .vertical)
@@ -1136,7 +1136,7 @@ struct ChooseSheet: View {
     @State private var error: String?
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     Text("You went with \(label).")
@@ -1200,7 +1200,7 @@ struct ReviewSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 ForEach(uncs) { u in
                     Picker(u.label, selection: Binding(get: { picks[u.id] ?? "" }, set: { picks[u.id] = $0 })) {

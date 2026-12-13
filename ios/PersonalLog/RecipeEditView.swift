@@ -85,7 +85,7 @@ struct RecipeEditView: View {
     }
 
     private var addSheet: some View {
-        NavigationStack {
+        OwnStack {
             List {
                 Section {
                     Button("Water (8 fl oz)") { items.append(["water_fl_oz": 8]); adding = false }

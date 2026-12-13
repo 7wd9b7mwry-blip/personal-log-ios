@@ -271,7 +271,7 @@ struct ChartFullScreen<Content: View>: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             GeometryReader { g in
                 let w = sideways ? g.size.height : g.size.width
                 let h = sideways ? g.size.width : g.size.height

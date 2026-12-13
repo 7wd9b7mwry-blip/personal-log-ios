@@ -169,7 +169,7 @@ struct FeatureEditView: View {
     @State private var claude = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("What", text: $title)

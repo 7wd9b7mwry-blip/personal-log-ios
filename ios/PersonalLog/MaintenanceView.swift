@@ -147,7 +147,7 @@ private struct StockSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     LabeledContent("How many left") {

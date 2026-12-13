@@ -110,7 +110,7 @@ struct FocusEditSheet: View {
     ]
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     TextField("Name (e.g. For my trainer)", text: $title)

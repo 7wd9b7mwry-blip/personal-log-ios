@@ -794,7 +794,7 @@ struct MTSceneSheet: View {
     private var key: String { s.extra["key"] as? String ?? "" }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 Section {
                     if let thumb {

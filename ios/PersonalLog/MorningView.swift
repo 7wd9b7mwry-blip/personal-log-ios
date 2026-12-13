@@ -223,7 +223,7 @@ struct MorningPhotosView: View {
     ]
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             VStack(spacing: 24) {
                 if step < steps.count {
                     Image(systemName: "camera.fill")
@@ -371,7 +371,7 @@ struct MorningSettingsView: View {
     @State private var m = MorningSettings()
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if m.fromHomeAssistant {
                     Section {

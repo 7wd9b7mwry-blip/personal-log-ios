@@ -462,7 +462,7 @@ struct DoseSkipSheet: View {
     @State private var busy = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 Section {
@@ -506,7 +506,7 @@ struct DoseTimeSheet: View {
     @State private var busy = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 DatePicker("Taken at", selection: $at, in: ...Date())
@@ -557,7 +557,7 @@ struct DoseMoveSheet: View {
     private var opens: [DoseItem.Open] { move.item.opens ?? [] }
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 if !opens.isEmpty {
@@ -622,7 +622,7 @@ struct DosePartSheet: View {
     @State private var busy = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 Section {
@@ -708,7 +708,7 @@ struct DoseConfirmSheet: View {
     @State private var busy = false
 
     var body: some View {
-        NavigationStack {
+        OwnStack {
             Form {
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 Section {
