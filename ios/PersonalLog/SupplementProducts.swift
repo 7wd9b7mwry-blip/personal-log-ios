@@ -419,14 +419,7 @@ struct SupplementProductAIView: View {
                 if !images.isEmpty {
                     ScrollView(.horizontal) {
                         HStack {
-                            ForEach(Array(images.enumerated()), id: \.offset) { i, img in
-                                Image(uiImage: img).resizable().scaledToFill().frame(width: 72, height: 72).clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .overlay(alignment: .topTrailing) {
-                                        Button { images.remove(at: i) } label: { Image(systemName: "xmark.circle.fill") }
-                                            .buttonStyle(.borderless).foregroundStyle(Color.white, Color.black.opacity(0.6))
-                                    }
-                            }
+                            ForEach(images.indices, id: \.self) { i in thumb(i) }
                         }
                     }
                 }
@@ -481,6 +474,19 @@ struct SupplementProductAIView: View {
             }
             .ignoresSafeArea()
         }
+    }
+
+    private func thumb(_ i: Int) -> some View {
+        let img: UIImage = images[i]
+        return Image(uiImage: img)
+            .resizable()
+            .scaledToFill()
+            .frame(width: 72, height: 72)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .topTrailing) {
+                Button { images.remove(at: i) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.white) }
+                    .buttonStyle(.borderless)
+            }
     }
 
     private func save() async {
