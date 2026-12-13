@@ -1,0 +1,371 @@
+import SwiftUI
+
+/// My supplement products (phone request #268; replaced the per-supplement product watches): the exact products taken,
+/// each with its label amounts per unit, units a day, the event it's taken with and its price. The ingredient doses come
+/// from them (food.supplement_product_apply: the sum over active products), so does each ingredient's $ a day
+/// (food.supplement_price, source 'product'). Added with just a name, the PC reads the label (scripts/
+/// supplement_products.py); the label stays editable. Each core ingredient below its research dose says how many a day
+/// reach it, vs the label's serving and the upper limits (food.supplement_product_advice).
+/// RPCs: public.app_supplement_products, app_supplement_product_save.
+enum SupplementProducts {
+    struct Payload {
+        var products: [[String: Any]] = []
+        var events: [String] = []
+        var catalog: [[String: Any]] = []
+    }
+
+    static func load(_ creds: Credentials) async throws -> Payload {
+        let d = try await API(creds: creds).rpc("app_supplement_products")
+        let j = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+        return Payload(products: j["products"] as? [[String: Any]] ?? [], events: j["events"] as? [String] ?? [],
+                    catalog: j["catalog"] as? [[String: Any]] ?? [])
+    }
+
+    static func save(_ p: [String: Any], _ creds: Credentials) async throws -> [String: Any] {
+        let d = try await API(creds: creds).rpc("app_supplement_product_save", json: ["p": p])
+        return (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+    }
+
+    static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+
+    static func fmt(_ v: Double?) -> String {
+        guard let v else { return "" }
+        return v == v.rounded() ? String(Int(v)) : String(format: v < 1 ? "%.3g" : "%.1f", v)
+    }
+
+    /// "2 a day · $0.60 a day · Morning Supplements"
+    static func line(_ p: [String: Any]) -> String {
+        var parts = ["\(fmt(num(p["units"]))) \(p["form"] as? String ?? "") a day".replacingOccurrences(of: "  ", with: " ")]
+        if let u = num(p["usd_per_day"]) { parts.append(String(format: "$%.2f a day", u)) }
+        if let w = p["with_event"] as? String { parts.append(w) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The ingredients below their research dose with a way to reach it.
+    static func below(_ p: [String: Any]) -> Int {
+        (p["ingredients"] as? [[String: Any]] ?? []).filter { ["more", "limit", "separate"].contains($0["advice"] as? String ?? "") }.count
+    }
+
+    /// "Research dose 300 mg: take 4 a day (0.7x the label serving), +$0.50 a day"
+    static func advice(_ i: [String: Any], form: String?) -> String? {
+        let unit = i["unit"] as? String ?? ""
+        let rd = num(i["research_dose"]).map { "Research dose \(fmt($0)) \(unit)" }
+        let n = fmt(num(i["units_for_research"]))
+        switch i["advice"] as? String {
+        case "ok": return (rd ?? "Research dose") + ": reached"
+        case "filler": return "Filler: a token amount, no target"
+        case "more":
+            var t = (rd ?? "") + ": take \(n) a day"
+            if let x = num(i["x_label"]) { t += x > 1.01 ? " (\(fmt(x))x the label serving)" : " (within the label serving)" }
+            if let u = num(i["extra_usd_per_day"]), u > 0 { t += String(format: ", +$%.2f a day", u) }
+            return t
+        case "limit": return (rd ?? "") + ": \(n) a day would pass an upper limit (\(i["over_limit"] as? String ?? ""))"
+        case "separate": return (rd ?? "") + ": would take \(n) a day of this, so a product of its own"
+        default: return nil
+        }
+    }
+}
+
+/// Meds & supplements > My products: what you take, grouped by when, + to add one.
+struct SupplementProductsView: View {
+    @EnvironmentObject var store: Store
+    @State private var data = SupplementProducts.Payload()
+    @State private var loaded = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            let groups = Dictionary(grouping: data.products) { p -> String in
+                (p["status"] as? String) == "stopped" ? "Stopped" : (p["with_event"] as? String ?? "Other")
+            }
+            ForEach(groups.keys.sorted { $0 == "Stopped" ? false : $1 == "Stopped" ? true : $0 < $1 }, id: \.self) { g in
+                Section(g) {
+                    ForEach(Array((groups[g] ?? []).enumerated()), id: \.offset) { _, p in
+                        NavigationLink { SupplementProductView(id: SupplementProducts.num(p["id"]).map { Int($0) } ?? 0) } label: { row(p) }
+                    }
+                }
+            }
+            Section {
+                NavigationLink { SupplementProductEditView(product: nil, data: data) } label: {
+                    Label("Add a product", systemImage: "plus")
+                }
+            } footer: {
+                Text("Your doses come from these: each ingredient is the sum over the products you take. Add every product "
+                     + "(an ingredient also in a bottle not added here drops to what the added ones give). Enter a name "
+                     + "(and brand) and the PC reads the label; you can edit it.")
+            }
+            if loaded && data.products.isEmpty {
+                Text("No products yet: doses are still the ones set by hand (Dose page).").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("My supplement products")
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func row(_ p: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(p["name"] as? String ?? "").font(.headline)
+                switch p["status"] as? String {
+                case "reading": Pill(text: "reading label", kind: .info)
+                case "failed": Pill(text: "label needed", kind: .warn)
+                default: EmptyView()
+                }
+                let b = SupplementProducts.below(p)
+                if b > 0 { Pill(text: "\(b) below research dose", kind: .warn) }
+            }
+            if let b = p["brand"] as? String { Text(b).font(.caption).foregroundStyle(.secondary) }
+            Text(SupplementProducts.line(p)).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func load() async {
+        do { data = try await SupplementProducts.load(store.creds); error = nil } catch { self.error = error.localizedDescription }
+        loaded = true
+    }
+}
+
+/// One product: its ingredients (a day, all products, research dose and how to reach it), edit / stop / read again.
+struct SupplementProductView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let id: Int
+    @State private var data = SupplementProducts.Payload()
+    @State private var error: String?
+    @State private var busy = false
+
+    private var p: [String: Any]? { data.products.first { SupplementProducts.num($0["id"]).map { Int($0) } == id } }
+
+    var body: some View {
+        Form {
+            if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            if let p {
+                Section {
+                    Text(SupplementProducts.line(p))
+                    if let s = SupplementProducts.num(p["label_serving"]) { LabeledContent("Label serving", value: SupplementProducts.fmt(s)) }
+                    if let c = SupplementProducts.num(p["per_container"]), let pr = SupplementProducts.num(p["price_usd"]) {
+                        LabeledContent("Container", value: String(format: "%@ for $%.2f", SupplementProducts.fmt(c), pr))
+                    }
+                    if let u = p["url"] as? String, let url = URL(string: u) { Link("Product page", destination: url) }
+                    if let e = p["error"] as? String { Text(e).font(.caption).foregroundStyle(.red) }
+                    if let n = p["label_note"] as? String { Text("Label read: " + n).font(.caption).foregroundStyle(.secondary) }
+                }
+                let ing = p["ingredients"] as? [[String: Any]] ?? []
+                if !ing.isEmpty {
+                    Section("Ingredients a day") {
+                        ForEach(Array(ing.enumerated()), id: \.offset) { _, i in ingredient(i, form: p["form"] as? String) }
+                    }
+                } else if p["status"] as? String == "reading" {
+                    Text("The PC is reading the label (a few minutes).").foregroundStyle(.secondary)
+                }
+                Section {
+                    NavigationLink { SupplementProductEditView(product: p, data: data) } label: { Label("Edit (label, units, price)", systemImage: "pencil") }
+                    Button("Read the label again") { Task { await act(["reread": true]) } }.disabled(busy)
+                    if p["status"] as? String == "stopped" {
+                        Button("Taking it again from today") { Task { await act(["resume": true]) } }.disabled(busy)
+                    } else if p["status"] as? String == "active" {
+                        Button("Stopped taking it today", role: .destructive) { Task { await act(["stop": true]) } }.disabled(busy)
+                    }
+                    if ["reading", "failed"].contains(p["status"] as? String ?? "") {
+                        Button("Delete", role: .destructive) { Task { await act(["delete": true]); dismiss() } }.disabled(busy)
+                    }
+                }
+            }
+        }
+        .navigationTitle(p?["name"] as? String ?? "Product")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func ingredient(_ i: [String: Any], form: String?) -> some View {
+        let unit = i["unit"] as? String ?? ""
+        let mine = SupplementProducts.num(i["mine"]), total = SupplementProducts.num(i["total"])
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(i["name"] as? String ?? "")
+                Spacer()
+                Text("\(SupplementProducts.fmt(mine)) \(unit)").foregroundStyle(.secondary)
+            }
+            if let t = total, let m = mine, abs(t - m) > 0.001 {
+                Text("All products: \(SupplementProducts.fmt(t)) \(unit)").font(.caption).foregroundStyle(.secondary)
+            }
+            if let a = SupplementProducts.advice(i, form: form) {
+                Text(a).font(.caption).foregroundStyle(["more", "limit", "separate"].contains(i["advice"] as? String ?? "") ? Theme.warn : .secondary)
+            }
+        }
+    }
+
+    private func act(_ extra: [String: Any]) async {
+        busy = true
+        defer { busy = false }
+        var q = extra
+        q["id"] = id
+        do { _ = try await SupplementProducts.save(q, store.creds); await load() }
+        catch { self.error = error.localizedDescription }
+    }
+
+    private func load() async {
+        do { data = try await SupplementProducts.load(store.creds); error = nil } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// Add / edit a product: name and brand (the PC reads the label from them), units a day, when, price; the label rows.
+struct SupplementProductEditView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let product: [String: Any]?
+    let data: SupplementProducts.Payload
+
+    struct Row: Identifiable { let id = UUID(); var key: String?; var name: String; var amount: String; var unit: String }
+
+    @State private var name = "", brand = "", url = "", form = "", units = "1", serving = "", count = "", price = ""
+    @State private var with = "Morning Supplements"
+    @State private var rows: [Row] = []
+    @State private var from = Date()
+    @State private var editLabel = false
+    @State private var newKey = ""
+    @State private var error: String?
+    @State private var result: String?
+    @State private var busy = false
+
+    var body: some View {
+        Form {
+            if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            if let result { Text(result).font(.footnote).foregroundStyle(.secondary) }
+            Section {
+                TextField("Product name (as on the label)", text: $name)
+                TextField("Brand", text: $brand)
+                TextField("Product page link (optional)", text: $url).textInputAutocapitalization(.never).keyboardType(.URL)
+            } footer: {
+                if product == nil { Text("Leave the label empty and the PC reads it from the name / link.") }
+            }
+            Section("How you take it") {
+                HStack { Text("Units a day"); TextField("1", text: $units).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+                TextField("Form (capsule, tablet, softgel, scoop)", text: $form)
+                Picker("Taken with", selection: $with) {
+                    ForEach(Array(Set(data.events + [with])).sorted(), id: \.self) { Text($0).tag($0) }
+                }
+                DatePicker(product == nil ? "Taking it since" : "Changes from", selection: $from, displayedComponents: .date)
+            }
+            Section("Label and price") {
+                HStack { Text("Label serving (units)"); TextField("", text: $serving).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+                HStack { Text("Units in a container"); TextField("", text: $count).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+                HStack { Text("Price of a container ($)"); TextField("", text: $price).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+            }
+            Section {
+                Toggle("Edit the label myself", isOn: $editLabel)
+                if editLabel || !rows.isEmpty {
+                    ForEach($rows) { $r in
+                        HStack {
+                            Text(r.name).lineLimit(1)
+                            Spacer()
+                            TextField("0", text: $r.amount).keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 80)
+                            Text(r.unit).foregroundStyle(.secondary).frame(width: 36, alignment: .leading)
+                        }
+                    }
+                    .onDelete { rows.remove(atOffsets: $0) }
+                    if editLabel {
+                        Picker("Add an ingredient", selection: $newKey) {
+                            Text("Choose…").tag("")
+                            ForEach(Array(data.catalog.enumerated()), id: \.offset) { _, c in
+                                Text(c["name"] as? String ?? "").tag(c["key"] as? String ?? "")
+                            }
+                        }
+                        .onChange(of: newKey) { _, k in
+                            guard let c = data.catalog.first(where: { $0["key"] as? String == k }) else { return }
+                            rows.append(Row(key: k, name: c["name"] as? String ?? k, amount: "", unit: c["unit"] as? String ?? "mg"))
+                            newKey = ""
+                        }
+                    }
+                }
+            } header: {
+                Text("Label: amount in one unit")
+            } footer: {
+                Text("Per capsule / scoop, not per serving. Swipe to remove one.")
+            }
+        }
+        .navigationTitle(product == nil ? "Add a product" : "Edit product")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button(busy ? "Saving…" : "Save") { Task { await save() } }.disabled(busy) } }
+        .onAppear(perform: fill)
+    }
+
+    private func fill() {
+        guard let p = product, name.isEmpty else { return }
+        let f = SupplementProducts.fmt
+        name = p["name"] as? String ?? ""; brand = p["brand"] as? String ?? ""; url = p["url"] as? String ?? ""
+        form = p["form"] as? String ?? ""; with = p["with_event"] as? String ?? with
+        units = f(SupplementProducts.num(p["units"])); serving = f(SupplementProducts.num(p["label_serving"]))
+        count = f(SupplementProducts.num(p["per_container"])); price = SupplementProducts.num(p["price_usd"]).map { String(format: "%.2f", $0) } ?? ""
+        rows = (p["ingredients"] as? [[String: Any]] ?? []).map {
+            Row(key: $0["key"] as? String, name: $0["name"] as? String ?? "", amount: f(SupplementProducts.num($0["per_unit"])), unit: $0["unit"] as? String ?? "mg")
+        }
+    }
+
+    private func dbl(_ s: String) -> Double? { Double(s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)) }
+
+    private func save() async {
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { error = "A product name is needed"; return }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        var p: [String: Any] = ["name": name, "brand": brand, "url": url, "form": form, "with": with, "from": df.string(from: from),
+                                "units": dbl(units) ?? 1]
+        p["label_serving"] = dbl(serving) ?? NSNull()
+        p["per_container"] = dbl(count) ?? NSNull()
+        p["price_usd"] = dbl(price) ?? NSNull()
+        if let id = product?["id"] { p["id"] = id }
+        if editLabel || product != nil && !rows.isEmpty {
+            p["label"] = rows.compactMap { r -> [String: Any]? in
+                guard let a = dbl(r.amount), a > 0 else { return nil }
+                return ["key": r.key ?? "", "name": r.name, "amount": a, "unit": r.unit]
+            }
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let r = try await SupplementProducts.save(p, store.creds)
+            let changed = r["changed"] as? [[String: Any]] ?? []
+            if changed.isEmpty { dismiss(); return }
+            error = nil
+            result = "Doses now: " + changed.map { c in
+                let name = data.catalog.first { $0["key"] as? String == c["key"] as? String }?["name"] as? String ?? (c["key"] as? String ?? "")
+                return "\(name) \(SupplementProducts.fmt(SupplementProducts.num(c["dose"])))"
+            }.joined(separator: ", ")
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// A supplement's page: the products you take it in, with its research-dose advice (#268).
+struct SupplementProductSection: View {
+    @EnvironmentObject var store: Store
+    let key: String
+    @State private var items: [([String: Any], [String: Any])] = []
+
+    var body: some View {
+        Section {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, x in
+                let (p, i) = x
+                NavigationLink { SupplementProductView(id: SupplementProducts.num(p["id"]).map { Int($0) } ?? 0) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(p["name"] as? String ?? "")
+                        Text("\(SupplementProducts.fmt(SupplementProducts.num(i["mine"]))) \(i["unit"] as? String ?? "") a day · " + SupplementProducts.line(p))
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let a = SupplementProducts.advice(i, form: p["form"] as? String) { Text(a).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+            NavigationLink { SupplementProductsView() } label: { Label("My supplement products", systemImage: "pills") }
+        } header: {
+            Text("Products")
+        }
+        .task {
+            guard let d = try? await SupplementProducts.load(store.creds) else { return }
+            items = d.products.filter { ($0["status"] as? String) == "active" }.compactMap { p in
+                (p["ingredients"] as? [[String: Any]] ?? []).first { $0["key"] as? String == key }.map { (p, $0) }
+            }
+        }
+    }
+}

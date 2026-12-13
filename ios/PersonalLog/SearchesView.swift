@@ -194,13 +194,6 @@ struct SearchesView: View {
                         }
                     }
                 }
-                // supplement product watches (#248): their own list, not in Products
-                NavigationLink { SupplementWatchesView() } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Label("Supplements", systemImage: "pills").font(.headline)
-                        Text("A product watch per supplement you take or are recommended").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
                 // Decisions (DecisionsView.swift): options, criteria, expected value
                 NavigationLink { DecisionsView() } label: {
                     VStack(alignment: .leading, spacing: 3) {

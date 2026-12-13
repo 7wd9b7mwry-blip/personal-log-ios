@@ -1034,7 +1034,7 @@ struct SupplementSheet: View {
                 }
             }
             .task { metric = await store.catalogMetric(key: item.id) }
-            SupplementWatchSection(key: item.id)   // its product watch (#248)
+            SupplementProductSection(key: item.id)   // the products it comes from (#268)
             Section {
                 if let s = item.raw["summary"] as? String, !s.isEmpty { Text(s).font(.system(size: 14)) }
                 if let d = item.raw["dose_note"] as? String, !d.isEmpty { Text(d).font(.system(size: 13)).foregroundStyle(Theme.muted) }
