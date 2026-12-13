@@ -4,11 +4,18 @@ import SwiftUI
 /// (scripts/supplement_watch.py; stores incl. Nootropics Depot), judged on the research-backed form and dose,
 /// third-party testing, the brand, cost a day and the seller. Mark the product you take on its page ("I take this
 /// one"); a watch whose best-ranked product clearly beats yours (8+ points, or about as good and 25 %+ cheaper a day)
-/// shows "switch". RPCs: public.app_supplement_watches, app_supplement_watch_start, app_hunt_candidate {mine}.
+/// shows "switch". RPCs: public.app_supplement_watches, app_supplement_watch_start, app_supplement_watch_run (run now
+/// / run all, #259), app_hunt_candidate {mine}.
 enum SupplementWatches {
     static func load(_ creds: Credentials) async throws -> [[String: Any]] {
         let d = try await API(creds: creds).rpc("app_supplement_watches")
         return (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
+    }
+
+    /// Queues one watch ({"id"}) or every switched-on one ({"all": true}) for the hunt worker's next pass (#259).
+    static func run(_ p: [String: Any], _ creds: Credentials) async throws -> Int {
+        let r = try await Hunt.call("app_supplement_watch_run", p, creds) as? [String: Any]
+        return Hunt.int(r?["queued"]) ?? 0
     }
 
     /// The best combinations (phone request #254, public.app_supplement_plans): scope "stack" / "stack_plus".
@@ -60,6 +67,8 @@ struct SupplementWatchesView: View {
     @State private var plans: [[String: Any]] = []
     @State private var error: String?
     @State private var loaded = false
+    @State private var runMsg: String?
+    @State private var confirmRunAll = false
 
     private func part(_ f: ([String: Any]) -> Bool) -> [[String: Any]] { items.filter(f) }
 
@@ -67,8 +76,16 @@ struct SupplementWatchesView: View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             Section {
-                Text("One product watch per supplement you take and the top recommended ones: stores incl. Nootropics Depot, ranked on the research-backed form and dose, third-party testing, the brand, cost a day and the seller. Open a product and tap \"I take this one\"; a better or much cheaper one then shows as a switch.")
+                Text("One product watch per supplement you take and the top recommended ones: stores incl. Nootropics Depot, ranked on the research-backed form and dose, third-party testing, the brand, cost a day and the seller. Open a product and tap \"I take this one\"; a better or much cheaper one then shows as a switch. Swipe a watch right (or long-press it) to run it now.")
                     .font(.caption).foregroundStyle(.secondary)
+                let active = items.filter { $0["active"] as? Bool == true }.count
+                if active > 0 {
+                    HStack {
+                        if let runMsg { Text(runMsg).font(.caption2).foregroundStyle(.secondary) }
+                        Spacer()
+                        Button("Run all (\(active))") { confirmRunAll = true }.buttonStyle(.bordered)
+                    }
+                }
             }
             if !plans.isEmpty {
                 Section {
@@ -103,6 +120,11 @@ struct SupplementWatchesView: View {
         }
         .navigationTitle("Product watches")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Run all supplement watches now?", isPresented: $confirmRunAll, titleVisibility: .visible) {
+            Button("Run all") { Task { await run(["all": true]) } }
+        } message: {
+            Text("They run one at a time, about 15 minutes each, so all of them take several hours; other product searches wait behind them.")
+        }
         .task { await load() }
         .refreshable { await load() }
     }
@@ -113,6 +135,7 @@ struct SupplementWatchesView: View {
                 HStack(spacing: 6) {
                     Text(w["combo"] as? Bool == true ? "Multis covering all of it" : w["name"] as? String ?? "?").font(.subheadline.bold())
                     if w["switch"] as? Bool == true { Pill(text: "switch", kind: .warn) }
+                    if w["queued"] as? Bool == true { Pill(text: "queued", kind: .info) }
                     Spacer()
                     Text("\(Hunt.int(w["products"]) ?? 0) products").font(.caption2).foregroundStyle(.secondary)
                 }
@@ -128,6 +151,22 @@ struct SupplementWatchesView: View {
                 }
             }
         }
+        .swipeActions(edge: .leading) {
+            Button { Task { await run(["id": Hunt.int(w["search_id"]) ?? 0]) } } label: { Label("Run now", systemImage: "play.fill") }
+                .tint(.blue)
+        }
+        .contextMenu {
+            Button { Task { await run(["id": Hunt.int(w["search_id"]) ?? 0]) } } label: { Label("Run now", systemImage: "play.fill") }
+        }
+    }
+
+    private func run(_ p: [String: Any]) async {
+        do {
+            let n = try await SupplementWatches.run(p, store.creds)
+            runMsg = n == 1 ? "Queued: the PC starts it within ~10 minutes."
+                : "Queued \(n): the PC runs them one at a time, about 15 minutes each."
+            await load()
+        } catch { self.error = APIError.describe(error) }
     }
 
     private func load() async {
