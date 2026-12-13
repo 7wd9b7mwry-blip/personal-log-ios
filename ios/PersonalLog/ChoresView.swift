@@ -194,6 +194,9 @@ struct PlanItem: Identifiable, Hashable {
     let note: String?                 // why / what to do (prediction chores: Labs predict_*)
     let options: [PlanOption]         // prediction chores: the options; tapping one records it and completes the chore
     let groupId: Int?                 // due as part of a group (one card in the plan)
+    let ready: Date?                  // active part + wait over (the washer / dryer is done)
+    let readyFrom: Date?              // follows another: that one is done and its wait is over (can start from)
+    let after: String?                // the chore it follows
     var id: String { "\(choreId)-\(start.timeIntervalSince1970)" }
 
     init?(_ j: [String: Any]) {
@@ -211,6 +214,9 @@ struct PlanItem: Identifiable, Hashable {
         note = j["note"] as? String
         options = (j["options"] as? [[String: Any]] ?? []).compactMap(PlanOption.init)
         groupId = (j["group_id"] as? NSNumber)?.intValue
+        ready = (j["ready"] as? String).flatMap(ChoreTime.instant)
+        readyFrom = (j["ready_from"] as? String).flatMap(ChoreTime.instant)
+        after = (j["detail"] as? [String: Any])?["after"] as? String
     }
 }
 
@@ -1125,13 +1131,20 @@ struct ChoresView: View {
                     }
                 }
                 HStack(spacing: 6) {
-                    Text("\(it.minutes) min" + (it.waitMinutes > 0 ? ", then \(it.waitMinutes) min wait" : ""))
+                    Text("\(it.minutes) min" + (it.waitMinutes > 0 ? ", then \(it.waitMinutes) min wait" : "")
+                         + (it.waitMinutes > 0 ? (it.ready.map { ", done \($0.formatted(date: .omitted, time: .shortened))" } ?? "") : ""))
                     if let r = it.room, !r.isEmpty { Text(r) }
                     if it.late { Text("late").foregroundStyle(.orange) }
                     if it.moved { Text("moved").foregroundStyle(.orange) }
                     if it.reason == "overdue" { Text("overdue").foregroundStyle(.red) }
                 }
                 .font(.caption).foregroundStyle(.secondary)
+                // follows another (dry after wash): when that one's wait is over, so it's clear when to move it on
+                if let f = it.readyFrom, let a = it.after {
+                    Text(f > Date() ? "\(a) done at \(f.formatted(date: .omitted, time: .shortened))"
+                                    : "Ready since \(f.formatted(date: .omitted, time: .shortened)) (\(a.lowercased()) done)")
+                        .font(.caption).foregroundStyle(f > Date() ? Color.secondary : Color.green)
+                }
                 if let n = it.note, !n.isEmpty {
                     // with tappable options, the note's own "Options: ..." line is left out
                     Text(it.options.isEmpty || !today ? n : String(n.split(separator: "\n").first ?? ""))
