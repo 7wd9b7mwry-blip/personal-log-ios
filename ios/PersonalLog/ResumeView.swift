@@ -1096,12 +1096,15 @@ struct ResumeVersionView: View {
                 }
                 if let att = v["attempts"] as? [String: Any], let list = att["list"] as? [[String: Any]], !list.isEmpty {
                     let cur = att["current"] as? [String: Any] ?? [:]
+                    let kept = att["accepted"] as? Bool ?? (v["accepted"] as? Bool == true)
                     Section {
                         ForEach(Array(list.enumerated()), id: \.offset) { _, a in
-                            NavigationLink { ResumeAttemptView(a: a, current: cur, versionID: id) } label: { ResumeAttemptRow(a: a, current: cur) }
+                            NavigationLink { ResumeAttemptView(a: a, current: cur, versionID: id, accepted: kept) } label: { ResumeAttemptRow(a: a, current: cur) }
                         }
                     } header: { Text("Attempts") } footer: {
-                        Text("Each attempt is the writer's rewrite of the one before, scored by one AI review run against the current resume's review. The chosen one went to the full gate and is this version.")
+                        // one quick review run per attempt vs the current's mean of several: a single run swings a few
+                        // points, so the best quick score is the luckiest as much as the best (phone request #305)
+                        Text("Each attempt is the writer's rewrite of the one before, scored by ONE AI review run against the current resume's full review (the mean of several runs); one run swings a few points. The best one was sent to the full gate (several runs) and is this version: " + (kept ? "it beat the current there and replaced it." : "it didn't beat the current there, so the current was kept."))
                     }
                 }
                 if let ats = v["ats"] as? [String: Any] {
@@ -1221,7 +1224,7 @@ struct ResumeAttemptRow: View {
         let (mine, theirs, label) = ResumeAttemptRow.compare(a, current)
         HStack {
             Text("Attempt \(Int(ResumeModel.num(a["n"]) ?? 0))")
-            if a["chosen"] as? Bool == true { Text("chosen").font(.caption.bold()).foregroundStyle(.blue) }
+            if a["chosen"] as? Bool == true { Text("sent to gate").font(.caption.bold()).foregroundStyle(.blue) }
             if a["fits"] as? Bool == false { Text("over 1 page").font(.caption).foregroundStyle(.orange) }
             Spacer()
             if let m = mine {
@@ -1253,20 +1256,28 @@ struct ResumeAttemptView: View {
     let a: [String: Any]
     let current: [String: Any]
     let versionID: Int
+    /// Whether the gate took this try (phone request #305): the chosen attempt's gate line says how it came out.
+    var accepted: Bool? = nil
     var body: some View {
         let dropped = Int(ResumeModel.num(a["dropped"]) ?? 0)
         List {
             Section {
                 ResumeAttemptRow(a: a, current: current)
                 if let g = ResumeModel.num(a["gate_review"]) {
-                    Text("Full gate review (mean of several runs): \(String(format: "%.1f", g))").font(.caption).foregroundStyle(.secondary)
+                    let c = ResumeModel.num(current["review"])
+                    Text("Full gate review (mean of several runs): \(String(format: "%.1f", g))" + (c.map { " vs the current's \(String(format: "%.1f", $0))" } ?? "")
+                         + (accepted == true ? ": it replaced the current" : accepted == false ? ": the current was kept" : ""))
+                        .font(.caption.bold()).foregroundStyle(accepted == true ? .green : .orange)
+                    if ResumeModel.num(a["review"]) != nil {
+                        Text("The score in the row above is one quick review run; the gate's mean of several decides.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if let acc = ResumeModel.num(a["accuracy"]) {
                     Text("Accuracy \(Int(acc.rounded()))" + (dropped > 0 ? " · \(dropped) claims revised or removed by the accuracy check" : ""))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if a["chosen"] as? Bool == true {
-                    Text("This attempt went to the gate: its PDF and sentence scores are on version #\(versionID).").font(.caption).foregroundStyle(.secondary)
+                    Text("This attempt went to the gate: its PDF and sentence scores are on version #\(versionID)" + (accepted == false ? ", which wasn't kept." : ".")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section("What it tried") {
