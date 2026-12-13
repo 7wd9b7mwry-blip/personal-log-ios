@@ -31,6 +31,8 @@ final class Store: ObservableObject {
     @Published var reportError: String?
     @Published var openHunt: HuntLink?             // personallog://hunt/<search>/<candidate> (a price push): RootView opens it
     @Published var openDecision: DecisionLink?     // personallog://decision/<id>/review (the review-day push): RootView opens it
+    @Published var openPage: PageLink?             // personallog://tab/<name>, more/<page>, work/<id> (a push): RootView opens it
+    @Published var openWorkKey: String?            // personallog://work/<id>: Work sessions pushes that request's page
     private var reportId: Int?
     private var catalogAt: Date?   // when app_catalog was last loaded (loadCatalog)
     private var reportFetching = false
@@ -889,6 +891,17 @@ final class Store: ObservableObject {
         case "decision":   // personallog://decision/<id>/review
             if let d = url.pathComponents.compactMap({ Int($0) }).first {
                 openDecision = DecisionLink(id: d, review: url.pathComponents.contains("review"))
+            }
+        case "tab":   // personallog://tab/<log|tasks|home|report|more>
+            if let i = PageLink.tabs.firstIndex(of: url.pathComponents.dropFirst().first ?? "") {
+                openPage = PageLink(tab: i, more: nil)
+            }
+        case "more":   // personallog://more/<MorePage raw value>, e.g. more/integrations
+            if let p = MorePage(rawValue: url.pathComponents.dropFirst().first ?? "") { openPage = PageLink(tab: 4, more: p) }
+        case "work":   // personallog://work/<dev_request id>: More > Work sessions > the request
+            if let id = url.pathComponents.compactMap({ Int($0) }).first {
+                openWorkKey = "request-\(id)"
+                openPage = PageLink(tab: 4, more: .work)
             }
         default: break
         }

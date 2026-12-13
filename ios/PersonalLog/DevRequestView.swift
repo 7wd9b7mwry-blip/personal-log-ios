@@ -358,6 +358,7 @@ struct DevRequestsView: View {
     @StateObject private var model = DevRequests()
     @State private var adding = false
     @State private var kind = "all"
+    @State private var linked: String?   // a request opened from its push (personallog://work/<id>, Store.openWorkKey)
 
     private func shown(_ rows: [DevRequest]) -> [DevRequest] { kind == "all" ? rows : rows.filter { $0.kind == kind } }
 
@@ -426,6 +427,15 @@ struct DevRequestsView: View {
         }
         .refreshable { await model.load(store.creds) }
         .task { await model.poll(store.creds) }
+        .navigationDestination(item: $linked) { DevRequestDetail(key: $0, model: model) }
+        .onAppear { takeLink() }
+        .onChange(of: store.openWorkKey) { _, _ in takeLink() }
+    }
+
+    private func takeLink() {
+        guard let k = store.openWorkKey else { return }
+        store.openWorkKey = nil
+        linked = k
     }
 }
 

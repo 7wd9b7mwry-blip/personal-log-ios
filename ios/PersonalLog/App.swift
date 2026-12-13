@@ -96,7 +96,20 @@ struct RootView: View {
         }
         .onChange(of: store.openHunt) { _, _ in openHunt() }
         .onChange(of: store.openDecision) { _, _ in openDecision() }
-        .onAppear { openHunt(); openDecision() }
+        .onChange(of: store.openPage) { _, _ in openPage() }
+        .onAppear { openHunt(); openDecision(); openPage() }
+    }
+
+    /// personallog://tab/<name> or more/<page> (a push's tap, #304): that tab, or More > the page on a fresh stack.
+    private func openPage() {
+        guard let l = store.openPage else { return }
+        store.openPage = nil
+        if let m = l.more {
+            var p = NavigationPath()
+            p.append(m)
+            morePath = p
+        }
+        tab = l.tab
     }
 
     /// personallog://hunt/<search>/<candidate>: More > Searches > the search > the product.
@@ -131,6 +144,13 @@ struct RootStack<Content: View>: View {
     var body: some View {
         if embedded { content } else { OwnStack { content } }
     }
+}
+
+/// A tab (0-4, as in RootView) and optionally a More page, from a push's personallog:// link (Store.handle).
+struct PageLink: Equatable {
+    static let tabs = ["log", "tasks", "home", "report", "more"]
+    let tab: Int
+    let more: MorePage?
 }
 
 enum MorePage: String, CaseIterable, Hashable {
