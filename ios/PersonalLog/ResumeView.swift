@@ -34,7 +34,9 @@ final class ResumeModel: ObservableObject {
         var detail: String { title != nil ? (body.split(separator: "\n", maxSplits: 1).dropFirst().first.map(String.init) ?? "") : body }
     }
     struct Version: Identifiable { let id: Int; let at: Date?; let score: Double?; let ats: Double?; let hasPDF: Bool; let accepted: Bool; let note: String
-        var review: Double? = nil; var original = false; var hasDiff = false; var track = "general" }
+        var review: Double? = nil; var original = false; var hasDiff = false; var track = "general"
+        /// The RPC's per-version score_counted (#947, the same value its page uses); older servers: nil -> the model's.
+        var counted: Bool? = nil }
     /// One resume per specialty (phone request #90): each track's current version, its AI review total and fit.
     struct Track: Identifiable { let key: String; let name: String; let focus: String; let tries: Int; let lastTry: Date?
         let currentID: Int?; let review: Double?; let fit: Double?; let ats: Double?; var id: String { key } }
@@ -179,7 +181,8 @@ final class ResumeModel: ObservableObject {
                                hasPDF: $0["has_pdf"] as? Bool ?? false,
                                accepted: $0["accepted"] as? Bool ?? false, note: $0["note"] as? String ?? "",
                                review: Self.num($0["review_total"]), original: $0["original"] as? Bool ?? false,
-                               hasDiff: $0["has_diff"] as? Bool ?? false, track: $0["track"] as? String ?? "general")
+                               hasDiff: $0["has_diff"] as? Bool ?? false, track: $0["track"] as? String ?? "general",
+                               counted: $0["score_counted"] as? Bool)
             }
             tracks = (o["tracks"] as? [[String: Any]] ?? []).compactMap {
                 guard let k = $0["key"] as? String, $0["enabled"] as? Bool ?? true else { return nil }
@@ -534,7 +537,7 @@ struct ResumeVersionsPage: View {
                             Image(systemName: v.accepted ? "checkmark.circle.fill" : "minus.circle").foregroundStyle(v.accepted ? .green : .secondary)
                             if v.original { Text("Original").font(.caption.bold()).foregroundStyle(.blue) }
                             if v.track != "general" { Text(model.tracks.first { $0.key == v.track }?.name ?? v.track).font(.caption.bold()).foregroundStyle(.purple) }
-                            if !ResumeModel.leadsWithReview(counted: model.counted, review: v.review) { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
+                            if !ResumeModel.leadsWithReview(counted: v.counted ?? model.counted, review: v.review) { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
                             if let r = v.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
