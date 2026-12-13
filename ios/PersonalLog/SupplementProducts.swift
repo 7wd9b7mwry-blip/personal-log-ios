@@ -76,13 +76,10 @@ struct SupplementProductsView: View {
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
-            let groups = Dictionary(grouping: data.products) { p -> String in
-                (p["status"] as? String) == "stopped" ? "Stopped" : (p["with_event"] as? String ?? "Other")
-            }
-            ForEach(groups.keys.sorted { $0 == "Stopped" ? false : $1 == "Stopped" ? true : $0 < $1 }, id: \.self) { g in
-                Section(g) {
-                    ForEach(Array((groups[g] ?? []).enumerated()), id: \.offset) { _, p in
-                        NavigationLink { SupplementProductView(id: SupplementProducts.num(p["id"]).map { Int($0) } ?? 0) } label: { row(p) }
+            ForEach(groups, id: \.0) { g in
+                Section(g.0) {
+                    ForEach(Array(g.1.enumerated()), id: \.offset) { _, p in
+                        NavigationLink { SupplementProductView(id: Self.id(p)) } label: { row(p) }
                     }
                 }
             }
@@ -103,6 +100,19 @@ struct SupplementProductsView: View {
         .refreshable { await load() }
         .task { await load() }
     }
+
+    /// by event, stopped ones last
+    private var groups: [(String, [[String: Any]])] {
+        var by: [String: [[String: Any]]] = [:]
+        for p in data.products {
+            let g = (p["status"] as? String) == "stopped" ? "Stopped" : (p["with_event"] as? String ?? "Other")
+            by[g, default: []].append(p)
+        }
+        let keys: [String] = by.keys.sorted { a, b in a == "Stopped" ? false : b == "Stopped" ? true : a < b }
+        return keys.map { ($0, by[$0] ?? []) }
+    }
+
+    static func id(_ p: [String: Any]) -> Int { SupplementProducts.num(p["id"]).map { Int($0) } ?? 0 }
 
     private func row(_ p: [String: Any]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -221,7 +231,14 @@ struct SupplementProductEditView: View {
 
     struct Row: Identifiable { let id = UUID(); var key: String?; var name: String; var amount: String; var unit: String }
 
-    @State private var name = "", brand = "", url = "", form = "", units = "1", serving = "", count = "", price = ""
+    @State private var name = ""
+    @State private var brand = ""
+    @State private var url = ""
+    @State private var form = ""
+    @State private var units = "1"
+    @State private var serving = ""
+    @State private var count = ""
+    @State private var price = ""
     @State private var with = "Morning Supplements"
     @State private var rows: [Row] = []
     @State private var from = Date()
