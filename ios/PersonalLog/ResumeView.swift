@@ -36,7 +36,9 @@ final class ResumeModel: ObservableObject {
     struct Version: Identifiable { let id: Int; let at: Date?; let score: Double?; let ats: Double?; let hasPDF: Bool; let accepted: Bool; let note: String
         var review: Double? = nil; var original = false; var hasDiff = false; var track = "general"
         /// The RPC's per-version score_counted (#947, the same value its page uses); older servers: nil -> the model's.
-        var counted: Bool? = nil }
+        var counted: Bool? = nil
+        /// The try's Tried / Worked / Didn't summary and how many attempts it made (phone request #297); older tries: nil / 0.
+        var summary: String? = nil; var attempts = 0 }
     /// One resume per specialty (phone request #90): each track's current version, its AI review total and fit.
     struct Track: Identifiable { let key: String; let name: String; let focus: String; let tries: Int; let lastTry: Date?
         let currentID: Int?; let review: Double?; let fit: Double?; let ats: Double?; var id: String { key } }
@@ -45,7 +47,9 @@ final class ResumeModel: ObservableObject {
     /// writer and Claude sessions put up; open until adopted in an accepted version or dropped, with comments.
     /// versionID: the resume version the idea / comment was made on (resume writer #N), tappable (phone request #260)
     struct IdeaComment: Identifiable { let id: Int; let author: String; let stance: String; let body: String; let example: String?; let at: Date?
-        var versionID: Int? = nil }
+        var versionID: Int? = nil
+        /// A tried comment's verdict as data (phone request #297): accepted, review vs the current, chosen round.
+        var accepted: Bool? = nil; var review: Double? = nil; var currentReview: Double? = nil }
     struct Idea: Identifiable { let id: Int; let kind: String; let title: String; let body: String?; let example: String?
         let author: String; let status: String; let statusNote: String?; let tried: Int; let at: Date?; let comments: [IdeaComment]
         var versionID: Int? = nil }
@@ -182,7 +186,8 @@ final class ResumeModel: ObservableObject {
                                accepted: $0["accepted"] as? Bool ?? false, note: $0["note"] as? String ?? "",
                                review: Self.num($0["review_total"]), original: $0["original"] as? Bool ?? false,
                                hasDiff: $0["has_diff"] as? Bool ?? false, track: $0["track"] as? String ?? "general",
-                               counted: $0["score_counted"] as? Bool)
+                               counted: $0["score_counted"] as? Bool, summary: $0["summary"] as? String,
+                               attempts: Int(Self.num($0["attempts"]) ?? 0))
             }
             tracks = (o["tracks"] as? [[String: Any]] ?? []).compactMap {
                 guard let k = $0["key"] as? String, $0["enabled"] as? Bool ?? true else { return nil }
@@ -202,7 +207,10 @@ final class ResumeModel: ObservableObject {
                                 guard let cid = Self.num(c["id"]), let b = c["body"] as? String else { return nil }
                                 return IdeaComment(id: Int(cid), author: c["author"] as? String ?? "", stance: c["stance"] as? String ?? "note",
                                                    body: b, example: c["example"] as? String, at: Self.date(c["at"]),
-                                                   versionID: Self.num(c["version_id"]).map { Int($0) })
+                                                   versionID: Self.num(c["version_id"]).map { Int($0) },
+                                                   accepted: (c["data"] as? [String: Any])?["accepted"] as? Bool,
+                                                   review: Self.num((c["data"] as? [String: Any])?["review"]),
+                                                   currentReview: Self.num((c["data"] as? [String: Any])?["current_review"]))
                             }, versionID: Self.num($0["version_id"]).map { Int($0) })
             }
             error = nil
@@ -542,10 +550,11 @@ struct ResumeVersionsPage: View {
                             if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
                             if v.hasDiff { Image(systemName: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary) }
+                            if v.attempts > 1 { Text("\(v.attempts) attempts").font(.caption2).foregroundStyle(.secondary) }
                             Spacer()
                             if let a = v.at { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary) }
                         }
-                        Text(v.note).font(.caption).foregroundStyle(.secondary)
+                        Text(v.summary ?? v.note).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -846,7 +855,16 @@ struct ResumeIdeaView: View {
                                 Spacer()
                                 if let a = c.at { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary) }
                             }
-                            Text(c.body).font(.callout).textSelection(.enabled)
+                            if !c.body.isEmpty { Text(c.body).font(.callout).textSelection(.enabled) }
+                            if let acc = c.accepted {
+                                HStack(spacing: 6) {
+                                    Text(acc ? "accepted" : "not accepted").font(.caption.bold()).foregroundStyle(acc ? .green : .secondary)
+                                    if let r = c.review {
+                                        Text("AI \(String(format: "%.1f", r))" + (c.currentReview.map { " vs \(String(format: "%.1f", $0))" } ?? ""))
+                                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
                             if let e = c.example, !e.isEmpty { Text(e).font(.callout.italic()).foregroundStyle(.secondary).textSelection(.enabled) }
                             if let vid = c.versionID {
                                 NavigationLink { ResumeVersionView(id: vid) } label: {
@@ -1040,7 +1058,13 @@ struct ResumeVersionView: View {
                     if let t = v["track_name"] as? String, v["track"] as? String != "general" {
                         Text(t + " resume").font(.caption.bold()).foregroundStyle(.purple)
                     }
-                    if let n = v["note"] as? String { Text(n).font(.caption).foregroundStyle(.secondary) }
+                    // the try's Tried / Worked / Didn't (phone request #297); the gate's full note one tap away
+                    if let sm = (v["attempts"] as? [String: Any])?["summary"] as? String {
+                        Text(sm).font(.callout)
+                        if let n = v["note"] as? String {
+                            DisclosureGroup("Gate details") { Text(n).font(.caption).foregroundStyle(.secondary) }.font(.caption)
+                        }
+                    } else if let n = v["note"] as? String { Text(n).font(.caption).foregroundStyle(.secondary) }
                     if pdfURL != nil || texURL != nil {
                         HStack {
                             if let u = pdfURL { ShareLink(item: u) { Label("PDF", systemImage: "square.and.arrow.up") } }
@@ -1069,6 +1093,16 @@ struct ResumeVersionView: View {
                     }
                 } else if v["latex"] is String {
                     Section { Text("The LaTeX didn't compile on the PC; the .tex is above.").font(.footnote).foregroundStyle(.secondary) }
+                }
+                if let att = v["attempts"] as? [String: Any], let list = att["list"] as? [[String: Any]], !list.isEmpty {
+                    let cur = att["current"] as? [String: Any] ?? [:]
+                    Section {
+                        ForEach(Array(list.enumerated()), id: \.offset) { _, a in
+                            NavigationLink { ResumeAttemptView(a: a, current: cur, versionID: id) } label: { ResumeAttemptRow(a: a, current: cur) }
+                        }
+                    } header: { Text("Attempts") } footer: {
+                        Text("Each attempt is the writer's rewrite of the one before, scored by one AI review run against the current resume's review. The chosen one went to the full gate and is this version.")
+                    }
                 }
                 if let ats = v["ats"] as? [String: Any] {
                     Section {
@@ -1174,6 +1208,95 @@ struct ResumeVersionView: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// One attempt of a try (phone request #297): its number, its quick AI review against the current resume's, and
+/// whether it was the one chosen for the gate.
+struct ResumeAttemptRow: View {
+    let a: [String: Any]
+    let current: [String: Any]
+    var body: some View {
+        let (mine, theirs, label) = ResumeAttemptRow.compare(a, current)
+        HStack {
+            Text("Attempt \(Int(ResumeModel.num(a["n"]) ?? 0))")
+            if a["chosen"] as? Bool == true { Text("chosen").font(.caption.bold()).foregroundStyle(.blue) }
+            if a["fits"] as? Bool == false { Text("over 1 page").font(.caption).foregroundStyle(.orange) }
+            Spacer()
+            if let m = mine {
+                Text("\(label) \(String(format: "%.1f", m))").font(.callout.monospacedDigit())
+                if let t = theirs {
+                    let d = m - t
+                    Text("vs \(String(format: "%.1f", t))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(String(format: "%+.1f", d)).font(.caption.monospacedDigit().bold())
+                        .foregroundStyle(d > 0 ? .green : d < 0 ? .red : .secondary)
+                }
+            } else {
+                Text("not scored").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The attempt's quick AI review vs the current's; without one (a single-round try) its full gate review, else
+    /// the vector score when it's more than the counted checks.
+    static func compare(_ a: [String: Any], _ cur: [String: Any]) -> (Double?, Double?, String) {
+        if let r = ResumeModel.num(a["review"]) { return (r, ResumeModel.num(cur["review"]), "AI") }
+        if let g = ResumeModel.num(a["gate_review"]) { return (g, ResumeModel.num(cur["review"]), "AI") }
+        if a["vector_counted"] as? Bool != true, let v = ResumeModel.num(a["vector"]) { return (v, ResumeModel.num(cur["vector"]), "Vec") }
+        return (nil, nil, "")
+    }
+}
+
+/// The resume text one attempt tried, with its scores against the current and the writer's note on it.
+struct ResumeAttemptView: View {
+    let a: [String: Any]
+    let current: [String: Any]
+    let versionID: Int
+    var body: some View {
+        let dropped = Int(ResumeModel.num(a["dropped"]) ?? 0)
+        List {
+            Section {
+                ResumeAttemptRow(a: a, current: current)
+                if let g = ResumeModel.num(a["gate_review"]) {
+                    Text("Full gate review (mean of several runs): \(String(format: "%.1f", g))").font(.caption).foregroundStyle(.secondary)
+                }
+                if let acc = ResumeModel.num(a["accuracy"]) {
+                    Text("Accuracy \(Int(acc.rounded()))" + (dropped > 0 ? " · \(dropped) claims revised or removed by the accuracy check" : ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if a["chosen"] as? Bool == true {
+                    Text("This attempt went to the gate: its PDF and sentence scores are on version #\(versionID).").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("What it tried") {
+                ForEach(Array((a["markdown"] as? String ?? "").components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                    lineView(line)
+                }
+            }
+            if let c = a["changes"] as? String, !c.isEmpty {
+                Section("The writer's note") { Text(c).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .navigationTitle("Attempt \(Int(ResumeModel.num(a["n"]) ?? 0))")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder private func lineView(_ line: String) -> some View {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("# ") {
+            Text(t.dropFirst(2)).font(.title3.bold())
+        } else if t.hasPrefix("## ") {
+            Text(t.dropFirst(3)).font(.headline)
+        } else if t.hasPrefix("### ") {
+            Text(t.dropFirst(4)).font(.subheadline.bold())
+        } else if t.hasPrefix("- ") {
+            HStack(alignment: .firstTextBaseline) {
+                Text("•")
+                Text(t.dropFirst(2)).font(.callout).textSelection(.enabled)
+            }
+        } else if !t.isEmpty {
+            Text(t.replacingOccurrences(of: "**", with: "")).font(.callout).textSelection(.enabled)
         }
     }
 }
