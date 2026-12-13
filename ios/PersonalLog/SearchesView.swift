@@ -821,8 +821,23 @@ struct HuntView: View {
                                     ("cheap", "Cheapest good enough"), ("shortlist", "Shortlist"),
                                     ("dismissed", "Dismissed (\(Hunt.int(data["dismissed"]) ?? 0))")])
                 if candidates.isEmpty { Text("Nothing here yet.").foregroundStyle(.secondary) }
-                ForEach(Array(candidates.enumerated()), id: \.offset) { i, c in
-                    NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
+                if show == "open" {
+                    // one row per tier (#263): the tier, its cheapest product; tap in for the tier's products
+                    ForEach(tierGroups, id: \.tier) { g in
+                        NavigationLink {
+                            HuntTierPage(name: g.name, members: g.members) { i, c in
+                                AnyView(NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i, c) })
+                            }
+                        } label: { tierRow(g) }
+                    }
+                    let untiered = candidates.filter { $0["tier"] as? [String: Any] == nil }
+                    ForEach(Array(untiered.enumerated()), id: \.offset) { i, c in
+                        NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
+                    }
+                } else {
+                    ForEach(Array(candidates.enumerated()), id: \.offset) { i, c in
+                        NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
+                    }
                 }
             } footer: {
                 if let m = tiers?["method"] as? String { Text(m) }
@@ -964,6 +979,52 @@ struct HuntView: View {
         .opacity(failing ? 0.55 : 1)
     }
 
+    struct TierGroup { let tier: Int; let name: String; let members: [[String: Any]] }
+
+    /// By tier: the tiered candidates grouped by attrs._tier.tier, in the RPC's order (best value first within a tier).
+    private var tierGroups: [TierGroup] {
+        var order: [Int] = [], by: [Int: [[String: Any]]] = [:], names: [Int: String] = [:]
+        for c in candidates {
+            guard let t = c["tier"] as? [String: Any], let n = Hunt.int(t["tier"]) else { continue }
+            if by[n] == nil { order.append(n) }
+            by[n, default: []].append(c)
+            names[n] = t["name"] as? String ?? "Tier \(n)"
+        }
+        return order.sorted().map { TierGroup(tier: $0, name: names[$0] ?? "Tier \($0)", members: by[$0] ?? []) }
+    }
+
+    /// A tier's row: its name, quality range and the cheapest product in it (a likely scam only when nothing else has a price).
+    private func tierRow(_ g: TierGroup) -> some View {
+        let priced = g.members.filter { Hunt.num($0["price"]) != nil }
+            .sorted { Hunt.num($0["price"])! < Hunt.num($1["price"])! }
+        let scam: ([String: Any]) -> Bool = { (($0["attrs"] as? [String: Any])?["_price"] as? [String: Any])?["scam"] != nil }
+        let cheapest = priced.first { !scam($0) } ?? priced.first
+        let qs = g.members.compactMap { Hunt.num($0["total"]) }
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(g.name).font(.headline).foregroundStyle(g.tier == 1 ? .green : .primary)
+                Spacer()
+                if let lo = qs.min(), let hi = qs.max() {
+                    Text(Int(lo.rounded()) == Int(hi.rounded()) ? "quality \(Int(lo.rounded()))" : "quality \(Int(lo.rounded()))-\(Int(hi.rounded()))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let c = cheapest {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(Hunt.money(c["price"]) ?? "").font(.subheadline.bold().monospacedDigit())
+                    Text(c["title"] as? String ?? "").font(.subheadline).lineLimit(1)
+                }
+                if let st = ((c["attrs"] as? [String: Any])?["_price"] as? [String: Any])?["store"] as? String {
+                    Text("Cheapest in the tier · \(st)").font(.caption2).foregroundStyle(.secondary)
+                }
+                if scam(c) { Text("Likely scam listing").font(.caption2).foregroundStyle(.red) }
+            } else {
+                Text("No current price").font(.caption).foregroundStyle(.secondary)
+            }
+            Text("\(g.members.count) product\(g.members.count == 1 ? "" : "s")").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
     /// Why a candidate isn't good enough: what failed, or how many criteria are scored so far.
     private func failText(_ good: [String: Any]?) -> String {
         if let f = good?["failed"] as? String, !f.isEmpty { return Hunt.cap(f) }
@@ -982,6 +1043,34 @@ struct HuntView: View {
             _ = try await Hunt.call("app_hunt_save", ["id": id, "run": true], store.creds)
             msg = "Queued: the PC runs it within ~10 minutes."
         } catch { self.error = APIError.describe(error) }
+    }
+}
+
+/// One quality tier of a search (#263): its products by value for the tier (the RPC's order: furthest under the
+/// price-for-quality curve first), by quality, or cheapest first.
+struct HuntTierPage: View {
+    let name: String
+    let members: [[String: Any]]
+    let row: (Int, [String: Any]) -> AnyView
+    @State private var sort = "value"
+
+    private var sorted: [[String: Any]] {
+        switch sort {
+        case "quality": return members.sorted { (Hunt.num($0["total"]) ?? -1) > (Hunt.num($1["total"]) ?? -1) }
+        case "price": return members.sorted { (Hunt.num($0["price"]) ?? .infinity) < (Hunt.num($1["price"]) ?? .infinity) }
+        default: return members
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                PickerRow(label: "Sort", selection: $sort,
+                          options: [("value", "Best value"), ("quality", "Best quality"), ("price", "Cheapest")])
+                ForEach(Array(sorted.enumerated()), id: \.offset) { i, c in row(i + 1, c) }
+            }
+        }
+        .navigationTitle(name)
     }
 }
 
