@@ -191,8 +191,8 @@ struct SupplementPlanView: View {
             Section {
                 Text(SupplementWatches.planLine(plan)).font(.subheadline)
                 Text(plan["scope"] as? String == "stack_plus"
-                     ? "Your supplements at your doses plus the top recommended ones at their research doses."
-                     : "Your supplements at your doses; \"now\" is what the covered ones cost you today.")
+                     ? "The supplements you want plus the top recommended ones, each at its research-effective dose."
+                     : "The supplements you want, each at its research-effective dose; \"now\" is what the covered ones cost you today.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !picks.isEmpty {
@@ -206,7 +206,14 @@ struct SupplementPlanView: View {
                 Section {
                     Text(m.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
                 } header: { Text("Not covered yet (\(m.count))") } footer: {
-                    Text("No checked product with a price and a dose count yet. Each watch runs once a day, so this fills in.")
+                    Text("No checked product with a price and a dose count yet. It fills in as the watches run (every 3 days; combinations daily).")
+                }
+            }
+            if let f = plan["filler"] as? [String], !f.isEmpty {
+                Section {
+                    Text(f.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                } header: { Text("Filler, not required (\(f.count))") } footer: {
+                    Text("Token amounts that come with your packs, or nutrients your diet covers: fine if a product has them, never searched for on their own.")
                 }
             }
         }
