@@ -875,7 +875,26 @@ struct HuntView: View {
             }
             if show == "open" {
                 // not fully scored (#288): own section, so a high partial score doesn't read as the tiers' runner-up
-                let untiered = candidates.filter { $0["tier"] as? [String: Any] == nil }
+                // Worth checking (#294): a number the listing doesn't give and the AI couldn't estimate, the rest at
+                // the top tier's level (attrs._check, scripts/hunt_tiers.py)
+                let checking = candidates.filter { $0["tier"] as? [String: Any] == nil && Self.check($0) != nil }
+                if !checking.isEmpty {
+                    Section {
+                        ForEach(Array(checking.enumerated()), id: \.offset) { i, c in
+                            NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    row(i + 1, c)
+                                    if let l = Self.check(c)?["line"] as? String { Text(l).font(.caption2).foregroundStyle(.orange) }
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Worth checking (\(checking.count))")
+                    } footer: {
+                        Text("Promising, but a number the tiers need isn't on the listing and the AI couldn't estimate it. Check it yourself; the range is its quality with that number at worst and best.")
+                    }
+                }
+                let untiered = candidates.filter { $0["tier"] as? [String: Any] == nil && Self.check($0) == nil }
                 if !untiered.isEmpty {
                     Section {
                         ForEach(Array(untiered.enumerated()), id: \.offset) { i, c in
@@ -884,7 +903,7 @@ struct HuntView: View {
                     } header: {
                         Text("Not in a tier yet (\(untiered.count))")
                     } footer: {
-                        Text("A criterion isn't scored yet (often square footage or bathrooms the listing doesn't give), so the quality here is over fewer criteria and can run higher than it would fully scored. They join a tier once every criterion has a score.")
+                        Text("A criterion isn't scored yet (often square footage or bathrooms the listing doesn't give, waiting for an AI estimate), so the quality here is over fewer criteria and can run higher than it would fully scored. They join a tier once every criterion has a score.")
                     }
                 }
             }
@@ -1035,6 +1054,9 @@ struct HuntView: View {
         }
         .opacity(failing ? 0.55 : 1)
     }
+
+    /// attrs._check: Worth checking (#294).
+    static func check(_ c: [String: Any]) -> [String: Any]? { (c["attrs"] as? [String: Any])?["_check"] as? [String: Any] }
 
     struct TierGroup { let tier: Int; let name: String; let members: [[String: Any]] }
 
@@ -1225,6 +1247,8 @@ struct HuntCandidatePage: View {
                         if let l = t["line"] as? String { Text(l).font(.caption) }
                         if let st = t["step"] as? String { Text(st).font(.caption).foregroundStyle(.secondary) }
                     }
+                } else if let l = HuntView.check(c)?["line"] as? String {
+                    Text("Worth checking: " + l).font(.caption).foregroundStyle(.orange)
                 } else if Hunt.num(c["total"]) != nil {
                     Text("Not in a tier yet: tiers take candidates past every must-have with every criterion scored.")
                         .font(.caption).foregroundStyle(.secondary)
