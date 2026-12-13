@@ -404,46 +404,8 @@ struct SupplementProductAIView: View {
     var body: some View {
         Form {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
-            Section {
-                TextField("Link, name and brand, or anything about it", text: $text, axis: .vertical).lineLimit(3...8)
-                    .textInputAutocapitalization(.never)
-                HStack {
-                    PhotosPicker(selection: $picks, maxSelectionCount: Self.maxPhotos, matching: .images) {
-                        Label("Photos", systemImage: "photo")
-                    }
-                    Spacer()
-                    Button { camera = true } label: { Label("Camera", systemImage: "camera") }
-                        .disabled(images.count >= Self.maxPhotos)
-                }
-                .buttonStyle(.borderless)
-                if !images.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack {
-                            ForEach(images.indices, id: \.self) { i in thumb(i) }
-                        }
-                    }
-                }
-            } footer: {
-                Text("A photo of the Supplement Facts panel reads best; the front of the bottle or a store link works too. "
-                     + "Write how many you take (\"2 caps a day\") or fill in units below.")
-            }
-            Section("How you take it") {
-                HStack { Text("Units a day"); TextField("from the label", text: $units).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
-                Picker("Taken with", selection: $with) {
-                    ForEach(Array(Set(data.events + [with])).sorted(), id: \.self) { Text($0).tag($0) }
-                }
-                Picker("Replaces", selection: $replacing) {
-                    Text("Nothing (an extra product)").tag(0)
-                    ForEach(Array(active.enumerated()), id: \.offset) { _, p in
-                        Text(p["name"] as? String ?? "").tag(SupplementProductsView.id(p))
-                    }
-                }
-                DatePicker("Taking it since", selection: $from, displayedComponents: .date)
-            } footer: {
-                if replacing != 0 {
-                    Text("The replaced product stops on this day once the new label is read; until then its doses stay.")
-                }
-            }
+            whatSection
+            howSection
         }
         .navigationTitle(replaces == nil ? "Add with AI" : "Switch product")
         .navigationBarTitleDisplayMode(.inline)
@@ -476,6 +438,60 @@ struct SupplementProductAIView: View {
         }
     }
 
+    private var footerText: String {
+        "A photo of the Supplement Facts panel reads best; the front of the bottle or a store link works too. "
+            + "Write how many you take (\"2 caps a day\") or fill in units below."
+    }
+
+    private var whatSection: some View {
+        Section {
+            TextField("Link, name and brand, or anything about it", text: $text, axis: .vertical)
+                .lineLimit(3...8)
+                .textInputAutocapitalization(.never)
+            HStack {
+                PhotosPicker(selection: $picks, maxSelectionCount: Self.maxPhotos, matching: .images) {
+                    Label("Photos", systemImage: "photo")
+                }
+                Spacer()
+                Button { camera = true } label: { Label("Camera", systemImage: "camera") }
+                    .disabled(images.count >= Self.maxPhotos)
+            }
+            .buttonStyle(.borderless)
+            if !images.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack { ForEach(images.indices, id: \.self) { i in thumb(i) } }
+                }
+            }
+        } footer: {
+            Text(footerText)
+        }
+    }
+
+    private var eventChoices: [String] { Array(Set(data.events + [with])).sorted() }
+
+    private var replaceChoices: [(Int, String)] { active.map { (SupplementProductsView.id($0), $0["name"] as? String ?? "") } }
+
+    private var howSection: some View {
+        Section {
+            HStack {
+                Text("Units a day")
+                TextField("from the label", text: $units).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+            }
+            Picker("Taken with", selection: $with) {
+                ForEach(eventChoices, id: \.self) { e in Text(e).tag(e) }
+            }
+            Picker("Replaces", selection: $replacing) {
+                Text("Nothing (an extra product)").tag(0)
+                ForEach(replaceChoices, id: \.0) { c in Text(c.1).tag(c.0) }
+            }
+            DatePicker("Taking it since", selection: $from, displayedComponents: .date)
+        } header: {
+            Text("How you take it")
+        } footer: {
+            Text(replacing != 0 ? "The replaced product stops on this day once the new label is read; until then its doses stay." : "")
+        }
+    }
+
     private func thumb(_ i: Int) -> some View {
         let img: UIImage = images[i]
         return Image(uiImage: img)
@@ -496,10 +512,11 @@ struct SupplementProductAIView: View {
         df.dateFormat = "yyyy-MM-dd"
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // a bare link goes in the url too, so the product page shows it
-        let link = t.split(whereSeparator: \.isWhitespace).first { $0.hasPrefix("http") }.map(String.init)
-        var p: [String: Any] = ["details": t, "with": with, "from": df.string(from: from),
-                                // ~1280 px is plenty to read a label
-                                "photos": images.compactMap { $0.resized(width: 1280).jpegData(compressionQuality: 0.75)?.base64EncodedString() }]
+        let words: [Substring] = t.split(whereSeparator: { $0.isWhitespace })
+        let link: String? = words.first(where: { $0.hasPrefix("http") }).map { String($0) }
+        // ~1280 px is plenty to read a label
+        let photos: [String] = images.compactMap { $0.resized(width: 1280).jpegData(compressionQuality: 0.75)?.base64EncodedString() }
+        var p: [String: Any] = ["details": t, "with": with, "from": df.string(from: from), "photos": photos]
         if let link { p["url"] = link }
         if let u = Double(units.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)), u > 0 { p["units"] = u }
         if replacing != 0 { p["replaces"] = replacing }
