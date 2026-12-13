@@ -229,7 +229,11 @@ struct SupplementProductEditView: View {
     let product: [String: Any]?
     let data: SupplementProducts.Payload
 
-    struct Row: Identifiable { let id = UUID(); var key: String?; var name: String; var amount: String; var unit: String }
+    /// `loaded` / `shown`: the full-precision amount and its rounded text, so an untouched row saves the exact value (#959).
+    struct Row: Identifiable {
+        let id = UUID(); var key: String?; var name: String; var amount: String; var unit: String
+        var loaded: Double? = nil; var shown: String? = nil
+    }
 
     @State private var name = ""
     @State private var brand = ""
@@ -241,6 +245,7 @@ struct SupplementProductEditView: View {
     @State private var price = ""
     @State private var with = "Morning Supplements"
     @State private var rows: [Row] = []
+    @State private var loadedRows: [UUID] = []
     @State private var from = Date()
     @State private var editLabel = false
     @State private var newKey = ""
@@ -318,8 +323,11 @@ struct SupplementProductEditView: View {
         units = f(SupplementProducts.num(p["units"])); serving = f(SupplementProducts.num(p["label_serving"]))
         count = f(SupplementProducts.num(p["per_container"])); price = SupplementProducts.num(p["price_usd"]).map { String(format: "%.2f", $0) } ?? ""
         rows = (p["ingredients"] as? [[String: Any]] ?? []).map {
-            Row(key: $0["key"] as? String, name: $0["name"] as? String ?? "", amount: f(SupplementProducts.num($0["per_unit"])), unit: $0["unit"] as? String ?? "mg")
+            let v = SupplementProducts.num($0["per_unit"])
+            return Row(key: $0["key"] as? String, name: $0["name"] as? String ?? "", amount: f(v), unit: $0["unit"] as? String ?? "mg",
+                       loaded: v, shown: f(v))
         }
+        loadedRows = rows.map(\.id)
     }
 
     private func dbl(_ s: String) -> Double? { Double(s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)) }
@@ -334,9 +342,12 @@ struct SupplementProductEditView: View {
         p["per_container"] = dbl(count) ?? NSNull()
         p["price_usd"] = dbl(price) ?? NSNull()
         if let id = product?["id"] { p["id"] = id }
-        if editLabel || product != nil && !rows.isEmpty {
+        // The label goes only when it changed (a row edited, added or removed), so changing units / price keeps the
+        // read label and its source; untouched rows keep their full-precision amount (#959).
+        let labelChanged = rows.map(\.id) != loadedRows || rows.contains { $0.amount != $0.shown }
+        if product == nil ? (editLabel || !rows.isEmpty) : labelChanged {
             p["label"] = rows.compactMap { r -> [String: Any]? in
-                guard let a = dbl(r.amount), a > 0 else { return nil }
+                guard let a = r.amount == r.shown ? r.loaded : dbl(r.amount), a > 0 else { return nil }
                 return ["key": r.key ?? "", "name": r.name, "amount": a, "unit": r.unit]
             }
         }
