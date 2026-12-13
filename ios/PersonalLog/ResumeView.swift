@@ -1104,7 +1104,12 @@ struct ResumeVersionView: View {
                     } header: { Text("Attempts") } footer: {
                         // one quick review run per attempt vs the current's mean of several: a single run swings a few
                         // points, so the best quick score is the luckiest as much as the best (phone request #305)
-                        Text("Each attempt is the writer's rewrite of the one before, scored by ONE AI review run against the current resume's full review (the mean of several runs); one run swings a few points. The best one was sent to the full gate (several runs) and is this version: " + (kept ? "it beat the current there and replaced it." : "it didn't beat the current there, so the current was kept."))
+                        if att["full"] as? Bool == true {
+                            // every attempt fully reviewed and gated (Labs resume_full_attempts, phone request #306)
+                            Text("Each attempt is the writer's rewrite of the one before, typeset and scored by the full AI review (the mean of several runs) and judged by the gate against the current resume's full review, so no attempt is reviewed again. This version is " + (kept ? "the best attempt that passed: it replaced the current." : "the best attempt; none passed, so the current was kept."))
+                        } else {
+                            Text("Each attempt is the writer's rewrite of the one before, scored by ONE AI review run against the current resume's full review (the mean of several runs); one run swings a few points. The best one was sent to the full gate (several runs) and is this version: " + (kept ? "it beat the current there and replaced it." : "it didn't beat the current there, so the current was kept."))
+                        }
                     }
                 }
                 if let ats = v["ats"] as? [String: Any] {
@@ -1224,7 +1229,11 @@ struct ResumeAttemptRow: View {
         let (mine, theirs, label) = ResumeAttemptRow.compare(a, current)
         HStack {
             Text("Attempt \(Int(ResumeModel.num(a["n"]) ?? 0))")
-            if a["chosen"] as? Bool == true { Text("sent to gate").font(.caption.bold()).foregroundStyle(.blue) }
+            // a fully gated attempt (phone request #306) shows whether it passed; the chosen one is this version
+            if let p = a["passed"] as? Bool {
+                if a["chosen"] as? Bool == true { Text("chosen").font(.caption.bold()).foregroundStyle(.blue) }
+                if p { Text("passed").font(.caption.bold()).foregroundStyle(.green) }
+            } else if a["chosen"] as? Bool == true { Text("sent to gate").font(.caption.bold()).foregroundStyle(.blue) }
             if a["fits"] as? Bool == false { Text("over 1 page").font(.caption).foregroundStyle(.orange) }
             Spacer()
             if let m = mine {
@@ -1268,12 +1277,16 @@ struct ResumeAttemptView: View {
                     Text("Full gate review (mean of several runs): \(String(format: "%.1f", g))" + (c.map { " vs the current's \(String(format: "%.1f", $0))" } ?? "")
                          + (accepted == true ? ": it replaced the current" : accepted == false ? ": the current was kept" : ""))
                         .font(.caption.bold()).foregroundStyle(accepted == true ? .green : .orange)
-                    if ResumeModel.num(a["review"]) != nil {
+                    if ResumeModel.num(a["review"]) != nil, a["passed"] == nil {
                         Text("The score in the row above is one quick review run; the gate's mean of several decides.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if let acc = ResumeModel.num(a["accuracy"]) {
                     Text("Accuracy \(Int(acc.rounded()))" + (dropped > 0 ? " · \(dropped) claims revised or removed by the accuracy check" : ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let p = a["passed"] as? Bool, a["chosen"] as? Bool != true {
+                    Text("Full AI review (mean of \(Int(ResumeModel.num(a["runs"]) ?? 0)) runs)" + (p ? ": it passed the gate, but another attempt scored higher." : ": it didn't pass the gate."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if a["chosen"] as? Bool == true {
