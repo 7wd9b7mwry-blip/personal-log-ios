@@ -79,7 +79,9 @@ struct EffectBadge: View {
 }
 
 /// The sheet behind a badge: the score and how sure, the timing (chores), what it helps and hurts (each with the
-/// raw estimate, its q and how likely it is real), per outcome group, and how to read it.
+/// raw estimate, its q and how likely it is real), per outcome group, and how to read it. A food also shows its
+/// research (#295): the largest research levers of a serving, research vs my days, and research per outcome group;
+/// a habit with a research prior its published effect per group.
 struct EntityEffectSheet: View {
     @EnvironmentObject var store: Store
     let target: EffectTarget
@@ -94,6 +96,10 @@ struct EntityEffectSheet: View {
                 LazyVStack(spacing: 14) {
                     if let error { Muted(text: error) }
                     summary
+                    if let h = FoodHealth(data["health"]) { foodHealthCard(h) }
+                    if let o = data["research_overall"] as? [String: Any] { researchVsDataCard(o) }
+                    researchGroupsCard
+                    leverResearchCard
                     if let opts = (data["extra"] as? [String: Any])?["options"] as? [[String: Any]], !opts.isEmpty {
                         optionsCard(opts)
                     } else if let t = data["timing"] as? [String: Any] { timingCard(t) }
@@ -133,8 +139,128 @@ struct EntityEffectSheet: View {
             if let s = info.score {
                 Muted(text: String(format: "%+.4f on your goal outcomes (in usual day-to-day swings), for a typical day's difference in it.", s)).padding(.top, 4)
             }
+            if target.kind == "food" {
+                let x = data["extra"] as? [String: Any] ?? [:]
+                Muted(text: (["From your own days only (the food model, shrunk toward 0 until it predicts days it hasn't seen); what research says is below."]
+                             + [num(x, "kcal").map { String(format: "%.0f kcal", $0) }, num(x, "cost").map { String(format: "$%.2f a serving", $0) },
+                                (x["logs"] as? NSNumber).map { "eaten \($0.intValue)x" }].compactMap { $0 }).joined(separator: " · ")).padding(.top, 2)
+            }
             if let levers = data["levers"] as? [String], !levers.isEmpty {
                 Muted(text: "From: " + levers.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")).padding(.top, 2)
+            }
+        }
+    }
+
+    private func num(_ x: [String: Any], _ k: String) -> Double? { (x[k] as? NSNumber)?.doubleValue }
+
+    /// A food (#295): its predicted health a serving (food.health_score, the food log's number) and the largest levers
+    /// behind it, what it's made of and its supplements, each with its research effect, biggest first.
+    private func foodHealthCard(_ h: FoodHealth) -> some View {
+        let parts = (h.parts ?? []).sorted { abs($0.effect) > abs($1.effect) }
+        let top = parts.map { abs($0.effect) }.max() ?? 0
+        return Card(title: "Largest research levers", intro: "What one serving is made of, each part's effect on your goal outcomes from published research (in usual day-to-day swings, + = better), biggest first.") {
+            HStack {
+                Text("Health a serving").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Spacer()
+                HealthBadge(health: h, label: false)
+            }
+            Muted(text: [h.phrase, h.basis.map { $0 + (h.low ? " · low confidence" : h.confidence.map { " · \($0)" } ?? "") },
+                         h.sd.map { String(format: "± %.3f", $0) }].compactMap { $0 }.joined(separator: " · "))
+            ForEach(Array(parts.enumerated()), id: \.offset) { _, p in
+                CardLine {
+                    HStack {
+                        Text(p.text ?? p.attr).font(.system(size: 14)).foregroundStyle(Theme.text)
+                        Spacer()
+                        Text(String(format: "%+.4f", p.effect)).font(.system(size: 13).monospacedDigit())
+                            .foregroundStyle(p.effect >= 0 ? Theme.good : Theme.warn)
+                    }
+                    if top > 0 {   // its size against the largest lever
+                        GeometryReader { g in
+                            Capsule().fill((p.effect >= 0 ? Theme.good : Theme.warn).opacity(0.5))
+                                .frame(width: max(2, g.size.width * abs(p.effect) / top), height: 4)
+                        }
+                        .frame(height: 4)
+                    }
+                }
+            }
+            if let u = h.unscored, !u.isEmpty { Muted(text: "No research yet: " + u.joined(separator: ", ")) }
+        }
+    }
+
+    /// Research and my own days side by side (food.research_score overall, per serving), and how much my data counts.
+    private func researchVsDataCard(_ o: [String: Any]) -> some View {
+        Card(title: "Research vs your days", intro: "Per serving, on your goal outcomes. The combined score weighs your days only as far as the food model predicts days it hasn't seen.") {
+            ForEach(Array([("Research", "research", "research_sd"), ("Your days (raw)", "data", "data_sd"),
+                           ("Combined", "combined", "combined_sd")].enumerated()), id: \.offset) { _, row in
+                let (label, k, sdk) = row
+                CardLine {
+                    HStack {
+                        Text(label).font(.system(size: 14)).foregroundStyle(Theme.text)
+                        Spacer()
+                        Text(num(o, k).map { String(format: "%+.4f", $0) + (num(o, sdk).map { String(format: " ± %.3f", $0) } ?? "") } ?? "no data")
+                            .font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.muted)
+                    }
+                }
+            }
+            if let w = num(o, "data_weight") {
+                Muted(text: w <= 0 ? "Your days count 0% for now: the food model doesn't predict held-out days yet, so the combined score is research only."
+                                   : String(format: "Your days count at %.0f%% of their precision.", w * 100)).padding(.top, 4)
+            }
+        }
+    }
+
+    /// Per outcome group: a serving's research effect and its largest levers, with my days' raw estimate.
+    @ViewBuilder private var researchGroupsCard: some View {
+        let all = data["research_groups"] as? [[String: Any]] ?? []
+        let rows = all.filter { abs(num($0, "research") ?? 0) >= 0.0005 }
+        if !rows.isEmpty {
+            Card(title: "Research by outcome group", intro: "A serving's research effect on each group, biggest first, and what moves it most.") {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                    researchGroupLine(r)
+                }
+                if all.count > rows.count { Muted(text: "\(all.count - rows.count) other groups: no research effect from what it's made of.").padding(.top, 4) }
+            }
+        }
+    }
+
+    private func researchGroupLine(_ r: [String: Any]) -> some View {
+        let v = num(r, "research") ?? 0
+        let levers = (r["top"] as? [[String: Any]] ?? []).compactMap { t -> String? in
+            guard let name = t["text"] as? String ?? t["attr"] as? String else { return nil }
+            return name + String(format: " %+.3f", num(t, "effect") ?? 0)
+        }.joined(separator: ", ")
+        let mine = num(r, "data").map { d in String(format: "your days %+.2f", d) + (num(r, "data_sd").map { String(format: " ± %.2f", $0) } ?? "") }
+        return CardLine {
+            HStack {
+                Text(r["group"] as? String ?? "?").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                Spacer()
+                Text(String(format: "%+.3f", v) + (num(r, "research_sd").map { String(format: " ± %.3f", $0) } ?? ""))
+                    .font(.system(size: 13).monospacedDigit()).foregroundStyle(v >= 0 ? Theme.good : Theme.warn)
+            }
+            Muted(text: [levers.isEmpty ? nil : levers, mine].compactMap { $0 }.joined(separator: " · "))
+        }
+    }
+
+    /// A habit with a research prior (Labs 'evidence_gates' on_prior): the published effect per outcome group.
+    @ViewBuilder private var leverResearchCard: some View {
+        let r = (data["extra"] as? [String: Any])?["research"] as? [String: Any]
+        let g: [(String, Double, String?)] = ((r?["groups"] as? [String: Any]) ?? [:]).compactMap { k, v in
+            guard let d = v as? [String: Any], let x = num(d, "research"), abs(x) >= 0.0005 else { return nil }
+            return (k, x, d["grade"] as? String)
+        }.sorted { abs($0.1) > abs($1.1) }
+        if !g.isEmpty {
+            Card(title: "Research", intro: "Published effect of " + ((r?["family"] as? String).map { $0.lowercased() } ?? "this habit") + " on each outcome group, biggest first, with its evidence grade.") {
+                ForEach(Array(g.enumerated()), id: \.offset) { _, row in
+                    let (k, v, grade) = row
+                    CardLine {
+                        HStack {
+                            Text(k).font(.system(size: 14)).foregroundStyle(Theme.text)
+                            if let grade { Pill(text: grade, kind: grade == "strong" ? .good : grade == "moderate" ? .info : .warn) }
+                            Spacer()
+                            Text(String(format: "%+.4f", v)).font(.system(size: 13).monospacedDigit()).foregroundStyle(v >= 0 ? Theme.good : Theme.warn)
+                        }
+                    }
+                }
             }
         }
     }
