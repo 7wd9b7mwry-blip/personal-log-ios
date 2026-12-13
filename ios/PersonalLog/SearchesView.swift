@@ -823,10 +823,6 @@ struct HuntView: View {
                             }
                         } label: { tierRow(g) }
                     }
-                    let untiered = candidates.filter { $0["tier"] as? [String: Any] == nil }
-                    ForEach(Array(untiered.enumerated()), id: \.offset) { i, c in
-                        NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
-                    }
                 } else {
                     ForEach(Array(candidates.enumerated()), id: \.offset) { i, c in
                         NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
@@ -834,6 +830,21 @@ struct HuntView: View {
                 }
             } footer: {
                 if let m = tiers?["method"] as? String { Text(m) }
+            }
+            if show == "open" {
+                // not fully scored (#288): own section, so a high partial score doesn't read as the tiers' runner-up
+                let untiered = candidates.filter { $0["tier"] as? [String: Any] == nil }
+                if !untiered.isEmpty {
+                    Section {
+                        ForEach(Array(untiered.enumerated()), id: \.offset) { i, c in
+                            NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
+                        }
+                    } header: {
+                        Text("Not in a tier yet (\(untiered.count))")
+                    } footer: {
+                        Text("A criterion isn't scored yet (often square footage or bathrooms the listing doesn't give), so the quality here is over fewer criteria and can run higher than it would fully scored. They join a tier once every criterion has a score.")
+                    }
+                }
             }
             if let n = Hunt.int(data["unchecked_n"]), n > 0 {
                 Section {
