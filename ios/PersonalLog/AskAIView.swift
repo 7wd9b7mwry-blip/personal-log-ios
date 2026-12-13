@@ -32,7 +32,7 @@ struct AITask: Identifiable, Hashable {
 struct AskAIView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    let kind: String   // food | chore | event | workout | search
+    let kind: String   // food | chore | event | workout | search | supplement
     var onDone: () async -> Void = {}
     @State private var text = ""
     @State private var tasks: [AITask] = []
@@ -50,7 +50,19 @@ struct AskAIView: View {
         case "event": return "e.g. Vitamin D at 9am, oatmeal for breakfast, TV 8 to 10pm"
         case "workout": return "e.g. Same as last Tuesday but chest press 5 lb heavier, skipped pull ups"
         case "search": return "e.g. A standing desk under $500, sturdy at full height, quiet motor"
+        case "supplement": return "e.g. Switched to Thorne magnesium, 2 caps at night; stopped the fish oil; vitamin D now 2 a day"
         default: return "e.g. Laundry every Sunday afternoon, shower only after garbage"
+        }
+    }
+
+    private var footer: String {
+        switch kind {
+        case "food": return "Claude finds the nutrition facts online and adds the foods to the right category, with the water a drink holds (to Apple Health). A photo of the food or its label works too, with or without words. It can also log what you had (\"mocha at 12pm, 2 Clif bars at 4pm\"), make combos (\"split a Red Bull and a coconut water\") and delete recipes you name. Takes about a minute."
+        case "workout": return "Claude reads your past Hevy workouts and drafts this one with Hevy's exercises (\"same as last Tuesday's but bench 5 lb heavier and skipped dips\", \"ran 3 miles this morning in 27 min\"). The draft opens for you to check what it guessed; nothing goes to Hevy until you send it."
+        case "search": return "Claude sets up a search from what you describe: the brief, where to look, the budget and the criteria it ranks by (AI-scored rubrics, numbers like price, T + walking time), weighted by what you stress, looking up online what matters for that kind of thing. It changes a search you name too (\"Apartment: add a criterion for a gym in the building\"). Its first run starts within ~10 minutes."
+        case "supplement": return "Describe what changed in the supplements you take, as many products as you like: new ones (name, brand, link, how many a day, morning or night), switches (\"switched the magnesium to Pure Encapsulations\": the old one stops that day), ones you stopped or started again, and new amounts (\"vitamin D 2 a day from Monday\"). New labels are read online (or from a photo) on the PC. The Log tab's AI takes these too."
+        case "event": return "Claude logs what you tell it with the Log tab's buttons: things taken, amounts, symptoms, the kind of day, and sessions (\"TV 8 to 10pm\", \"started work at 9\", \"stopped gaming\"). It fixes ones logged wrong too (\"the vitamin D was at 8, not 9\", \"I didn't have creatine today\"). Food and drink go to the food log (\"oatmeal at 8, a Chipotle bowl for lunch\"), new foods looked up online; a photo of a food or its label works too. Supplement product changes (\"switched to Thorne magnesium, 2 a day\") go to My supplement products."
+        default: return "Claude adds or changes chores, with when, where, how long and what goes first. It checks chores off too (\"took out the garbage at 3pm\") and takes back ones checked off by mistake."
         }
     }
 
@@ -61,7 +73,7 @@ struct AskAIView: View {
                     TextField(placeholder, text: $text, axis: .vertical)
                         .lineLimit(2...6)
                         .focused($focused)
-                    if kind == "food" || kind == "event" {
+                    if kind == "food" || kind == "event" || kind == "supplement" {
                         HStack {
                             Button { camera = true } label: { Label("Camera", systemImage: "camera") }
                                 .buttonStyle(.borderless)
@@ -91,15 +103,7 @@ struct AskAIView: View {
                     }
                     .disabled(sending || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && image == nil))
                 } footer: {
-                    Text(kind == "food"
-                         ? "Claude finds the nutrition facts online and adds the foods to the right category, with the water a drink holds (to Apple Health). A photo of the food or its label works too, with or without words. It can also log what you had (\"mocha at 12pm, 2 Clif bars at 4pm\"), make combos (\"split a Red Bull and a coconut water\") and delete recipes you name. Takes about a minute."
-                         : kind == "workout"
-                         ? "Claude reads your past Hevy workouts and drafts this one with Hevy's exercises (\"same as last Tuesday's but bench 5 lb heavier and skipped dips\", \"ran 3 miles this morning in 27 min\"). The draft opens for you to check what it guessed; nothing goes to Hevy until you send it."
-                         : kind == "search"
-                         ? "Claude sets up a search from what you describe: the brief, where to look, the budget and the criteria it ranks by (AI-scored rubrics, numbers like price, T + walking time), weighted by what you stress, looking up online what matters for that kind of thing. It changes a search you name too (\"Apartment: add a criterion for a gym in the building\"). Its first run starts within ~10 minutes."
-                         : kind == "event"
-                         ? "Claude logs what you tell it with the Log tab's buttons: things taken, amounts, symptoms, the kind of day, and sessions (\"TV 8 to 10pm\", \"started work at 9\", \"stopped gaming\"). It fixes ones logged wrong too (\"the vitamin D was at 8, not 9\", \"I didn't have creatine today\"). Food and drink go to the food log (\"oatmeal at 8, a Chipotle bowl for lunch\"), new foods looked up online; a photo of a food or its label works too."
-                         : "Claude adds or changes chores, with when, where, how long and what goes first. It checks chores off too (\"took out the garbage at 3pm\") and takes back ones checked off by mistake.")
+                    Text(footer)
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                 if !tasks.isEmpty {
@@ -125,7 +129,7 @@ struct AskAIView: View {
                 }
             }
             .navigationTitle(kind == "food" ? "Foods" : kind == "event" ? "Log with AI" : kind == "workout" ? "Describe a workout"
-                             : kind == "search" ? "Search with AI" : "Tasks")
+                             : kind == "search" ? "Search with AI" : kind == "supplement" ? "Supplements with AI" : "Tasks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await poll() }

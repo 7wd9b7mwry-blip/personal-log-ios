@@ -73,6 +73,7 @@ struct SupplementProductsView: View {
     @State private var data = SupplementProducts.Payload()
     @State private var loaded = false
     @State private var error: String?
+    @State private var describe = false
 
     var body: some View {
         List {
@@ -85,8 +86,11 @@ struct SupplementProductsView: View {
                 }
             }
             Section {
+                Button { describe = true } label: {
+                    Label("Describe changes with AI (adds, switches, stops)", systemImage: "sparkles")
+                }
                 NavigationLink { SupplementProductAIView(data: data) } label: {
-                    Label("Add with AI (link, photo, name)", systemImage: "sparkles")
+                    Label("Add one with AI (link, label photos, name)", systemImage: "plus.viewfinder")
                 }
                 NavigationLink { SupplementProductEditView(product: nil, data: data) } label: {
                     Label("Add a product by hand", systemImage: "plus")
@@ -102,6 +106,7 @@ struct SupplementProductsView: View {
             }
         }
         .navigationTitle("My supplement products")
+        .sheet(isPresented: $describe) { AskAIView(kind: "supplement") { await load() } }
         .refreshable { await load() }
         .task { await load() }
     }
