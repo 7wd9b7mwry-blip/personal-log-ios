@@ -12,6 +12,8 @@ enum SupplementProducts {
     struct Payload {
         var products: [[String: Any]] = []
         var events: [String] = []
+        /// recipes with a supplement in them (Preworkout, Ninja Creami): a product taken in one counts on the days it's logged (#307)
+        var foods: [String] = []
         var catalog: [[String: Any]] = []
     }
 
@@ -19,7 +21,7 @@ enum SupplementProducts {
         let d = try await API(creds: creds).rpc("app_supplement_products")
         let j = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
         return Payload(products: j["products"] as? [[String: Any]] ?? [], events: j["events"] as? [String] ?? [],
-                    catalog: j["catalog"] as? [[String: Any]] ?? [])
+                    foods: j["foods"] as? [String] ?? [], catalog: j["catalog"] as? [[String: Any]] ?? [])
     }
 
     static func save(_ p: [String: Any], _ creds: Credentials) async throws -> [String: Any] {
@@ -27,11 +29,35 @@ enum SupplementProducts {
         return (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
     }
 
+    /// "Taken with" for a product you have but don't take: no doses, no $ a day (#307)
+    static let notTaking = "Not currently taking"
+
     static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
 
     static func fmt(_ v: Double?) -> String {
         guard let v else { return "" }
         return v == v.rounded() ? String(Int(v)) : String(format: v < 1 ? "%.3g" : "%.1f", v)
+    }
+
+    /// "Taken with": the events, the foods, and not taking it
+    struct WithPicker: View {
+        let data: Payload
+        @Binding var with: String
+
+        var body: some View {
+            let foods = Set(data.foods)
+            Picker("Taken with", selection: $with) {
+                Section("With") {
+                    ForEach(Array(Set(data.events + [with])).filter { !foods.contains($0) && $0 != SupplementProducts.notTaking }.sorted(), id: \.self) {
+                        Text($0).tag($0)
+                    }
+                }
+                if !data.foods.isEmpty {
+                    Section("In a food") { ForEach(data.foods.sorted(), id: \.self) { Text($0).tag($0) } }
+                }
+                Text(SupplementProducts.notTaking).tag(SupplementProducts.notTaking)
+            }
+        }
     }
 
     /// "2 a day · $0.60 a day · Morning Supplements"
@@ -94,7 +120,10 @@ struct SupplementProductsView: View {
                      + "(an ingredient also in a bottle not added here drops to what the added ones give). The sparkles "
                      + "take any changes in words, with a link, a photo or a file (adds, switches, stops, new amounts); + "
                      + "adds one by hand. The PC reads each new label; you can edit it. Switching products: open the "
-                     + "old one > Switch to another product, and the doses change over on the day you pick.")
+                     + "old one > Switch to another product, and the doses change over on the day you pick. Taken in a "
+                     + "food (Preworkout, Ninja Creami): its doses count on the days that food is logged; the powders "
+                     + "the food log weighs (creatine, collagen, psyllium, citrulline, protein) keep the logged grams. "
+                     + "Not currently taking: kept here, no doses or cost.")
             }
             if loaded && data.products.isEmpty {
                 Text("No products yet: doses are still the ones set by hand (Dose page).").font(.footnote).foregroundStyle(.secondary)
@@ -118,10 +147,12 @@ struct SupplementProductsView: View {
     private var groups: [(String, [[String: Any]])] {
         var by: [String: [[String: Any]]] = [:]
         for p in data.products {
-            let g = (p["status"] as? String) == "stopped" ? "Stopped" : (p["with_event"] as? String ?? "Other")
+            let w = p["with_event"] as? String ?? "Other"
+            let g = (p["status"] as? String) == "stopped" ? "Stopped" : data.foods.contains(w) ? "In " + w : w
             by[g, default: []].append(p)
         }
-        let keys: [String] = by.keys.sorted { a, b in a == "Stopped" ? false : b == "Stopped" ? true : a < b }
+        let last = ["Stopped": 2, SupplementProducts.notTaking: 1]
+        let keys: [String] = by.keys.sorted { a, b in (last[a] ?? 0, a) < (last[b] ?? 0, b) }
         return keys.map { ($0, by[$0] ?? []) }
     }
 
@@ -287,9 +318,7 @@ struct SupplementProductEditView: View {
             Section("How you take it") {
                 HStack { Text("Units a day"); TextField("1", text: $units).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
                 TextField("Form (capsule, tablet, softgel, scoop)", text: $form)
-                Picker("Taken with", selection: $with) {
-                    ForEach(Array(Set(data.events + [with])).sorted(), id: \.self) { Text($0).tag($0) }
-                }
+                SupplementProducts.WithPicker(data: data, with: $with)
                 DatePicker(product == nil ? "Taking it since" : "Changes from", selection: $from, displayedComponents: .date)
             }
             Section("Label and price") {
@@ -475,8 +504,6 @@ struct SupplementProductAIView: View {
         }
     }
 
-    private var eventChoices: [String] { Array(Set(data.events + [with])).sorted() }
-
     private var replaceChoices: [(Int, String)] { active.map { (SupplementProductsView.id($0), $0["name"] as? String ?? "") } }
 
     private var howSection: some View {
@@ -485,9 +512,7 @@ struct SupplementProductAIView: View {
                 Text("Units a day")
                 TextField("from the label", text: $units).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
             }
-            Picker("Taken with", selection: $with) {
-                ForEach(eventChoices, id: \.self) { e in Text(e).tag(e) }
-            }
+            SupplementProducts.WithPicker(data: data, with: $with)
             Picker("Replaces", selection: $replacing) {
                 Text("Nothing (an extra product)").tag(0)
                 ForEach(replaceChoices, id: \.0) { c in Text(c.1).tag(c.0) }
