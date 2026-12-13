@@ -41,9 +41,12 @@ final class ResumeModel: ObservableObject {
     struct Upload: Identifiable { let id: Int; let name: String; let status: String; let note: String?; let at: Date? }
     /// The ideas board (phone request #88): ideas, problems, next steps, plans, bullet / project changes the resume
     /// writer and Claude sessions put up; open until adopted in an accepted version or dropped, with comments.
-    struct IdeaComment: Identifiable { let id: Int; let author: String; let stance: String; let body: String; let example: String?; let at: Date? }
+    /// versionID: the resume version the idea / comment was made on (resume writer #N), tappable (phone request #260)
+    struct IdeaComment: Identifiable { let id: Int; let author: String; let stance: String; let body: String; let example: String?; let at: Date?
+        var versionID: Int? = nil }
     struct Idea: Identifiable { let id: Int; let kind: String; let title: String; let body: String?; let example: String?
-        let author: String; let status: String; let statusNote: String?; let tried: Int; let at: Date?; let comments: [IdeaComment] }
+        let author: String; let status: String; let statusNote: String?; let tried: Int; let at: Date?; let comments: [IdeaComment]
+        var versionID: Int? = nil }
 
     @Published var markdown: String?
     @Published var score: Double?
@@ -192,8 +195,9 @@ final class ResumeModel: ObservableObject {
                             comments: ($0["comments"] as? [[String: Any]] ?? []).compactMap { c in
                                 guard let cid = Self.num(c["id"]), let b = c["body"] as? String else { return nil }
                                 return IdeaComment(id: Int(cid), author: c["author"] as? String ?? "", stance: c["stance"] as? String ?? "note",
-                                                   body: b, example: c["example"] as? String, at: Self.date(c["at"]))
-                            })
+                                                   body: b, example: c["example"] as? String, at: Self.date(c["at"]),
+                                                   versionID: Self.num(c["version_id"]).map { Int($0) })
+                            }, versionID: Self.num($0["version_id"]).map { Int($0) })
             }
             error = nil
         } catch {
@@ -817,6 +821,14 @@ struct ResumeIdeaView: View {
                 Text("\(idea.kind.replacingOccurrences(of: "_", with: " ").capitalized) by \(idea.author) · \(idea.status)" +
                      (idea.statusNote.map { ": \($0)" } ?? ""))
             }
+            // the version the poster made (phone request #260)
+            if let vid = idea.versionID {
+                Section {
+                    NavigationLink { ResumeVersionView(id: vid) } label: {
+                        Label("Version #\(vid) it was made on", systemImage: "doc.text.magnifyingglass")
+                    }
+                }
+            }
             if !idea.comments.isEmpty {
                 Section("Comments") {
                     ForEach(idea.comments) { c in
@@ -830,6 +842,11 @@ struct ResumeIdeaView: View {
                             }
                             Text(c.body).font(.callout).textSelection(.enabled)
                             if let e = c.example, !e.isEmpty { Text(e).font(.callout.italic()).foregroundStyle(.secondary).textSelection(.enabled) }
+                            if let vid = c.versionID {
+                                NavigationLink { ResumeVersionView(id: vid) } label: {
+                                    Label("Version #\(vid)", systemImage: "doc.text.magnifyingglass").font(.caption)
+                                }
+                            }
                         }
                     }
                 }
