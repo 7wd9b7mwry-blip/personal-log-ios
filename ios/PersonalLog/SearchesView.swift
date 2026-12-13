@@ -270,7 +270,11 @@ struct HuntSearchRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(s["name"] as? String ?? "Search").font(.headline)
-                if (s["active"] as? Bool) == false { Text("paused").font(.caption).foregroundStyle(.secondary) }
+                if s["completed_at"] is String {
+                    Text("completed").font(.caption).foregroundStyle(.green)
+                } else if (s["active"] as? Bool) == false {
+                    Text("paused").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if let p = Hunt.int(s["proposed"]), p > 0 {
                     Text("\(p) to approve").font(.caption.bold()).foregroundStyle(.orange)
@@ -313,6 +317,7 @@ struct HuntCategoryView: View {
     @State private var error: String?
     @State private var adding = false
     @State private var askAI = false
+    @State private var showCompleted = false
 
     private var shown: [[String: Any]] {
         items.filter { s in
@@ -321,25 +326,41 @@ struct HuntCategoryView: View {
             return !exclude.contains(k)
         }
     }
+    private var openSearches: [[String: Any]] { shown.filter { !($0["completed_at"] is String) } }
+    private var completedSearches: [[String: Any]] { shown.filter { $0["completed_at"] is String } }
+    private var openGroups: [[String: Any]] { groups.filter { !($0["completed_at"] is String) } }
+    private var completedGroups: [[String: Any]] { groups.filter { $0["completed_at"] is String } }
 
     var body: some View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             Section { Text(summary).font(.callout) }
-            if !groups.isEmpty {
+            if !openGroups.isEmpty {
                 Section {
-                    ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
+                    ForEach(Array(openGroups.enumerated()), id: \.offset) { _, g in
                         NavigationLink { HuntGroupPage(id: Hunt.int(g["id"]) ?? 0) } label: { HuntGroupCard(g: g) }
                     }
                 } header: { Text("Buying together") }
             }
             Section {
-                if shown.isEmpty { Text("No searches here yet.").foregroundStyle(.secondary) }
-                ForEach(Array(shown.enumerated()), id: \.offset) { _, s in
+                if openSearches.isEmpty { Text(shown.isEmpty ? "No searches here yet." : "No open searches.").foregroundStyle(.secondary) }
+                ForEach(Array(openSearches.enumerated()), id: \.offset) { _, s in
                     NavigationLink { HuntView(id: Hunt.int(s["id"]) ?? 0) } label: { HuntSearchRow(s: s) }
                 }
             } footer: {
                 Text("Each search looks for new candidates on its schedule and ranks them by your criteria; a candidate is scored once per criterion.")
+            }
+            if !completedSearches.isEmpty || !completedGroups.isEmpty {
+                Section {
+                    DisclosureGroup("Completed (\(completedSearches.count + completedGroups.count))", isExpanded: $showCompleted) {
+                        ForEach(Array(completedGroups.enumerated()), id: \.offset) { _, g in
+                            NavigationLink { HuntGroupPage(id: Hunt.int(g["id"]) ?? 0) } label: { HuntGroupCard(g: g) }
+                        }
+                        ForEach(Array(completedSearches.enumerated()), id: \.offset) { _, s in
+                            NavigationLink { HuntView(id: Hunt.int(s["id"]) ?? 0) } label: { HuntSearchRow(s: s) }
+                        }
+                    }
+                }
             }
             Section { Button { adding = true } label: { Label("New search", systemImage: "plus.circle") } }
         }
@@ -357,7 +378,8 @@ struct HuntCategoryView: View {
     }
 
     private var summary: String {
-        var t = "\(shown.count) search\(shown.count == 1 ? "" : "es")"
+        var t = "\(openSearches.count) search\(openSearches.count == 1 ? "" : "es")"
+        if !completedSearches.isEmpty { t += " · \(completedSearches.count) completed" }
         if let newest = shown.compactMap({ Hunt.date($0["last_run_at"]) }).max() {
             t += " · checked " + newest.formatted(.relative(presentation: .named))
         }
@@ -391,6 +413,7 @@ struct HuntGroupCard: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(g["name"] as? String ?? "Group").font(.headline)
+                if g["completed_at"] is String { Text("completed").font(.caption).foregroundStyle(.green) }
                 Spacer()
                 if plan != nil {
                     Text((Hunt.money(used) ?? "$0") + " used / " + budget).font(.subheadline.monospacedDigit())
@@ -483,6 +506,17 @@ struct HuntGroupPage: View {
                 if let saveError { Text(saveError).font(.footnote).foregroundStyle(.red) }
             } footer: {
                 if let m = plan?["method"] as? String { Text(m) }
+            }
+            Section {
+                if let done = Hunt.date(g["completed_at"]) {
+                    Button { Task { await complete(false) } } label: { Label("Reopen", systemImage: "arrow.uturn.backward.circle") }
+                    Text("Completed " + done.formatted(date: .abbreviated, time: .omitted) + ": the plan and its searches no longer run.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Button { Task { await complete(true) } } label: { Label("Mark completed", systemImage: "checkmark.circle") }
+                }
+            } footer: {
+                if !(g["completed_at"] is String) { Text("Done buying: the plan stops and its searches are completed too (except ones another open group uses). Reopen brings them back.") }
             }
             if !history.isEmpty {
                 Section {
@@ -696,6 +730,14 @@ struct HuntGroupPage: View {
         settingsPending = false
     }
 
+    /// Completed stops the plan and completes its searches; reopening brings back the ones it completed.
+    private func complete(_ on: Bool) async {
+        do {
+            if let r = try await Hunt.call("app_hunt_group", ["id": id, "completed": on], store.creds) as? [String: Any] { g = r }
+            error = nil
+        } catch { self.error = APIError.describe(error) }
+    }
+
     /// Bought / skip / undo (state nil clears) for one search of the group.
     private func mark(_ search: Any?, _ state: String?, price: Double? = nil, candidate: Any? = nil) async {
         guard let s = Hunt.int(search) else { return }
@@ -876,6 +918,17 @@ struct HuntView: View {
                 Button { sheet = "link" } label: { Label("Add a link", systemImage: "link.badge.plus") }
                 Button { sheet = "settings" } label: { Label("Search settings", systemImage: "slider.horizontal.3") }
             }
+            Section {
+                if let done = Hunt.date(search["completed_at"]) {
+                    Button { Task { await complete(false) } } label: { Label("Reopen", systemImage: "arrow.uturn.backward.circle") }
+                    Text("Completed " + done.formatted(date: .abbreviated, time: .omitted) + ": it no longer runs.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Button { Task { await complete(true) } } label: { Label("Mark completed", systemImage: "checkmark.circle") }
+                }
+            } footer: {
+                if !(search["completed_at"] is String) { Text("Done with it (bought, found or no longer needed): it stops running and moves under Completed.") }
+            }
         }
         .navigationTitle(search["name"] as? String ?? "Search")
         .task(id: show) { await load() }
@@ -1039,6 +1092,14 @@ struct HuntView: View {
         do {
             data = (try await Hunt.call("app_hunt", ["id": id, "show": show], store.creds) as? [String: Any]) ?? [:]
             error = nil
+        } catch { self.error = APIError.describe(error) }
+    }
+
+    /// Completed stops the search (active = false) and lists it under Completed; reopening makes it active again.
+    private func complete(_ on: Bool) async {
+        do {
+            _ = try await Hunt.call("app_hunt_save", ["id": id, "completed": on], store.creds)
+            await load()
         } catch { self.error = APIError.describe(error) }
     }
 
