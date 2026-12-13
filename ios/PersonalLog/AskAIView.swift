@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One "ask the AI to add it" request (public.app_ai_tasks): open / running on the PC, then done with a summary or
 /// an error.
@@ -10,6 +11,7 @@ struct AITask: Identifiable, Hashable {
     let summary: String?
     let error: String?
     let photo: Bool
+    let file: String?
 
     init?(_ j: [String: Any]) {
         guard let id = (j["id"] as? NSNumber)?.intValue else { return nil }
@@ -19,6 +21,7 @@ struct AITask: Identifiable, Hashable {
         summary = j["summary"] as? String
         error = j["error"] as? String
         photo = j["photo"] as? Bool ?? false
+        file = j["file"] as? String
     }
 
     var pending: Bool { status == "open" || status == "running" }
@@ -42,6 +45,7 @@ struct AskAIView: View {
     @State private var pick: PhotosPickerItem?
     @State private var camera = false
     @State private var scanning = false
+    @State private var files: [PickedFile] = []   // at most one: a PDF, text, CSV ... Claude reads on the PC
     @FocusState private var focused: Bool
 
     private var placeholder: String {
@@ -66,6 +70,9 @@ struct AskAIView: View {
         }
     }
 
+    /// the kinds a photo goes with (app_ai_ask); a file goes with every kind
+    private var photos: Bool { kind == "food" || kind == "event" || kind == "supplement" }
+
     var body: some View {
         OwnStack {
             List {
@@ -73,7 +80,7 @@ struct AskAIView: View {
                     TextField(placeholder, text: $text, axis: .vertical)
                         .lineLimit(2...6)
                         .focused($focused)
-                    if kind == "food" || kind == "event" || kind == "supplement" {
+                    if photos {
                         HStack {
                             Button { camera = true } label: { Label("Camera", systemImage: "camera") }
                                 .buttonStyle(.borderless)
@@ -96,14 +103,16 @@ struct AskAIView: View {
                             }
                         }
                     }
+                    FileAttachPicker(files: $files, title: "File", types: [.pdf, .text, .commaSeparatedText, .json, .image],
+                                     maxFiles: 1, maxBytes: 8_000_000)
                     Button {
                         Task { await send() }
                     } label: {
                         Label(sending ? "Sending…" : "Ask", systemImage: "sparkles")
                     }
-                    .disabled(sending || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && image == nil))
+                    .disabled(sending || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && image == nil && files.isEmpty))
                 } footer: {
-                    Text(footer)
+                    Text(footer + " A file (PDF, text, CSV, image) can go with it: Claude reads it.")
                 }
                 if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                 if !tasks.isEmpty {
@@ -112,6 +121,7 @@ struct AskAIView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 4) {
                                     if t.photo { Image(systemName: "photo").font(.caption).foregroundStyle(.secondary) }
+                                    if t.file != nil { Image(systemName: "paperclip").font(.caption).foregroundStyle(.secondary) }
                                     Text(t.request).font(.subheadline)
                                 }
                                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -167,10 +177,21 @@ struct AskAIView: View {
             if let image, let jpeg = image.resized(width: 1280).jpegData(compressionQuality: 0.75) {
                 args["p_image"] = jpeg.base64EncodedString()
             }
+            if let f = files.first {
+                // an image file goes the photo's way where photos go (food / Log / supplement), else Claude reads the file
+                if image == nil, photos, UTType(filenameExtension: (f.name as NSString).pathExtension)?.conforms(to: .image) == true,
+                   let img = UIImage(data: f.data), let jpeg = img.resized(width: 1280).jpegData(compressionQuality: 0.75) {
+                    args["p_image"] = jpeg.base64EncodedString()
+                } else {
+                    args["p_file"] = f.data.base64EncodedString()
+                    args["p_file_name"] = f.name
+                }
+            }
             _ = try await API(creds: store.creds).rpc("app_ai_ask", json: args)
             text = ""
             image = nil
             pick = nil
+            files = []
             error = nil
             await load()
         } catch {

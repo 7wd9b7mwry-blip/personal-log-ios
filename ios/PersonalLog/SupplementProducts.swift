@@ -86,19 +86,14 @@ struct SupplementProductsView: View {
                 }
             }
             Section {
-                Button { describe = true } label: {
-                    Label("Describe changes with AI (adds, switches, stops)", systemImage: "sparkles")
-                }
                 NavigationLink { SupplementProductAIView(data: data) } label: {
-                    Label("Add one with AI (link, label photos, name)", systemImage: "plus.viewfinder")
-                }
-                NavigationLink { SupplementProductEditView(product: nil, data: data) } label: {
-                    Label("Add a product by hand", systemImage: "plus")
+                    Label("Add one from several label photos", systemImage: "plus.viewfinder")
                 }
             } footer: {
                 Text("Your doses come from these: each ingredient is the sum over the products you take. Add every product "
-                     + "(an ingredient also in a bottle not added here drops to what the added ones give). Give a link, "
-                     + "label photos or a name and the PC reads the label; you can edit it. Switching products: open the "
+                     + "(an ingredient also in a bottle not added here drops to what the added ones give). The sparkles "
+                     + "take any changes in words, with a link, a photo or a file (adds, switches, stops, new amounts); + "
+                     + "adds one by hand. The PC reads each new label; you can edit it. Switching products: open the "
                      + "old one > Switch to another product, and the doses change over on the day you pick.")
             }
             if loaded && data.products.isEmpty {
@@ -106,6 +101,14 @@ struct SupplementProductsView: View {
             }
         }
         .navigationTitle("My supplement products")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { describe = true } label: { Image(systemName: "sparkles") }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { SupplementProductEditView(product: nil, data: data) } label: { Image(systemName: "plus") }
+            }
+        }
         .sheet(isPresented: $describe) { AskAIView(kind: "supplement") { await load() } }
         .refreshable { await load() }
         .task { await load() }
