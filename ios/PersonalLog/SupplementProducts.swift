@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 /// My supplement products (phone request #268; replaced the per-supplement product watches): the exact products taken,
 /// each with its label amounts per unit, units a day, the event it's taken with and its price. The ingredient doses come
@@ -84,13 +85,17 @@ struct SupplementProductsView: View {
                 }
             }
             Section {
+                NavigationLink { SupplementProductAIView(data: data) } label: {
+                    Label("Add with AI (link, photo, name)", systemImage: "sparkles")
+                }
                 NavigationLink { SupplementProductEditView(product: nil, data: data) } label: {
-                    Label("Add a product", systemImage: "plus")
+                    Label("Add a product by hand", systemImage: "plus")
                 }
             } footer: {
                 Text("Your doses come from these: each ingredient is the sum over the products you take. Add every product "
-                     + "(an ingredient also in a bottle not added here drops to what the added ones give). Enter a name "
-                     + "(and brand) and the PC reads the label; you can edit it.")
+                     + "(an ingredient also in a bottle not added here drops to what the added ones give). Give a link, "
+                     + "label photos or a name and the PC reads the label; you can edit it. Switching products: open the "
+                     + "old one > Switch to another product, and the doses change over on the day you pick.")
             }
             if loaded && data.products.isEmpty {
                 Text("No products yet: doses are still the ones set by hand (Dose page).").font(.footnote).foregroundStyle(.secondary)
@@ -161,6 +166,8 @@ struct SupplementProductView: View {
                     if let u = p["url"] as? String, let url = URL(string: u) { Link("Product page", destination: url) }
                     if let e = p["error"] as? String { Text(e).font(.caption).foregroundStyle(.red) }
                     if let n = p["label_note"] as? String { Text("Label read: " + n).font(.caption).foregroundStyle(.secondary) }
+                    if let d = p["details"] as? String { Text("You wrote: " + d).font(.caption).foregroundStyle(.secondary) }
+                    if let r = p["replaces_name"] as? String { Text("Replaces " + r).font(.caption).foregroundStyle(.secondary) }
                 }
                 let ing = p["ingredients"] as? [[String: Any]] ?? []
                 if !ing.isEmpty {
@@ -173,6 +180,11 @@ struct SupplementProductView: View {
                 Section {
                     NavigationLink { SupplementProductEditView(product: p, data: data) } label: { Label("Edit (label, units, price)", systemImage: "pencil") }
                     Button("Read the label again") { Task { await act(["reread": true]) } }.disabled(busy)
+                    if p["status"] as? String == "active" {
+                        NavigationLink { SupplementProductAIView(data: data, replaces: id) } label: {
+                            Label("Switch to another product", systemImage: "arrow.left.arrow.right")
+                        }
+                    }
                     if p["status"] as? String == "stopped" {
                         Button("Taking it again from today") { Task { await act(["resume": true]) } }.disabled(busy)
                     } else if p["status"] as? String == "active" {
@@ -362,6 +374,132 @@ struct SupplementProductEditView: View {
                 let name = data.catalog.first { $0["key"] as? String == c["key"] as? String }?["name"] as? String ?? (c["key"] as? String ?? "")
                 return "\(name) \(SupplementProducts.fmt(SupplementProducts.num(c["dose"])))"
             }.joined(separator: ", ")
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// Add with AI (#289): a link, name / brand, anything about how you take it, and label photos; the PC reads the
+/// label from the photos first, then the web, and fills in the name / units a day left empty. With `replaces` (or
+/// "Replaces" picked), the old product stops on the new one's first day once its label is read, so the doses switch over.
+struct SupplementProductAIView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let data: SupplementProducts.Payload
+    var replaces: Int? = nil
+
+    @State private var text = ""
+    @State private var images: [UIImage] = []
+    @State private var picks: [PhotosPickerItem] = []
+    @State private var camera = false
+    @State private var units = ""
+    @State private var with = ""
+    @State private var replacing = 0
+    @State private var from = Date()
+    @State private var error: String?
+    @State private var busy = false
+    static let maxPhotos = 4
+
+    private var active: [[String: Any]] { data.products.filter { ($0["status"] as? String) == "active" } }
+
+    var body: some View {
+        Form {
+            if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            Section {
+                TextField("Link, name and brand, or anything about it", text: $text, axis: .vertical).lineLimit(3...8)
+                    .textInputAutocapitalization(.never)
+                HStack {
+                    PhotosPicker(selection: $picks, maxSelectionCount: Self.maxPhotos, matching: .images) {
+                        Label("Photos", systemImage: "photo")
+                    }
+                    Spacer()
+                    Button { camera = true } label: { Label("Camera", systemImage: "camera") }
+                        .disabled(images.count >= Self.maxPhotos)
+                }
+                .buttonStyle(.borderless)
+                if !images.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack {
+                            ForEach(Array(images.enumerated()), id: \.offset) { i, img in
+                                Image(uiImage: img).resizable().scaledToFill().frame(width: 72, height: 72).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(alignment: .topTrailing) {
+                                        Button { images.remove(at: i) } label: { Image(systemName: "xmark.circle.fill") }
+                                            .buttonStyle(.borderless).foregroundStyle(Color.white, Color.black.opacity(0.6))
+                                    }
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("A photo of the Supplement Facts panel reads best; the front of the bottle or a store link works too. "
+                     + "Write how many you take (\"2 caps a day\") or fill in units below.")
+            }
+            Section("How you take it") {
+                HStack { Text("Units a day"); TextField("from the label", text: $units).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+                Picker("Taken with", selection: $with) {
+                    ForEach(Array(Set(data.events + [with])).sorted(), id: \.self) { Text($0).tag($0) }
+                }
+                Picker("Replaces", selection: $replacing) {
+                    Text("Nothing (an extra product)").tag(0)
+                    ForEach(Array(active.enumerated()), id: \.offset) { _, p in
+                        Text(p["name"] as? String ?? "").tag(SupplementProductsView.id(p))
+                    }
+                }
+                DatePicker("Taking it since", selection: $from, displayedComponents: .date)
+            } footer: {
+                if replacing != 0 {
+                    Text("The replaced product stops on this day once the new label is read; until then its doses stay.")
+                }
+            }
+        }
+        .navigationTitle(replaces == nil ? "Add with AI" : "Switch product")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(busy ? "Adding…" : "Add") { Task { await save() } }
+                    .disabled(busy || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty))
+            }
+        }
+        .onAppear {
+            guard with.isEmpty else { return }
+            let old = replaces.flatMap { r in active.first { SupplementProductsView.id($0) == r } }
+            with = old?["with_event"] as? String ?? "Morning Supplements"
+            replacing = replaces ?? 0
+        }
+        .onChange(of: picks) { _, items in
+            Task {
+                for item in items where images.count < Self.maxPhotos {
+                    if let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d) { images.append(img) }
+                }
+                picks = []
+            }
+        }
+        .fullScreenCover(isPresented: $camera) {
+            CameraPicker(front: false, flash: .auto) { img in
+                if let img { images.append(img) }
+                camera = false
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func save() async {
+        busy = true
+        defer { busy = false }
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // a bare link goes in the url too, so the product page shows it
+        let link = t.split(whereSeparator: \.isWhitespace).first { $0.hasPrefix("http") }.map(String.init)
+        var p: [String: Any] = ["details": t, "with": with, "from": df.string(from: from),
+                                // ~1280 px is plenty to read a label
+                                "photos": images.compactMap { $0.resized(width: 1280).jpegData(compressionQuality: 0.75)?.base64EncodedString() }]
+        if let link { p["url"] = link }
+        if let u = Double(units.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)), u > 0 { p["units"] = u }
+        if replacing != 0 { p["replaces"] = replacing }
+        do {
+            _ = try await SupplementProducts.save(p, store.creds)
+            dismiss()
         } catch { self.error = error.localizedDescription }
     }
 }
