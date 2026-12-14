@@ -42,7 +42,9 @@ final class ResumeModel: ObservableObject {
         /// The AI review total when it was made (the review column is the rescored one when there is one, #326 sorts).
         var reviewThen: Double? = nil
         /// Specialty fit and the review's run-to-run sd (phone request #331, Progress by specialty).
-        var fit: Double? = nil; var reviewSD: Double? = nil }
+        var fit: Double? = nil; var reviewSD: Double? = nil
+        /// Each entry's whole-item score in this version, {"experience/google": 80.5} (resume.version_items, phone request #334).
+        var items: [String: Double] = [:] }
     /// One resume per specialty (phone request #90): each track's current version, its AI review total and fit.
     struct Track: Identifiable { let key: String; let name: String; let focus: String; let tries: Int; let lastTry: Date?
         let currentID: Int?; let review: Double?; let fit: Double?; let ats: Double?; var id: String { key } }
@@ -196,7 +198,8 @@ final class ResumeModel: ObservableObject {
                                hasDiff: $0["has_diff"] as? Bool ?? false, track: $0["track"] as? String ?? "general",
                                counted: $0["score_counted"] as? Bool, summary: $0["summary"] as? String,
                                attempts: Int(Self.num($0["attempts"]) ?? 0), reviewThen: Self.num($0["review_total_then"]),
-                               fit: Self.num($0["fit"]), reviewSD: Self.num($0["review_sd"]))
+                               fit: Self.num($0["fit"]), reviewSD: Self.num($0["review_sd"]),
+                               items: ($0["items"] as? [String: Any] ?? [:]).compactMapValues { Self.num($0) })
             }
             tracks = (o["tracks"] as? [[String: Any]] ?? []).compactMap {
                 guard let k = $0["key"] as? String, $0["enabled"] as? Bool ?? true else { return nil }
@@ -580,17 +583,28 @@ enum ResumeFind {
 }
 
 /// Versions with the writer's resume.top_versions as sort / filter rows (phone request #326): sort by newest, the AI
-/// review (rescored), the review when made, the vector score or ATS; one specialty; accepted, rejected or each
-/// specialty's current one; words in the note / summary.
+/// review (rescored), the review when made, the vector score or ATS, or one entry's score (an Experience / Projects
+/// entry's whole-item score in each version, resume.top_versions(sort_by => 'item'), phone request #334); one
+/// specialty; accepted, rejected or each specialty's current one; words in the note / summary.
 struct ResumeVersionsPage: View {
     @ObservedObject var model: ResumeModel
     @State private var sort = "newest"
     @State private var track = "all"
     @State private var status = "all"
     @State private var search = ""
+    @State private var entry = ""
 
     static let sorts = [("newest", "Newest"), ("review", "AI review"), ("review_then", "AI review when made"),
-                        ("vector", "Vector score"), ("ats", "ATS")]
+                        ("vector", "Vector score"), ("ats", "ATS"), ("entry", "One entry's score")]
+
+    /// The entries any version has a score for, Experience first (as on the resume), then by name.
+    private var entryOptions: [(String, String)] {
+        let order = ["experience", "projects", "education"]
+        func rank(_ k: String) -> Int { order.firstIndex(of: String(k.split(separator: "/").first ?? "")) ?? order.count }
+        let keys = Set(model.history.flatMap { Array($0.items.keys) }).sorted { (rank($0), $0) < (rank($1), $1) }
+        return keys.map { ($0, ResumeFind.entryTitle($0)) }
+    }
+    private var entryKey: String { entry.isEmpty ? (entryOptions.first?.0 ?? "") : entry }
     static let statuses = [("all", "All"), ("accepted", "Accepted"), ("rejected", "Not accepted"),
                            ("current", "Each specialty's current")]
 
@@ -612,6 +626,7 @@ struct ResumeVersionsPage: View {
             case "review": return v.review
             case "review_then": return v.reviewThen ?? v.review
             case "vector": return v.score
+            case "entry": return v.items[entryKey]
             default: return v.ats
             }
         }
@@ -629,10 +644,14 @@ struct ResumeVersionsPage: View {
         List {
             Section {
                 PickerRow(label: "Sort", selection: $sort, options: Self.sorts)
+                if sort == "entry" {
+                    PickerRow(label: "Entry", selection: Binding(get: { entryKey }, set: { entry = $0 }), options: entryOptions)
+                }
                 PickerRow(label: "Specialty", selection: $track, options: ResumeFind.trackOptions(model, extra: model.history.map(\.track)))
                 PickerRow(label: "Show", selection: $status, options: Self.statuses)
             } footer: {
-                Text("\(shown.count) of \(model.history.count) versions")
+                Text("\(shown.count) of \(model.history.count) versions" + (sort == "entry"
+                     ? ". By the entry's own score in each version (its wording's mean over the reviews in that specialty); versions without one last." : ""))
             }
             Section {
                 ForEach(shown) { v in
@@ -654,6 +673,7 @@ struct ResumeVersionsPage: View {
                 if !ResumeModel.leadsWithReview(counted: v.counted ?? model.counted, review: v.review) { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
                 if let r = v.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                if sort == "entry", let e = v.items[entryKey] { Text("Entry \(String(format: "%.1f", e))").font(.caption.bold().monospacedDigit()).foregroundStyle(.orange) }
                 if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
                 if v.hasDiff { Image(systemName: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary) }
                 if v.attempts > 1 { Text("\(v.attempts) attempts").font(.caption2).foregroundStyle(.secondary) }
