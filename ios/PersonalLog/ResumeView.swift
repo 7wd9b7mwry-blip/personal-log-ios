@@ -565,7 +565,7 @@ enum ResumeFind {
         return s.prefix(1).uppercased() + s.dropFirst()
     }
     /// ("all", "All") + every specialty, the disabled ones that still have rows too.
-    static func trackOptions(_ model: ResumeModel, extra: [String]) -> [(String, String)] {
+    @MainActor static func trackOptions(_ model: ResumeModel, extra: [String]) -> [(String, String)] {
         let known = model.tracks.map { ($0.key, $0.name) }
         let more = Set(extra).subtracting(known.map(\.0)).sorted().map { ($0, $0.replacingOccurrences(of: "_", with: " ").capitalized) }
         return [("all", "All")] + known + more
