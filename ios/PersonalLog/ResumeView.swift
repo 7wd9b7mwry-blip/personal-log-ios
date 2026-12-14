@@ -40,7 +40,9 @@ final class ResumeModel: ObservableObject {
         /// The try's Tried / Worked / Didn't summary and how many attempts it made (phone request #297); older tries: nil / 0.
         var summary: String? = nil; var attempts = 0
         /// The AI review total when it was made (the review column is the rescored one when there is one, #326 sorts).
-        var reviewThen: Double? = nil }
+        var reviewThen: Double? = nil
+        /// Specialty fit and the review's run-to-run sd (phone request #331, Progress by specialty).
+        var fit: Double? = nil; var reviewSD: Double? = nil }
     /// One resume per specialty (phone request #90): each track's current version, its AI review total and fit.
     struct Track: Identifiable { let key: String; let name: String; let focus: String; let tries: Int; let lastTry: Date?
         let currentID: Int?; let review: Double?; let fit: Double?; let ats: Double?; var id: String { key } }
@@ -193,7 +195,8 @@ final class ResumeModel: ObservableObject {
                                review: Self.num($0["review_total"]), original: $0["original"] as? Bool ?? false,
                                hasDiff: $0["has_diff"] as? Bool ?? false, track: $0["track"] as? String ?? "general",
                                counted: $0["score_counted"] as? Bool, summary: $0["summary"] as? String,
-                               attempts: Int(Self.num($0["attempts"]) ?? 0), reviewThen: Self.num($0["review_total_then"]))
+                               attempts: Int(Self.num($0["attempts"]) ?? 0), reviewThen: Self.num($0["review_total_then"]),
+                               fit: Self.num($0["fit"]), reviewSD: Self.num($0["review_sd"]))
             }
             tracks = (o["tracks"] as? [[String: Any]] ?? []).compactMap {
                 guard let k = $0["key"] as? String, $0["enabled"] as? Bool ?? true else { return nil }
@@ -311,6 +314,9 @@ struct ResumeView: View {
                     }
                 }
                 if !model.history.isEmpty {
+                    NavigationLink { ResumeProgressPage(model: model) } label: {
+                        Label("Progress by specialty", systemImage: "chart.line.uptrend.xyaxis")
+                    }
                     NavigationLink { ResumeVersionsPage(model: model) } label: {
                         row("Versions", "clock.arrow.circlepath", "\(model.history.count)")
                     }
@@ -589,8 +595,12 @@ struct ResumeVersionsPage: View {
                            ("current", "Each specialty's current")]
 
     private var rows: [ResumeModel.Version] {
-        // current = a specialty's newest accepted version (top_versions' is_current)
-        let cur = Set(Dictionary(grouping: model.history.filter(\.accepted), by: \.track).values.compactMap { $0.map(\.id).max() })
+        // current = the server's current version per specialty (Track.currentID, as on Specialties); the newest accepted
+        // version only for a specialty the server gives none (#1179)
+        let known = Set(model.tracks.filter { $0.currentID != nil }.map(\.key))
+        let cur = Set(model.tracks.compactMap(\.currentID)).union(
+            Dictionary(grouping: model.history.filter { $0.accepted && !known.contains($0.track) }, by: \.track)
+                .values.compactMap { $0.map(\.id).max() })
         let rows = model.history.filter { v in
             (track == "all" || v.track == track)
             && (status == "all" || (status == "accepted" ? v.accepted : status == "rejected" ? !v.accepted : cur.contains(v.id)))
