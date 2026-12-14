@@ -12,6 +12,10 @@ import AVFoundation
 /// Each run is logged (public.app_lucid_training_log -> eeg.lucid_training: times, completed, voice, output, the
 /// practice moment); analysis/lucid.py --calibrate-latest reads its "left, right, left, right" window.
 /// Reached from Sleep / EEG > EEG headband > More from the headband, and the 'lucid_cue' lab's page in Labs.
+/// The voice: by default the "Natural" recordings (the user, 2026-12-13: the iPhone's Premium voices sound robotic;
+/// Siri's aren't open to apps): LucidVoice/*.wav, every line read once by a neural voice on the PC
+/// (tools/m5_clas/lucid_voice.py, Kokoro), played on a third player node; lucid_voice_lines.json maps the text to the file, and a
+/// line without one falls back to the iPhone voice. The iPhone voices stay in the picker.
 struct LucidTrainingView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var trainer = LucidTrainer.shared
@@ -19,6 +23,7 @@ struct LucidTrainingView: View {
 
     var body: some View {
         let voices = LucidTrainer.voices()
+        let natural = LucidTrainer.natural != nil && (voiceId.isEmpty || voiceId == LucidTrainer.naturalId)
         let voice = voices.first { $0.identifier == voiceId } ?? voices.first
         ZStack {
             Theme.page.ignoresSafeArea()
@@ -31,10 +36,14 @@ struct LucidTrainingView: View {
                         progressCard
                     }
                     Card(title: "Voice") {
-                        if voices.isEmpty {
+                        if voices.isEmpty && LucidTrainer.natural == nil {
                             Muted(text: "No English (US) voice installed.")
                         } else {
-                            Picker("Voice", selection: Binding(get: { voice?.identifier ?? "" }, set: { voiceId = $0 })) {
+                            Picker("Voice", selection: Binding(get: { natural ? LucidTrainer.naturalId : (voice?.identifier ?? "") },
+                                                               set: { voiceId = $0 })) {
+                                if LucidTrainer.natural != nil {
+                                    Text("Natural (recorded)").tag(LucidTrainer.naturalId)
+                                }
                                 ForEach(voices, id: \.identifier) { v in
                                     Text("\(v.name) · \(LucidTrainer.qualityName(v.quality))").tag(v.identifier)
                                 }
@@ -42,14 +51,14 @@ struct LucidTrainingView: View {
                             .pickerStyle(.menu)
                             .disabled(trainer.running)
                         }
-                        if let best = voices.first, best.quality == .default {
+                        if !natural, let best = voices.first, best.quality == .default {
                             Muted(text: "For a natural voice: Settings > Accessibility > Spoken Content > Voices > English, download an Enhanced or Premium voice.")
                                 .padding(.top, 4)
                         }
                     }
                     if !trainer.running {
                         Button {
-                            trainer.start(voice: voice, creds: store.creds)
+                            trainer.start(voice: voice, natural: natural, creds: store.creds)
                         } label: {
                             Label("Start training", systemImage: "play.fill").frame(maxWidth: .infinity)
                         }
@@ -153,6 +162,19 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private let engine = AVAudioEngine()
     private let cueNode = AVAudioPlayerNode()
     private let keepAlive = AVAudioPlayerNode()
+    private let voiceNode = AVAudioPlayerNode()
+    private var useNatural = false
+
+    static let naturalId = "natural"
+    /// the recorded lines: (voice name, text -> file name), from LucidVoice/lucid_voice_lines.json in the bundle
+    static let natural: (voice: String, lines: [String: String])? = {
+        guard let url = Bundle.main.url(forResource: "lucid_voice_lines", withExtension: "json"),
+              let d = try? Data(contentsOf: url),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let lines = o["lines"] as? [String: String], !lines.isEmpty else { return nil }
+        return ((o["voice"] as? String) ?? "kokoro", lines)
+    }()
+    static let voiceFormat = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)
     private var cueBuffer: AVAudioPCMBuffer?
     private var silentBuffer: AVAudioPCMBuffer?
     private var wired = false
@@ -248,6 +270,8 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             if let z = silentBuffer?.floatChannelData?[0] { z.update(repeating: 0, count: Int(Self.fs)) }
             engine.attach(cueNode)
             engine.attach(keepAlive)
+            engine.attach(voiceNode)
+            engine.connect(voiceNode, to: engine.mainMixerNode, format: Self.voiceFormat)
             engine.connect(cueNode, to: engine.mainMixerNode, format: fmt)
             engine.connect(keepAlive, to: engine.mainMixerNode, format: fmt)
             wired = true
@@ -270,6 +294,7 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             keepAlive.play()
         }
         if !cueNode.isPlaying { cueNode.play() }
+        if !voiceNode.isPlaying { voiceNode.play() }
     }
 
     private func resumeAudio() {
@@ -277,12 +302,14 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         try? AVAudioSession.sharedInstance().setActive(true)
         keepAlive.stop()
         cueNode.stop()
+        voiceNode.stop()
         try? startAudio()
     }
 
     private func stopAudio() {
         keepAlive.stop()
         cueNode.stop()
+        voiceNode.stop()
         engine.stop()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -319,7 +346,29 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         }
     }
 
+    /// a recorded line (24 kHz mono), or nil: the line has no file (the iPhone voice reads it)
+    static func clip(_ text: String) -> AVAudioPCMBuffer? {
+        guard let name = natural?.lines[text],
+              let url = Bundle.main.url(forResource: (name as NSString).deletingPathExtension, withExtension: "wav"),
+              let f = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false),
+              f.processingFormat.sampleRate == 24000, f.processingFormat.channelCount == 1,
+              let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
+              (try? f.read(into: b)) != nil else { return nil }
+        return b
+    }
+
     private func say(_ text: String) async {
+        if useNatural, let b = Self.clip(text) {
+            if !engine.isRunning { resumeAudio() }
+            voiceNode.volume = 0.8   // build(): speech x 0.8, the cue x 0.5
+            let wait = Double(b.frameLength) / 24000 + 3
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let once = Once(c)
+                voiceNode.scheduleBuffer(b, completionCallbackType: .dataPlayedBack) { _ in once.fire() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { once.fire() }   // an engine that didn't come back
+            }
+            return
+        }
         let u = AVSpeechUtterance(string: text)
         u.voice = voice ?? AVSpeechSynthesisVoice(language: "en-US")
         u.rate = 0.45
@@ -345,13 +394,14 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     // MARK: run
 
-    func start(voice: AVSpeechSynthesisVoice?, creds: Credentials) {
+    func start(voice: AVSpeechSynthesisVoice?, natural: Bool = false, creds: Credentials) {
         guard !running else { return }
         do { try startAudio() } catch {
             self.error = "Audio: \(error.localizedDescription)"
             return
         }
         self.voice = voice
+        self.useNatural = natural && Self.natural != nil
         self.creds = creds
         let steps = Self.plan()
         running = true
@@ -366,8 +416,11 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         let started = Date()
         task = Task { [weak self] in
             guard let self else { return }
-            await self.log(["p_started_at": Self.iso(started), "p_voice_id": voice?.identifier,
-                            "p_voice_name": voice?.name, "p_voice_quality": voice.map { Self.qualityName($0.quality) },
+            let nat = self.useNatural
+            await self.log(["p_started_at": Self.iso(started),
+                            "p_voice_id": nat ? Self.naturalId : voice?.identifier,
+                            "p_voice_name": nat ? "Kokoro " + (Self.natural?.voice ?? "") : voice?.name,
+                            "p_voice_quality": nat ? "neural" : voice.map { Self.qualityName($0.quality) },
                             "p_route": self.route, "p_steps_total": steps.count])
             for (i, st) in steps.enumerated() {
                 if Task.isCancelled { break }
@@ -394,6 +447,7 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         task?.cancel()
         synth.stopSpeaking(at: .immediate)
         cueNode.stop()   // a cue mid-play: its .dataPlayedBack callback fires on stop
+        voiceNode.stop()   // the same for a recorded line
     }
 
     private func end(completed: Bool) async {
