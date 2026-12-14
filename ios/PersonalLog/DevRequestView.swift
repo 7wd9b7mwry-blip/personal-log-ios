@@ -383,7 +383,7 @@ struct DevRequestsView: View {
             }
             Section("AI quota") {
                 NavigationLink { LLMBudgetView() } label: {
-                    QuotaRow(name: "Claude API", detail: apiLeft, sub: nil, warn: (model.dayLeft ?? 1) <= 0 || (model.monthLeft ?? 1) <= 0)
+                    QuotaRow(name: "Claude API", detail: apiLeft, sub: nil, warn: (model.dayLeft ?? 1) < 1 || (model.monthLeft ?? 1) < 1)
                 }
                 ForEach(model.quotas) { q in
                     NavigationLink { LLMBudgetView() } label: { QuotaRow(name: q.title, detail: q.detail, sub: q.asOf, warn: q.full) }
@@ -440,12 +440,16 @@ struct DevRequestsView: View {
 }
 
 extension DevRequestsView {
-    /// "$56 of $100 left today · $109 of $190 this month"
+    /// "$56 of $100 left today · $109 of $190 left this month"; under $1 left the router refuses every call, so the
+    /// cap reads as reached (it was read as $0.02 spent, phone request #327)
     private var apiLeft: String {
         func usd(_ v: Double) -> String { "$" + String(format: v < 10 ? "%.2f" : "%.0f", v) }
+        if let l = model.monthLeft, let c = model.monthCap, l < 1 {
+            return "Monthly cap reached: \(usd(c - l)) of \(usd(c)) spent, back on the 1st"
+        }
         var parts: [String] = []
         if let l = model.dayLeft, let c = model.dayCap { parts.append("\(usd(l)) of \(usd(c)) left today") }
-        if let l = model.monthLeft, let c = model.monthCap { parts.append("\(usd(l)) of \(usd(c)) this month") }
+        if let l = model.monthLeft, let c = model.monthCap { parts.append("\(usd(l)) of \(usd(c)) left this month") }
         return parts.isEmpty ? "…" : parts.joined(separator: " · ")
     }
 
