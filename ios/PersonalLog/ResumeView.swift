@@ -1106,7 +1106,7 @@ struct ResumeVersionView: View {
                         // points, so the best quick score is the luckiest as much as the best (phone request #305)
                         if att["full"] as? Bool == true {
                             // every attempt fully reviewed and gated (Labs resume_full_attempts, phone request #306)
-                            Text("Each attempt is the writer's rewrite of the one before, typeset and scored by the full AI review (the mean of several runs) and judged by the gate against the current resume's full review, so no attempt is reviewed again. This version is " + ((att["gate"] as? [String: Any])?["merged"] as? [String: Any]) != nil && kept
+                            Text("Each attempt is the writer's rewrite of the one before, typeset and scored by the full AI review (the mean of several runs) and judged by the gate against the current resume's full review, so no attempt is reviewed again. This version is " + (((att["gate"] as? [String: Any])?["merged"] as? [String: Any]) != nil && kept
                                 ? "the current with only the entries the item gate took from the best attempt (none passed whole): that merge replaced the current."
                                 : kept ? "the best attempt that passed: it replaced the current." : "the best attempt; none passed, so the current was kept."))
                         } else {
