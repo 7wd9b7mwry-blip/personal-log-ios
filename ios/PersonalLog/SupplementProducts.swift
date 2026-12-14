@@ -252,7 +252,8 @@ struct SupplementProductView: View {
             HStack {
                 Text(i["name"] as? String ?? "")
                 Spacer()
-                Text("\(SupplementProducts.fmt(mine)) \(unit)").foregroundStyle(.secondary)
+                // a blend's part (a probiotic strain): the label gives only the blend's total, so this is an estimate (#316)
+                Text("\(i["est"] as? Bool == true ? "≈ " : "")\(SupplementProducts.fmt(mine)) \(unit)").foregroundStyle(.secondary)
             }
             // the sum over every product taken that day (every-day ones + the ones taken with the same thing)
             if let t = total, let m = mine, abs(t - m) > 0.001 || avg != nil {
