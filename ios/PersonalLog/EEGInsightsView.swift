@@ -16,6 +16,7 @@ struct EEGMoreCard: View {
             link("Scores by activity and by dose", .eegContext)
             link("What held your attention: videos, films, games, music, apps", .brainEngagement)
             link("Fun lab: lie detector, mind reader, gestures, telekinesis", .eegFunLab)
+            link("Lucid dream training: the spoken practice and the REM cue", .lucidTraining)
         }
     }
 

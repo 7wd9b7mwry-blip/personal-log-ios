@@ -258,6 +258,12 @@ struct LabDetailView: View {
         } header: {
             Text(l.categoryTitle + " · " + l.cardTitle)
         }
+        if l.key == "lucid_cue" {
+            // the training the cue is learned with, played on the phone (the last push here: no value links after it)
+            NavigationLink { LucidTrainingView() } label: {
+                Label("Lucid dream training", systemImage: "moon.zzz")
+            }
+        }
         Section {
             ForEach(l.options, id: \.0) { o in
                 let v = o.0
