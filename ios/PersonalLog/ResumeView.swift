@@ -1099,14 +1099,16 @@ struct ResumeVersionView: View {
                     let kept = att["accepted"] as? Bool ?? (v["accepted"] as? Bool == true)
                     Section {
                         ForEach(Array(list.enumerated()), id: \.offset) { _, a in
-                            NavigationLink { ResumeAttemptView(a: a, current: cur, versionID: id, accepted: kept) } label: { ResumeAttemptRow(a: a, current: cur) }
+                            NavigationLink { ResumeAttemptView(a: a, current: cur, versionID: id, accepted: kept, gate: att["gate"] as? [String: Any]) } label: { ResumeAttemptRow(a: a, current: cur) }
                         }
                     } header: { Text("Attempts") } footer: {
                         // one quick review run per attempt vs the current's mean of several: a single run swings a few
                         // points, so the best quick score is the luckiest as much as the best (phone request #305)
                         if att["full"] as? Bool == true {
                             // every attempt fully reviewed and gated (Labs resume_full_attempts, phone request #306)
-                            Text("Each attempt is the writer's rewrite of the one before, typeset and scored by the full AI review (the mean of several runs) and judged by the gate against the current resume's full review, so no attempt is reviewed again. This version is " + (kept ? "the best attempt that passed: it replaced the current." : "the best attempt; none passed, so the current was kept."))
+                            Text("Each attempt is the writer's rewrite of the one before, typeset and scored by the full AI review (the mean of several runs) and judged by the gate against the current resume's full review, so no attempt is reviewed again. This version is " + ((att["gate"] as? [String: Any])?["merged"] as? [String: Any]) != nil && kept
+                                ? "the current with only the entries the item gate took from the best attempt (none passed whole): that merge replaced the current."
+                                : kept ? "the best attempt that passed: it replaced the current." : "the best attempt; none passed, so the current was kept."))
                         } else {
                             Text("Each attempt is the writer's rewrite of the one before, scored by ONE AI review run against the current resume's full review (the mean of several runs); one run swings a few points. The best one was sent to the full gate (several runs) and is this version: " + (kept ? "it beat the current there and replaced it." : "it didn't beat the current there, so the current was kept."))
                         }
@@ -1267,16 +1269,43 @@ struct ResumeAttemptView: View {
     let versionID: Int
     /// Whether the gate took this try (phone request #305): the chosen attempt's gate line says how it came out.
     var accepted: Bool? = nil
+    /// How the gate decided (phone request #314): whole_passed, need (the review gain it needed), merged {taken, review}
+    var gate: [String: Any]? = nil
+
+    /// The whole attempt against the review gain it needed; one that fell short may still give entries to the current
+    /// through the item gate, and then the version is that merge (phone request #314).
+    static func verdict(whole: Bool, gate: [String: Any], accepted: Bool?) -> String {
+        let need: String = ResumeModel.num(gate["need"]).map { "the +" + String(format: "%.1f", $0) + " it needed" } ?? "the gate"
+        if whole {
+            return ", clearing " + need + (accepted == true ? ": it replaced the current." : ", but a page check kept the current.")
+        }
+        guard let m = gate["merged"] as? [String: Any], accepted == true else {
+            return ", short of " + need + ": the current was kept."
+        }
+        let taken: [String] = (m["taken"] as? [String] ?? []).map { $0.components(separatedBy: "/").last ?? $0 }
+        var t = ", short of " + need + ", so the attempt itself didn't pass. The item gate then took only its "
+        t += taken.joined(separator: ", ") + (taken.count == 1 ? " entry" : " entries")
+        t += " into the current resume (the rest of the current unchanged); that merge"
+        if let r = ResumeModel.num(m["review"]) { t += " reviewed " + String(format: "%.1f", r) + " and" }
+        return t + " replaced the current."
+    }
+
     var body: some View {
         let dropped = Int(ResumeModel.num(a["dropped"]) ?? 0)
+        let merged = gate?["merged"] as? [String: Any]
         List {
             Section {
                 ResumeAttemptRow(a: a, current: current)
                 if let g = ResumeModel.num(a["gate_review"]) {
                     let c = ResumeModel.num(current["review"])
-                    Text("Full gate review (mean of several runs): \(String(format: "%.1f", g))" + (c.map { " vs the current's \(String(format: "%.1f", $0))" } ?? "")
-                         + (accepted == true ? ": it replaced the current" : accepted == false ? ": the current was kept" : ""))
-                        .font(.caption.bold()).foregroundStyle(accepted == true ? .green : .orange)
+                    let head = "Full gate review (mean of several runs): \(String(format: "%.1f", g))" + (c.map { " vs the current's \(String(format: "%.1f", $0))" } ?? "")
+                    if let whole = gate?["whole_passed"] as? Bool {
+                        Text(head + Self.verdict(whole: whole, gate: gate ?? [:], accepted: accepted))
+                            .font(.caption.bold()).foregroundStyle(whole && accepted == true ? .green : merged != nil && accepted == true ? .blue : .orange)
+                    } else {
+                        Text(head + (accepted == true ? ": it replaced the current" : accepted == false ? ": the current was kept" : ""))
+                            .font(.caption.bold()).foregroundStyle(accepted == true ? .green : .orange)
+                    }
                     if ResumeModel.num(a["review"]) != nil, a["passed"] == nil {
                         Text("The score in the row above is one quick review run; the gate's mean of several decides.").font(.caption).foregroundStyle(.secondary)
                     }
@@ -1290,7 +1319,9 @@ struct ResumeAttemptView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if a["chosen"] as? Bool == true {
-                    Text("This attempt went to the gate: its PDF and sentence scores are on version #\(versionID)" + (accepted == false ? ", which wasn't kept." : ".")).font(.caption).foregroundStyle(.secondary)
+                    Text(merged != nil && accepted == true
+                         ? "Version #\(versionID) is that merge (the current plus the entries above), not this attempt's text; its PDF and sentence scores are the merge's."
+                         : "This attempt is the version: its PDF and sentence scores are on version #\(versionID)" + (accepted == false ? ", which wasn't kept." : ".")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section("What it tried") {
