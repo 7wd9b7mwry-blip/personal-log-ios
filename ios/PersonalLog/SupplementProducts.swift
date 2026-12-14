@@ -76,7 +76,8 @@ enum SupplementProducts {
     /// "Research dose 300 mg: take 4 a day (0.7x the label serving), +$0.50 a day"
     static func advice(_ i: [String: Any], form: String?) -> String? {
         let unit = i["unit"] as? String ?? ""
-        let rd = num(i["research_dose"]).map { "Research dose \(fmt($0)) \(unit)" }
+        let std = (i["research_std"] as? String).map { " (\($0))" } ?? ""
+        let rd = num(i["research_dose"]).map { "Research dose \(fmt($0)) \(unit)\(std)" }
         let n = fmt(num(i["units_for_research"]))
         switch i["advice"] as? String {
         case "ok": return (rd ?? "Research dose") + ": reached"
@@ -123,7 +124,9 @@ struct SupplementProductsView: View {
                      + "old one > Switch to another product, and the doses change over on the day you pick. Taken in a "
                      + "food (Preworkout, Ninja Creami): its doses count on the days that food is logged; the powders "
                      + "the food log weighs (creatine, collagen, psyllium, citrulline, protein) keep the logged grams. "
-                     + "Not currently taking: kept here, no doses or cost.")
+                     + "Not currently taking: kept here, no doses or cost. Research doses are checked on each "
+                     + "ingredient's total over every product taken that day (Morning / Night every day, the rest "
+                     + "on the days they're logged), a standardized extract by its strength.")
             }
             if loaded && data.products.isEmpty {
                 Text("No products yet: doses are still the ones set by hand (Dose page).").font(.footnote).foregroundStyle(.secondary)
@@ -244,15 +247,20 @@ struct SupplementProductView: View {
     private func ingredient(_ i: [String: Any], form: String?) -> some View {
         let unit = i["unit"] as? String ?? ""
         let mine = SupplementProducts.num(i["mine"]), total = SupplementProducts.num(i["total"])
+        let avg = SupplementProducts.num(i["avg"])
         return VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(i["name"] as? String ?? "")
                 Spacer()
                 Text("\(SupplementProducts.fmt(mine)) \(unit)").foregroundStyle(.secondary)
             }
-            if let t = total, let m = mine, abs(t - m) > 0.001 {
-                Text("All products: \(SupplementProducts.fmt(t)) \(unit)").font(.caption).foregroundStyle(.secondary)
+            // the sum over every product taken that day (every-day ones + the ones taken with the same thing)
+            if let t = total, let m = mine, abs(t - m) > 0.001 || avg != nil {
+                Text("All products: \(SupplementProducts.fmt(t)) \(unit)"
+                     + (avg.map { " on days you take this, \(SupplementProducts.fmt($0)) \(unit) a day on average" } ?? ""))
+                    .font(.caption).foregroundStyle(.secondary)
             }
+            if let s = i["std_note"] as? String { Text(s).font(.caption).foregroundStyle(.secondary) }
             if let a = SupplementProducts.advice(i, form: form) {
                 Text(a).font(.caption).foregroundStyle(["more", "limit", "separate"].contains(i["advice"] as? String ?? "") ? Theme.warn : .secondary)
             }
