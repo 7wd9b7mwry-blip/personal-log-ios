@@ -1048,7 +1048,7 @@ struct SessionNotesSection: View {
 /// A subscription's usage windows (analysis.llm_quota via app_dev_requests' quota): Claude Code's /usage numbers
 /// (claude_cli), the second Max account's rate-limit headers (claude_cli_2) and the Codex CLI's rate limits (codex).
 struct AIQuota: Identifiable {
-    struct Window { let name: String; let used: Double; let resets: Date? }
+    struct Window { let name: String; let used: Double; let resets: Date?; let projected: Double? }
     let id: String
     let windows: [Window]
     let plan: String?
@@ -1064,7 +1064,8 @@ struct AIQuota: Identifiable {
         checked = DevRequest.date(o["checked_at"])
         asOfDate = DevRequest.date(o["as_of"])
         windows = (o["windows"] as? [[String: Any]] ?? []).map {
-            Window(name: $0["name"] as? String ?? "", used: DevRequest.num($0["used_pct"]) ?? 0, resets: DevRequest.date($0["resets_at"]))
+            Window(name: $0["name"] as? String ?? "", used: DevRequest.num($0["used_pct"]) ?? 0, resets: DevRequest.date($0["resets_at"]),
+                   projected: DevRequest.num($0["projected_pct"]))
         }
     }
 
@@ -1078,13 +1079,17 @@ struct AIQuota: Identifiable {
     private func used(_ w: Window) -> Double { (w.resets.map { $0 < Date() } ?? false) ? 0 : w.used }
     var full: Bool { windows.contains { used($0) >= 100 } }
 
-    /// "100% used of the 5 h window, resets 3:22 PM · weekly 29%, resets Sun 8:06 PM"
+    /// "100% used of the 5 h window, resets 3:22 PM · weekly 29%, resets Sun 8:06 PM (on pace for 54%)"
     var detail: String {
         if windows.isEmpty { return error ?? "usage % not available" }
         return windows.enumerated().map { i, w in
             let pct = "\(Int(used(w).rounded()))%"
             var t = i == 0 ? "\(pct) used of the \(w.name) window" : "\(w.name) \(pct)"
-            if let r = w.resets, r > Date() { t += ", resets " + AIQuota.when(r) }
+            if let r = w.resets, r > Date() {
+                t += ", resets " + AIQuota.when(r)
+                // the PC's projection at the recent pace (scripts/usage_autopilot.py, phone request #333)
+                if let p = w.projected { t += " (on pace for \(Int(min(p, 999).rounded()))%)" }
+            }
             return t
         }.joined(separator: " · ")
     }
