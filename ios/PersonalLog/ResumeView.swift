@@ -38,7 +38,9 @@ final class ResumeModel: ObservableObject {
         /// The RPC's per-version score_counted (#947, the same value its page uses); older servers: nil -> the model's.
         var counted: Bool? = nil
         /// The try's Tried / Worked / Didn't summary and how many attempts it made (phone request #297); older tries: nil / 0.
-        var summary: String? = nil; var attempts = 0 }
+        var summary: String? = nil; var attempts = 0
+        /// The AI review total when it was made (the review column is the rescored one when there is one, #326 sorts).
+        var reviewThen: Double? = nil }
     /// One resume per specialty (phone request #90): each track's current version, its AI review total and fit.
     struct Track: Identifiable { let key: String; let name: String; let focus: String; let tries: Int; let lastTry: Date?
         let currentID: Int?; let review: Double?; let fit: Double?; let ats: Double?; var id: String { key } }
@@ -49,10 +51,14 @@ final class ResumeModel: ObservableObject {
     struct IdeaComment: Identifiable { let id: Int; let author: String; let stance: String; let body: String; let example: String?; let at: Date?
         var versionID: Int? = nil
         /// A tried comment's verdict as data (phone request #297): accepted, review vs the current, chosen round.
-        var accepted: Bool? = nil; var review: Double? = nil; var currentReview: Double? = nil }
+        var accepted: Bool? = nil; var review: Double? = nil; var currentReview: Double? = nil
+        /// Specialties / entries it is about (resume.idea_comment tracks / items, phone request #326).
+        var tracks: [String] = []; var items: [String] = [] }
     struct Idea: Identifiable { let id: Int; let kind: String; let title: String; let body: String?; let example: String?
         let author: String; let status: String; let statusNote: String?; let tried: Int; let at: Date?; let comments: [IdeaComment]
-        var versionID: Int? = nil }
+        var versionID: Int? = nil
+        /// The specialty it was started in, its specialty / entry tags and last change (phone request #326).
+        var track = "general"; var tracks: [String] = []; var items: [String] = []; var updated: Date? = nil }
 
     @Published var markdown: String?
     @Published var score: Double?
@@ -187,7 +193,7 @@ final class ResumeModel: ObservableObject {
                                review: Self.num($0["review_total"]), original: $0["original"] as? Bool ?? false,
                                hasDiff: $0["has_diff"] as? Bool ?? false, track: $0["track"] as? String ?? "general",
                                counted: $0["score_counted"] as? Bool, summary: $0["summary"] as? String,
-                               attempts: Int(Self.num($0["attempts"]) ?? 0))
+                               attempts: Int(Self.num($0["attempts"]) ?? 0), reviewThen: Self.num($0["review_total_then"]))
             }
             tracks = (o["tracks"] as? [[String: Any]] ?? []).compactMap {
                 guard let k = $0["key"] as? String, $0["enabled"] as? Bool ?? true else { return nil }
@@ -210,8 +216,11 @@ final class ResumeModel: ObservableObject {
                                                    versionID: Self.num(c["version_id"]).map { Int($0) },
                                                    accepted: (c["data"] as? [String: Any])?["accepted"] as? Bool,
                                                    review: Self.num((c["data"] as? [String: Any])?["review"]),
-                                                   currentReview: Self.num((c["data"] as? [String: Any])?["current_review"]))
-                            }, versionID: Self.num($0["version_id"]).map { Int($0) })
+                                                   currentReview: Self.num((c["data"] as? [String: Any])?["current_review"]),
+                                                   tracks: c["tracks"] as? [String] ?? [], items: c["items"] as? [String] ?? [])
+                            }, versionID: Self.num($0["version_id"]).map { Int($0) }, track: $0["track"] as? String ?? "general",
+                            tracks: $0["tracks"] as? [String] ?? [], items: $0["items"] as? [String] ?? [],
+                            updated: Self.date($0["updated_at"]))
             }
             error = nil
         } catch {
@@ -534,51 +543,253 @@ struct ResumeTracksPage: View {
     }
 }
 
+/// Text and tag matching shared by the Versions and Ideas board filters, the app side of the resume writer's lookups
+/// (resume.top_versions / find_ideas / find_comments / text_matches, phone request #326).
+enum ResumeFind {
+    /// The phrase anywhere (case-insensitive) or, with allWords, every word somewhere (resume.text_matches).
+    static func matches(_ texts: [String?], _ q: String, allWords: Bool = false) -> Bool {
+        let q = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return true }
+        let t = texts.compactMap { $0 }.joined(separator: "\n")
+        guard allWords else { return t.localizedCaseInsensitiveContains(q) }
+        return q.split(whereSeparator: \.isWhitespace).allSatisfy { t.localizedCaseInsensitiveContains(String($0)) }
+    }
+    /// "projects/rapid rebut" -> "Projects: Rapid Rebut"
+    static func entryTitle(_ k: String) -> String {
+        let p = k.split(separator: "/", maxSplits: 1).map { String($0).capitalized }
+        return p.count == 2 ? "\(p[0]): \(p[1])" : k.capitalized
+    }
+    /// "resume writer #90" -> "Resume writer": the writer's runs count as one author.
+    static func authorGroup(_ a: String) -> String {
+        let s = a.replacingOccurrences(of: #"\s*#\d+$"#, with: "", options: .regularExpression)
+        return s.prefix(1).uppercased() + s.dropFirst()
+    }
+    /// ("all", "All") + every specialty, the disabled ones that still have rows too.
+    static func trackOptions(_ model: ResumeModel, extra: [String]) -> [(String, String)] {
+        let known = model.tracks.map { ($0.key, $0.name) }
+        let more = Set(extra).subtracting(known.map(\.0)).sorted().map { ($0, $0.replacingOccurrences(of: "_", with: " ").capitalized) }
+        return [("all", "All")] + known + more
+    }
+    static func kindTitle(_ k: String) -> String { k.replacingOccurrences(of: "_", with: " ").capitalized }
+}
+
+/// Versions with the writer's resume.top_versions as sort / filter rows (phone request #326): sort by newest, the AI
+/// review (rescored), the review when made, the vector score or ATS; one specialty; accepted, rejected or each
+/// specialty's current one; words in the note / summary.
 struct ResumeVersionsPage: View {
     @ObservedObject var model: ResumeModel
+    @State private var sort = "newest"
+    @State private var track = "all"
+    @State private var status = "all"
+    @State private var search = ""
+
+    static let sorts = [("newest", "Newest"), ("review", "AI review"), ("review_then", "AI review when made"),
+                        ("vector", "Vector score"), ("ats", "ATS")]
+    static let statuses = [("all", "All"), ("accepted", "Accepted"), ("rejected", "Not accepted"),
+                           ("current", "Each specialty's current")]
+
+    private var rows: [ResumeModel.Version] {
+        // current = a specialty's newest accepted version (top_versions' is_current)
+        let cur = Set(Dictionary(grouping: model.history.filter(\.accepted), by: \.track).values.compactMap { $0.map(\.id).max() })
+        let rows = model.history.filter { v in
+            (track == "all" || v.track == track)
+            && (status == "all" || (status == "accepted" ? v.accepted : status == "rejected" ? !v.accepted : cur.contains(v.id)))
+            && ResumeFind.matches([v.note, v.summary], search)
+        }
+        guard sort != "newest" else { return rows }
+        func key(_ v: ResumeModel.Version) -> Double? {
+            switch sort {
+            case "review": return v.review
+            case "review_then": return v.reviewThen ?? v.review
+            case "vector": return v.score
+            default: return v.ats
+            }
+        }
+        return rows.sorted { a, b in
+            let x = key(a), y = key(b)
+            if x == y { return a.id > b.id }
+            guard let x else { return false }
+            guard let y else { return true }
+            return x > y
+        }
+    }
+
     var body: some View {
+        let shown = rows
         List {
-            ForEach(model.history) { v in
-                NavigationLink { ResumeVersionView(id: v.id) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Image(systemName: v.accepted ? "checkmark.circle.fill" : "minus.circle").foregroundStyle(v.accepted ? .green : .secondary)
-                            if v.original { Text("Original").font(.caption.bold()).foregroundStyle(.blue) }
-                            if v.track != "general" { Text(model.tracks.first { $0.key == v.track }?.name ?? v.track).font(.caption.bold()).foregroundStyle(.purple) }
-                            if !ResumeModel.leadsWithReview(counted: v.counted ?? model.counted, review: v.review) { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
-                            if let r = v.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                            if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                            if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
-                            if v.hasDiff { Image(systemName: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary) }
-                            if v.attempts > 1 { Text("\(v.attempts) attempts").font(.caption2).foregroundStyle(.secondary) }
-                            Spacer()
-                            if let a = v.at { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        Text(v.summary ?? v.note).font(.caption).foregroundStyle(.secondary)
+            Section {
+                PickerRow(label: "Sort", selection: $sort, options: Self.sorts)
+                PickerRow(label: "Specialty", selection: $track, options: ResumeFind.trackOptions(model, extra: model.history.map(\.track)))
+                PickerRow(label: "Show", selection: $status, options: Self.statuses)
+            } footer: {
+                Text("\(shown.count) of \(model.history.count) versions")
+            }
+            Section {
+                ForEach(shown) { v in
+                    NavigationLink { ResumeVersionView(id: v.id) } label: { versionRow(v) }
+                }
+            }
+        }
+        .searchable(text: $search, prompt: "Words in the note")
+        .navigationTitle("Versions")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func versionRow(_ v: ResumeModel.Version) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Image(systemName: v.accepted ? "checkmark.circle.fill" : "minus.circle").foregroundStyle(v.accepted ? .green : .secondary)
+                if v.original { Text("Original").font(.caption.bold()).foregroundStyle(.blue) }
+                if v.track != "general" { Text(model.tracks.first { $0.key == v.track }?.name ?? v.track).font(.caption.bold()).foregroundStyle(.purple) }
+                if !ResumeModel.leadsWithReview(counted: v.counted ?? model.counted, review: v.review) { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
+                if let r = v.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
+                if v.hasDiff { Image(systemName: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary) }
+                if v.attempts > 1 { Text("\(v.attempts) attempts").font(.caption2).foregroundStyle(.secondary) }
+                Spacer()
+                if let a = v.at { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary) }
+            }
+            Text(v.summary ?? v.note).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The ideas board the rewrites and Claude sessions keep (phone request #88), with the writer's resume.find_ideas /
+/// find_comments as filters (phone request #326): ideas by status, kind, specialty, entry and words (in the idea or
+/// any of its comments, or the idea's own only), sorted; or every comment across the board by stance, specialty,
+/// entry, author and words. A specialty / entry / words filter matches like find_ideas: all of them on the idea
+/// itself or all of them on one of its comments.
+struct ResumeIdeasPage: View {
+    @ObservedObject var model: ResumeModel
+    @State private var mode = "ideas"
+    @State private var sort = "board"
+    @State private var status = "all"
+    @State private var kind = "all"
+    @State private var track = "all"
+    @State private var entry = "all"
+    @State private var lookIn = "comments"
+    @State private var words = "phrase"
+    @State private var stance = "all"
+    @State private var author = "all"
+    @State private var commentSort = "newest"
+    @State private var search = ""
+    @State private var moreFilters = false
+
+    static let sorts = [("board", "Open first, recently changed"), ("newest", "Newest"), ("active", "Last activity"),
+                        ("comments", "Most comments"), ("tried", "Most tried")]
+    static let statuses = [("all", "All"), ("open", "Open"), ("adopted", "Adopted"), ("dropped", "Dropped")]
+    static let stances = [("all", "All"), ("agree", "Agree"), ("disagree", "Disagree"), ("note", "Note"), ("tried", "Tried")]
+
+    private func tagsHit(_ tracks: [String], _ items: [String]) -> Bool {
+        (track == "all" || tracks.contains(track)) && (entry == "all" || items.contains(entry))
+    }
+    private func commentHit(_ c: ResumeModel.IdeaComment) -> Bool {
+        tagsHit(c.tracks, c.items) && ResumeFind.matches([c.body, c.example], search, allWords: words == "all_words")
+    }
+
+    private var ideaRows: [ResumeModel.Idea] {
+        let rows = model.ideas.filter { i in
+            guard status == "all" || i.status == status, kind == "all" || i.kind == kind else { return false }
+            let own = tagsHit(i.tracks, i.items) && ResumeFind.matches([i.title, i.body, i.example], search, allWords: words == "all_words")
+            return own || (lookIn == "comments" && i.comments.contains(where: commentHit))
+        }
+        func active(_ i: ResumeModel.Idea) -> Date {
+            max(i.updated ?? i.at ?? .distantPast, i.comments.compactMap(\.at).max() ?? .distantPast)
+        }
+        switch sort {
+        case "newest": return rows.sorted { $0.id > $1.id }
+        case "active": return rows.sorted { active($0) > active($1) }
+        case "comments": return rows.sorted { ($0.comments.count, $0.id) > ($1.comments.count, $1.id) }
+        case "tried": return rows.sorted { ($0.tried, $0.id) > ($1.tried, $1.id) }
+        default: return rows   // the RPC's order: open first, then recently changed
+        }
+    }
+
+    private var commentRows: [(ResumeModel.Idea, ResumeModel.IdeaComment)] {
+        let rows = model.ideas.flatMap { i in
+            i.comments.filter { c in
+                (stance == "all" || c.stance == stance) && (author == "all" || ResumeFind.authorGroup(c.author) == author)
+                && commentHit(c)
+            }.map { (i, $0) }
+        }
+        return rows.sorted { commentSort == "oldest" ? $0.1.id < $1.1.id : $0.1.id > $1.1.id }
+    }
+
+    private var entryOptions: [(String, String)] {
+        let keys = Set(model.ideas.flatMap { $0.items + $0.comments.flatMap(\.items) })
+        return [("all", "All")] + keys.sorted().map { ($0, ResumeFind.entryTitle($0)) }
+    }
+
+    var body: some View {
+        let ideas = mode == "ideas" ? ideaRows : []
+        let comments = mode == "comments" ? commentRows : []
+        List {
+            Section {
+                Picker("Show", selection: $mode) {
+                    Text("Ideas").tag("ideas")
+                    Text("Comments").tag("comments")
+                }
+                .pickerStyle(.segmented)
+                if mode == "ideas" {
+                    PickerRow(label: "Sort", selection: $sort, options: Self.sorts)
+                    PickerRow(label: "Status", selection: $status, options: Self.statuses)
+                } else {
+                    PickerRow(label: "Sort", selection: $commentSort, options: [("newest", "Newest"), ("oldest", "Oldest")])
+                    PickerRow(label: "Stance", selection: $stance, options: Self.stances)
+                }
+                PickerRow(label: "Specialty", selection: $track,
+                          options: ResumeFind.trackOptions(model, extra: model.ideas.flatMap { $0.tracks + $0.comments.flatMap(\.tracks) }))
+                DisclosureGroup("More filters", isExpanded: $moreFilters) {
+                    PickerRow(label: "Entry", selection: $entry, options: entryOptions)
+                    if mode == "ideas" {
+                        PickerRow(label: "Kind", selection: $kind,
+                                  options: [("all", "All")] + Set(model.ideas.map(\.kind)).sorted().map { ($0, ResumeFind.kindTitle($0)) })
+                        PickerRow(label: "Match in", selection: $lookIn, options: [("comments", "Idea or its comments"), ("own", "The idea only")])
+                    } else {
+                        PickerRow(label: "Author", selection: $author,
+                                  options: [("all", "All")] + Set(model.ideas.flatMap { $0.comments.map { ResumeFind.authorGroup($0.author) } }).sorted().map { ($0, $0) })
+                    }
+                    PickerRow(label: "Words", selection: $words, options: [("phrase", "Exact phrase"), ("all_words", "All the words")])
+                }
+            } footer: {
+                if mode == "ideas" {
+                    Text("\(ideas.count) of \(model.ideas.count) ideas. Ideas, problems, next steps and plans the rewrites put up, with comments. An idea from a rejected try stays open for the next ones.")
+                } else {
+                    Text("\(comments.count) comments across the board")
+                }
+            }
+            if mode == "ideas" {
+                Section {
+                    ForEach(ideas) { i in
+                        NavigationLink { ResumeIdeaView(idea: i) } label: { ResumeIdeaRow(idea: i) }
+                    }
+                }
+            } else {
+                Section {
+                    ForEach(comments, id: \.1.id) { pair in
+                        NavigationLink { ResumeIdeaView(idea: pair.0) } label: { commentRow(pair.0, pair.1) }
                     }
                 }
             }
         }
-        .navigationTitle("Versions")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// The ideas board the rewrites and Claude sessions keep (phone request #88): open ones first.
-struct ResumeIdeasPage: View {
-    @ObservedObject var model: ResumeModel
-    var body: some View {
-        List {
-            Section {
-                ForEach(model.ideas) { i in
-                    NavigationLink { ResumeIdeaView(idea: i) } label: { ResumeIdeaRow(idea: i) }
-                }
-            } footer: {
-                Text("Ideas, problems, next steps and plans the rewrites put up, with comments. An idea from a rejected try stays open for the next ones.")
-            }
-        }
+        .searchable(text: $search, prompt: mode == "ideas" ? "Words in ideas and comments" : "Words in comments")
         .navigationTitle("Ideas board")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func commentRow(_ i: ResumeModel.Idea, _ c: ResumeModel.IdeaComment) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(c.stance.capitalized).font(.caption.bold())
+                    .foregroundStyle(c.stance == "agree" ? .green : c.stance == "disagree" ? .red : c.stance == "tried" ? .blue : .secondary)
+                Text(c.author).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if let a = c.at { Text(a, format: .dateTime.month().day().hour().minute()).font(.caption2).foregroundStyle(.secondary) }
+            }
+            Text(c.body).font(.callout).lineLimit(3)
+            Text("On: \(i.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
     }
 }
 
