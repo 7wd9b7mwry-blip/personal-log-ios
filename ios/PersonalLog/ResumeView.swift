@@ -63,8 +63,9 @@ final class ResumeModel: ObservableObject {
         var versionID: Int? = nil
         /// The specialty it was started in, its specialty / entry tags and last change (phone request #326).
         var track = "general"; var tracks: [String] = []; var items: [String] = []; var updated: Date? = nil
-        /// What it does to the resume: add / remove / modify / other (resume.idea.change, phone request #385).
-        var change = "other" }
+        /// What it does to the resume (resume.idea.change, phone requests #385, #395): add / remove a subsection,
+        /// add / remove / replace content, other; and the score or criterion it aims to raise (resume.idea.reason).
+        var change = "other"; var reason: String? = nil }
 
     @Published var markdown: String?
     @Published var score: Double?
@@ -228,7 +229,8 @@ final class ResumeModel: ObservableObject {
                                                    tracks: c["tracks"] as? [String] ?? [], items: c["items"] as? [String] ?? [])
                             }, versionID: Self.num($0["version_id"]).map { Int($0) }, track: $0["track"] as? String ?? "general",
                             tracks: $0["tracks"] as? [String] ?? [], items: $0["items"] as? [String] ?? [],
-                            updated: Self.date($0["updated_at"]), change: $0["change"] as? String ?? "other")
+                            updated: Self.date($0["updated_at"]), change: $0["change"] as? String ?? "other",
+                            reason: $0["reason"] as? String)
             }
             error = nil
         } catch {
@@ -691,8 +693,9 @@ struct ResumeVersionsPage: View {
 /// find_comments as filters (phone request #326): ideas by status, kind, specialty, entry and words (in the idea or
 /// any of its comments, or the idea's own only), sorted; or every comment across the board by stance, specialty,
 /// entry, author and words. A specialty / entry / words filter matches like find_ideas: all of them on the idea
-/// itself or all of them on one of its comments. Ideas come in groups by the change they make (Add / Remove / Modify /
-/// Other, resume.idea.change, phone request #385), filterable by that and by the resume section they touch.
+/// itself or all of them on one of its comments. Ideas come in groups by the change they make (add / remove a
+/// subsection, add / remove / replace content, other; resume.idea.change, phone requests #385, #395), filterable by
+/// that, by the score or criterion they aim at (resume.idea.reason, #395) and by the resume section they touch.
 struct ResumeIdeasPage: View {
     @ObservedObject var model: ResumeModel
     @State private var mode = "ideas"
@@ -700,6 +703,7 @@ struct ResumeIdeasPage: View {
     @State private var status = "all"
     @State private var kind = "all"
     @State private var change = "all"
+    @State private var reason = "all"
     @State private var section = "all"
     @State private var track = "all"
     @State private var entry = "all"
@@ -715,11 +719,23 @@ struct ResumeIdeasPage: View {
                         ("comments", "Most comments"), ("tried", "Most tried")]
     static let statuses = [("all", "All"), ("open", "Open"), ("adopted", "Adopted"), ("dropped", "Dropped")]
     static let stances = [("all", "All"), ("agree", "Agree"), ("disagree", "Disagree"), ("note", "Note"), ("tried", "Tried")]
-    static let changes = [("add", "Add"), ("remove", "Remove"), ("modify", "Modify"), ("other", "Other")]
-    // by whole entry (phone request #391): trimming skills or a line inside an entry is Modify
-    static let changeNotes = ["add": "A new experience or project entry", "remove": "Takes a whole experience or project entry out",
-                              "modify": "Changes inside an entry or Skills / Education: rewords, reorders, adds or drops lines, skills, courses",
+    // subsection = a whole experience / project entry or section; content = what sits inside one (phone request #395)
+    static let changes = [("add_subsection", "Add subsection"), ("remove_subsection", "Remove subsection"),
+                          ("add_content", "Add content"), ("remove_content", "Remove content"),
+                          ("replace_content", "Replace content"), ("other", "Other")]
+    static let changeNotes = ["add_subsection": "A new experience or project entry, or a section",
+                              "remove_subsection": "Takes a whole experience or project entry, or a section, out",
+                              "add_content": "A line, bullet, number, skill or course into an existing entry",
+                              "remove_content": "A line, bullet, skill or course out of an existing entry",
+                              "replace_content": "Rewords, reorders, merges, splits or swaps what's there",
                               "other": "Strategy and process"]
+    /// The score or criterion an idea aims to raise (resume.idea.reason, phone request #395): the AI review's aspects,
+    /// then ATS, one page and layout.
+    static let reasons = [("technical", "Technical"), ("complexity", "Complexity"), ("impact", "Impact"),
+                          ("ownership", "Ownership"), ("clarity", "Clarity"), ("accuracy", "Accuracy"),
+                          ("space", "Uses space"), ("fit", "Specialty fit"), ("level", "Level of experience"),
+                          ("breadth", "Breadth of experience"), ("competence", "Level of competence"),
+                          ("ats", "ATS"), ("length", "One page"), ("look", "Clean layout")]
     static let sections = [("all", "All"), ("experience", "Experience"), ("projects", "Projects"), ("skills", "Skills"),
                            ("education", "Education")]
 
@@ -733,7 +749,7 @@ struct ResumeIdeasPage: View {
     private var ideaRows: [ResumeModel.Idea] {
         let rows = model.ideas.filter { i in
             guard status == "all" || i.status == status, kind == "all" || i.kind == kind,
-                  change == "all" || i.change == change,
+                  change == "all" || i.change == change, reason == "all" || i.reason == reason,
                   section == "all" || i.items.contains(where: { $0.hasPrefix(section + "/") }) else { return false }
             let own = tagsHit(i.tracks, i.items) && ResumeFind.matches([i.title, i.body, i.example], search, allWords: words == "all_words")
             return own || (lookIn == "comments" && i.comments.contains(where: commentHit))
@@ -777,6 +793,7 @@ struct ResumeIdeasPage: View {
                 .pickerStyle(.segmented)
                 if mode == "ideas" {
                     PickerRow(label: "Change", selection: $change, options: [("all", "All, in groups")] + Self.changes)
+                    PickerRow(label: "Reason", selection: $reason, options: [("all", "All")] + Self.reasons)
                     PickerRow(label: "Section", selection: $section, options: Self.sections)
                     PickerRow(label: "Sort", selection: $sort, options: Self.sorts)
                     PickerRow(label: "Status", selection: $status, options: Self.statuses)
@@ -806,7 +823,7 @@ struct ResumeIdeasPage: View {
                 }
             }
             if mode == "ideas" {
-                // one group per change (Add / Remove / Modify / Other), each in the chosen sort
+                // one group per change (subsection / content / other), each in the chosen sort
                 ForEach(Self.changes, id: \.0) { c in
                     let group = ideas.filter { $0.change == c.0 }
                     if !group.isEmpty {
@@ -1078,6 +1095,7 @@ struct ResumeIdeaRow: View {
             Text(idea.title).foregroundStyle(idea.status == "open" ? .primary : .secondary)
             HStack(spacing: 6) {
                 Text(idea.kind.replacingOccurrences(of: "_", with: " ").capitalized).foregroundStyle(.blue)
+                if let r = idea.reason { Text(ResumeIdeasPage.reasons.first { $0.0 == r }?.1 ?? r).foregroundStyle(.purple) }
                 if idea.status != "open" { Text(idea.status.capitalized) }
                 if idea.tried > 0 { Text("tried \(idea.tried)x") }
                 if !idea.comments.isEmpty { Label("\(idea.comments.count)", systemImage: "bubble.left") }
