@@ -254,7 +254,7 @@ struct MedsHubView: View {
             curves = TodayCurves(j)
             curvesError = curves == nil ? "No curves came back." : nil
         } catch {
-            curvesError = error.localizedDescription
+            curvesError = APIError.describe(error)
         }
     }
 }

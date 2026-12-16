@@ -53,7 +53,7 @@ struct DevicesView: View {
             devices = (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -126,7 +126,7 @@ struct DeviceEdit: View {
             _ = try await API(creds: store.creds).rpc("app_device_set", json: ["p": p])
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

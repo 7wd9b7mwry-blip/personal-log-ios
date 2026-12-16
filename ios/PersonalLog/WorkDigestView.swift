@@ -253,19 +253,19 @@ struct WorkDigestView: View {
             let data = try await API(creds: store.creds).rpc("app_work_digest")
             d = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = APIError.describe(error) }
     }
 
     private func vote(_ id: Int, _ v: Int) async {
         steer[id] = v
         do { _ = try await API(creds: store.creds).rpc("app_idea_steer", json: ["p_id": id, "p_vote": v]) }
-        catch { self.error = error.localizedDescription }
+        catch { self.error = APIError.describe(error) }
     }
 
     private func decide(_ id: Int, _ decision: String) async {
         do {
             _ = try await API(creds: store.creds).rpc("app_sunset_decide", json: ["p_id": id, "p_decision": decision])
             await load()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = APIError.describe(error) }
     }
 }

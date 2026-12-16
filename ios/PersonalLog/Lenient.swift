@@ -29,8 +29,9 @@ struct LenientKey: CodingKey {
 }
 
 enum Lenient {
-    /// A dropped item or field (debug builds print it; the rest of the response still shows).
+    /// A dropped item or field (logged to analysis.app_error, #1062; debug builds print it; the rest of the response still shows).
     static func dropped(_ error: Error) {
+        AppErrors.shared.record("dropped", message: describe(error))
         #if DEBUG
         print("Lenient: dropped", describe(error))
         #endif

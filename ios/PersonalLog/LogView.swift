@@ -97,8 +97,8 @@ struct LogView: View {
             // per-muscle load / recovery, soreness to expect, lighter next sessions (TrainingSection.swift), from the Today block
             .navigationDestination(for: TrainingPage.self) { _ in WorkoutsView() }   // one Training screen (2026-12-06)
             // the Sleep screen (#118) and the report pages its rows open (SleepView.swift)
-            .navigationDestination(for: EntityRoute.self) { $0.destination }   // a metric's own page (MetricView), by value
-            .navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
+            .navigationDestination(for: EntityRoute.self) { $0.destination.trackScreen("Log/" + usageKey($0)) }   // a metric's own page (MetricView), by value
+            .navigationDestination(for: Route.self) { route in LogRouteView(route: route).trackScreen("Log/" + usageKey(route)) }   // which pushed pages are read (#590)
             // lab test / urine pad pages by value (their Analysis rows push Route values on top)
             .navigationDestination(for: LabTestPage.self) { p in LabTestDetailView(name: p.name) }
             .navigationDestination(for: UrinePadPage.self) { p in UrinePadDetailView(key: p.key) }

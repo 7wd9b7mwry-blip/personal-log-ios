@@ -299,7 +299,7 @@ struct HomeView: View {
                 }
             } catch {
                 if let key { sending.remove(key) }
-                self.error = error.localizedDescription
+                self.error = APIError.describe(error)
             }
         }
     }
@@ -325,7 +325,7 @@ struct HomeView: View {
             if let l = Double(state("sensor.daniel_s_eight_sleep_side_bed_state") ?? "") { level = l }
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

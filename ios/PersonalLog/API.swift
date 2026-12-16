@@ -78,7 +78,11 @@ enum APIError: LocalizedError {
             default: break
             }
         }
-        if error is DecodingError { return "Unexpected data at " + Lenient.describe(error) }
+        if error is DecodingError {
+            let field = Lenient.describe(error)
+            AppErrors.shared.record("decode", message: field)   // #1062
+            return "Unexpected data at " + field
+        }
         return error.localizedDescription
     }
 }
@@ -107,9 +111,14 @@ struct API {
         req.setValue(creds.token, forHTTPHeaderField: "x-ingest-token")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: json)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else { throw APIError.http(code, String(data: data, encoding: .utf8) ?? "") }
-        return data
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code) else { throw APIError.http(code, String(data: data, encoding: .utf8) ?? "") }
+            return data
+        } catch {
+            AppErrors.shared.request(error, rpc: path.components(separatedBy: "/").last ?? path)   // #1062
+            throw error
+        }
     }
 }

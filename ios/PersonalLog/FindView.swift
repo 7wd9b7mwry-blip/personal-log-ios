@@ -221,7 +221,7 @@ struct RetraceCard: View {
         do {
             result = try await store.findRetrace(since: since)
         } catch {
-            failed = "Couldn't retrace: \(error.localizedDescription)"
+            failed = "Couldn't retrace: \(APIError.describe(error))"
         }
     }
 }

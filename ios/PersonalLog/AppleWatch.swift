@@ -51,12 +51,12 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
             try s.updateApplicationContext(c)
             watchSettings = "sent"
         } catch {
-            watchSettings = "context failed: \(error.localizedDescription)"
+            watchSettings = "context failed: \(APIError.describe(error))"
         }
         s.transferUserInfo(c)
         if s.isReachable {
             s.sendMessage(c, replyHandler: { _ in Task { @MainActor in self.watchSettings = "received by the watch" } },
-                          errorHandler: { e in Task { @MainActor in self.watchSettings = "message failed: \(e.localizedDescription)" } })
+                          errorHandler: { e in Task { @MainActor in self.watchSettings = "message failed: \(APIError.describe(e))" } })
         }
     }
 
@@ -317,7 +317,7 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
             }
             if !batch.isEmpty { ecgSent += try await send(api, batch) }
         } catch {
-            message = "ECG import: \(error.localizedDescription)"
+            message = "ECG import: \(APIError.describe(error))"
         }
     }
 

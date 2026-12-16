@@ -230,7 +230,7 @@ final class ResumeModel: ObservableObject {
             }
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
         loaded = true
     }
@@ -250,7 +250,7 @@ final class ResumeModel: ObservableObject {
             await load(creds)
             return true
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
             return false
         }
     }
@@ -261,7 +261,7 @@ final class ResumeModel: ObservableObject {
             await load(creds)
             return true
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
             return false
         }
     }
@@ -1458,7 +1458,7 @@ struct ResumeVersionView: View {
             v = o
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

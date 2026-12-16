@@ -51,8 +51,17 @@ struct BrainHealthCard: View {
                     Text(d.model == "banville_muselike" ? "showing v2" : "showing v1")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
+                if last.out_of_domain == true, let lead = changeLead(pts.map { $0.b }) {
+                    Text(lead).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text(summary(last)).font(.system(size: 14)).foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
+                if last.out_of_domain == true {
+                    Text(last.note ?? "Not calibrated for the Muse: read changes between nights, not the absolute gap")
+                        .font(.system(size: 12)).foregroundStyle(Theme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if pts.count >= 2 {
                   ChartBox("Brain age gap, vs your age") { big in   // full screen like every other chart (app cohesion #305)
                     Chart {
@@ -106,6 +115,16 @@ struct BrainHealthCard: View {
         }
         if let v = b.v1 { parts.append("v1 \(yrs(v))") }
         return (parts.isEmpty ? "No brain age" : parts.joined(separator: " · ")) + " on the night of \(b.night)"
+    }
+
+    /// #1140: when the model is out of its training range only the night-to-night change means anything, so lead
+    /// with the latest v2 against the mean of the first (up to 3) scored nights.
+    private func changeLead(_ nights: [BrainAgeNight]) -> String? {
+        let v2 = nights.compactMap { $0.v2 }
+        guard v2.count >= 2, let last = v2.last else { return nil }
+        let first = Array(v2.prefix(min(3, v2.count - 1)))
+        let base = first.reduce(0, +) / Double(first.count)
+        return "Change vs your first \(first.count) night\(first.count == 1 ? "" : "s"): \(yrs(last - base))"
     }
 
     private func yrs(_ v: Double) -> String { String(format: "%+.1f y", v) }
@@ -208,6 +227,8 @@ struct BrainAgeNight: Decodable {
     let v2_lo: Double?
     let v2_hi: Double?
     let v1: Double?
+    let out_of_domain: Bool?
+    let note: String?
 }
 
 struct HeadImpact: Decodable, Identifiable {

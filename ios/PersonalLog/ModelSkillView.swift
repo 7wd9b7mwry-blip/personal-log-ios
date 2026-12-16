@@ -40,7 +40,7 @@ struct ModelSkillView: View {
             models = o["models"] as? [[String: Any]] ?? []
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -145,7 +145,7 @@ struct ModelSkillSeriesView: View {
             series = o["series"] as? [[String: Any]] ?? []
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
         loaded = true
     }

@@ -72,7 +72,7 @@ struct SymptomHistory: View {
             items = (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
             error = nil
         } catch {
-            self.error = "Symptoms: \(error.localizedDescription)"
+            self.error = "Symptoms: \(APIError.describe(error))"
         }
         loaded = true
     }

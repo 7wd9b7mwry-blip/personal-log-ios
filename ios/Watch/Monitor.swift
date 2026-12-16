@@ -71,6 +71,14 @@ final class Monitor: NSObject, ObservableObject {
     /// ending the first)
     private var starting = false
     private var autoRestarts: [Date] = []
+    /// watching minutes in a row, off the charger, with no heart rate: the session can stay 'running' while its
+    /// builder delivers none (12-07 18:57 ET on, 8 days, no state change after a Hevy lift; #981), so 90 of them
+    /// recycle it (longer than a lift, so another app's workout isn't ended by ours). Only moving minutes count
+    /// (motion >= 10: worn 21 d median 77-99, on a charger / table 1-2), so a watch lying off the wrist never
+    /// recycles; still minutes neither count nor reset. At most 3 recycles a day: a real HR outage the restart
+    /// doesn't fix isn't ended every 90 min (#1364).
+    private var hrQuietMin = 0
+    private var hrQuietStops: [Date] = []
     /// how and when the last session ended (in memory)
     private(set) var lastEnd: (why: String, at: Date)?
     /// another app's workout took the session in the last 90 min: an open of this app doesn't start ours over it
@@ -717,6 +725,17 @@ final class Monitor: NSObject, ObservableObject {
         Uploader.shared.add(minute: m)
         expireBuzzPause()
         if running { smartMinute(hr: hr, motion: mMotion / mN) }
+        if !running || charging || hr != nil { hrQuietMin = 0 } else if mMotion / mN >= 10 { hrQuietMin += 1 }
+        if hrQuietMin >= 90 {   // after this flush, not inside it: stop() flushes the minute itself
+            hrQuietMin = 0
+            hrQuietStops.removeAll { Date().timeIntervalSince($0) > 86400 }
+            if hrQuietStops.count < 3 {
+                hrQuietStops.append(Date())
+                Task { @MainActor in self.stop("hr_quiet", detail: ["quiet_min": 90, "today": self.hrQuietStops.count]) }
+            } else {
+                record("hr_quiet_skipped", ["recent": hrQuietStops.count])
+            }
+        }
         if let b = habitBout, Date().timeIntervalSince(b.last) > 75, detector.state == .idle { closeHabitBout() }
         if running, let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
             record("alive", f)   // memory / CPU every 15 min: why a session dies (SessionKeeper)

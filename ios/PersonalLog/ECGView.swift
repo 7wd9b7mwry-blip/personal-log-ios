@@ -661,7 +661,7 @@ struct SymptomLogSheet: View {
                     dismiss()
                 }
             } else {
-                self.error = error.localizedDescription
+                self.error = APIError.describe(error)
                 saving = false
             }
         }

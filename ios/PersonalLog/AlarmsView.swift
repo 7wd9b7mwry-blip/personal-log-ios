@@ -119,7 +119,7 @@ struct AlarmsView: View {
             _ = try await API(creds: store.creds).rpc("app_home_action", json: ["p_action": "bed_alarm_snooze"])
             snoozed = true
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -146,7 +146,7 @@ struct AlarmsView: View {
             try? await Task.sleep(for: .seconds(3))
             await load()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -203,7 +203,7 @@ struct AlarmsView: View {
                 pending[field] = nil
                 if pending.isEmpty { await load() }
             } catch {
-                self.error = error.localizedDescription
+                self.error = APIError.describe(error)
             }
         }
     }
@@ -233,7 +233,7 @@ struct AlarmsView: View {
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

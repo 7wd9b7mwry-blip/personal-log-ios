@@ -38,7 +38,7 @@ struct TonightSleepSection: View {
                         _ = try await API(creds: store.creds).rpc("app_day_plan_set", json: ["p_day": day, "p_type": v])
                         await load()
                     } catch {
-                        self.error = error.localizedDescription
+                        self.error = APIError.describe(error)
                     }
                 }
             })
@@ -189,7 +189,7 @@ struct TonightSleepSection: View {
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -338,7 +338,7 @@ struct PredictionsCard: View {
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

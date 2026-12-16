@@ -17,7 +17,7 @@ final class LabsModel: ObservableObject {
             labs = (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -29,7 +29,7 @@ final class LabsModel: ObservableObject {
             if key == HeadMotion.labKey { await HeadMotion.shared.resume(creds) }   // start / stop capture now
             await load(creds)
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 

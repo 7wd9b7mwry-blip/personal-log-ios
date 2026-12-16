@@ -182,6 +182,9 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private var spoken: CheckedContinuation<Void, Never>?
     private var voice: AVSpeechSynthesisVoice?
     private var runId: Int?
+    private var pendingLog: [String: Any] = [:]
+    private var logging = false
+    private var runToken = UUID()
     private var creds: Credentials?
     private var observers: [NSObjectProtocol] = []
 
@@ -331,7 +334,7 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                 }
             }
         } catch {
-            self.error = "Audio: \(error.localizedDescription)"
+            self.error = "Audio: \(APIError.describe(error))"
         }
     }
 
@@ -397,7 +400,7 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     func start(voice: AVSpeechSynthesisVoice?, natural: Bool = false, creds: Credentials) {
         guard !running else { return }
         do { try startAudio() } catch {
-            self.error = "Audio: \(error.localizedDescription)"
+            self.error = "Audio: \(APIError.describe(error))"
             return
         }
         self.voice = voice
@@ -413,15 +416,19 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         now = ""
         route = Self.outputName()
         runId = nil
+        pendingLog = [:]
+        logging = false
+        runToken = UUID()
         let started = Date()
         task = Task { [weak self] in
             guard let self else { return }
             let nat = self.useNatural
-            await self.log(["p_started_at": Self.iso(started),
+            // in the background: a slow network mustn't hold the training at step 0 (#1111)
+            Task { await self.log(["p_started_at": Self.iso(started),
                             "p_voice_id": nat ? Self.naturalId : voice?.identifier,
                             "p_voice_name": nat ? "Kokoro " + (Self.natural?.voice ?? "") : voice?.name,
                             "p_voice_quality": nat ? "neural" : voice.map { Self.qualityName($0.quality) },
-                            "p_route": self.route, "p_steps_total": steps.count])
+                            "p_route": self.route, "p_steps_total": steps.count]) }
             for (i, st) in steps.enumerated() {
                 if Task.isCancelled { break }
                 self.step = i + 1
@@ -459,18 +466,38 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         await log(["p_ended_at": Self.iso(Date()), "p_completed": completed, "p_steps_done": step])
     }
 
-    /// public.app_lucid_training_log: the first call creates the run (returns its id), later ones update it
+    /// public.app_lucid_training_log: the first call creates the run (returns its id), later ones update it.
+    /// Fields wait in pendingLog until a call succeeds, so a failed start (weak network at bedtime) is retried and
+    /// sent together with the practice / end fields instead of losing the run (#1111).
     private func log(_ fields: [String: Any?]) async {
-        guard let creds else { return }
-        var json = fields.compactMapValues { $0 }
-        if let runId { json["p_id"] = runId } else if fields["p_started_at"] == nil { return }
-        do {
-            let d = try await API(creds: creds).rpc("app_lucid_training_log", json: json)
-            if runId == nil, let id = (try? JSONSerialization.jsonObject(with: d, options: .fragmentsAllowed)) as? NSNumber {
-                runId = id.intValue
+        for (k, v) in fields.compactMapValues({ $0 }) { pendingLog[k] = v }
+        await flushLog()
+    }
+
+    private func flushLog() async {
+        guard let creds, !logging else { return }
+        let run = runToken
+        logging = true
+        defer { if run == runToken { logging = false } }
+        var tries = 0
+        while run == runToken, !pendingLog.isEmpty, runId != nil || pendingLog["p_started_at"] != nil, tries < 3 {
+            tries += 1
+            let sent = pendingLog
+            var json = sent
+            if let runId { json["p_id"] = runId }
+            do {
+                let d = try await API(creds: creds).rpc("app_lucid_training_log", json: json)
+                guard run == runToken else { return }
+                if runId == nil, let id = (try? JSONSerialization.jsonObject(with: d, options: .fragmentsAllowed)) as? NSNumber {
+                    runId = id.intValue
+                }
+                for k in sent.keys { pendingLog[k] = nil }
+                tries = 0
+            } catch {
+                guard run == runToken else { return }
+                self.error = "Not logged: \(APIError.describe(error))"
+                if tries < 3 { try? await Task.sleep(for: .seconds(5 * tries)) }
             }
-        } catch {
-            self.error = "Not logged: \(error.localizedDescription)"
         }
     }
 

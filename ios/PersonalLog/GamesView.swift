@@ -84,7 +84,7 @@ struct GamesView: View {
             }
             error = nil
         } catch {
-            self.error = "Couldn't load: \(error.localizedDescription)"
+            self.error = "Couldn't load: \(APIError.describe(error))"
         }
     }
 
@@ -93,7 +93,7 @@ struct GamesView: View {
             _ = try await API(creds: store.creds).rpc("app_game_player_set",
                                                       json: ["p_family": g.family, "p_item_id": g.itemId, "p_player": v])
         } catch {
-            self.error = "Couldn't save: \(error.localizedDescription)"
+            self.error = "Couldn't save: \(APIError.describe(error))"
         }
     }
 }

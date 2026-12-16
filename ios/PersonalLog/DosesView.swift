@@ -86,7 +86,7 @@ struct DosesView: View {
             doses = (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -186,7 +186,7 @@ struct DoseEdit: View {
             if p["remove"] as? Bool == true { store.offerUndo(r, fallback: "dose") }   // Undo (UndoDelete.swift)
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

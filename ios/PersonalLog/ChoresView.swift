@@ -241,6 +241,8 @@ struct GoalProgress: Hashable {
     let doneAt: Double    // the amount that marks the chore done (e.g. 95 % of the target)
     let donePct: Double?  // set when done comes before the target
     let unit: String
+    let target: Double?   // water (#964): the full food target when the goal is sized to measured days
+    let offline: [String] // water (#964): bottles that haven't reported in a day (their sips aren't counted)
 
     init?(_ j: Any?) {
         guard let j = j as? [String: Any], let g = (j["goal"] as? NSNumber)?.doubleValue, g > 0 else { return nil }
@@ -250,6 +252,8 @@ struct GoalProgress: Hashable {
         doneAt = (j["done_at"] as? NSNumber)?.doubleValue ?? g
         donePct = (j["done_pct"] as? NSNumber)?.doubleValue
         unit = j["unit"] as? String ?? ""
+        target = (j["target"] as? NSNumber)?.doubleValue
+        offline = j["offline"] as? [String] ?? []
     }
 
     /// a food goal (calories, protein...): tapping its task opens the food log
@@ -260,8 +264,10 @@ struct GoalProgress: Hashable {
     var text: String {
         let left = doneAt - now
         return "\(Int(now).formatted()) of \(Int(goal).formatted()) \(unit)"
+            + (target.map { " (target \(Int($0).formatted()))" } ?? "")
             + (donePct.map { " · done at \(Int($0)) %" } ?? "")
             + (left > 0 ? " · \(Int(left).formatted()) to go" : " · reached")
+            + (offline.isEmpty ? "" : " · bottle\(offline.count > 1 ? "s" : "") \(offline.joined(separator: ", ")) offline")
     }
 }
 
@@ -558,19 +564,23 @@ final class Chores: ObservableObject {
         loadedAt = Date()
     }
 
-    /// The next 8 days' busy events from every calendar on the phone (not all-day ones, not ones marked free).
+    /// The next 8 days' busy events from every calendar on the phone (not ones marked free), plus the next 30 days'
+    /// all-day events (trips, days off; often marked free) with all_day true: the server keeps them out of chore
+    /// planning and reads them as planned away days (#445).
     private func syncCalendar() async {
         if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
             _ = try? await calendar.requestFullAccessToEvents()
         }
         guard EKEventStore.authorizationStatus(for: .event) == .fullAccess, Store.shared.creds.isComplete else { return }
         let from = Calendar.current.startOfDay(for: Date())
-        let to = from.addingTimeInterval(8 * 86400)
+        let timedTo = from.addingTimeInterval(8 * 86400)
+        let to = from.addingTimeInterval(30 * 86400)
         let events = calendar.events(matching: calendar.predicateForEvents(withStart: from, end: to, calendars: nil))
-        let blocks: [[String: Any]] = events.filter { !$0.isAllDay && $0.availability != .free }
+        let blocks: [[String: Any]] = events
+            .filter { $0.isAllDay || ($0.availability != .free && $0.startDate < timedTo) }
             .map { e -> [String: Any] in
                 ["start": Fmt.iso(e.startDate), "end": Fmt.iso(e.endDate), "title": e.title ?? "",
-                 "location": e.location ?? "", "key": e.calendarItemIdentifier]
+                 "location": e.location ?? "", "key": e.calendarItemIdentifier, "all_day": e.isAllDay]
             }
         _ = try? await api.rpc("app_busy", json: ["p_from": Fmt.iso(from), "p_to": Fmt.iso(to), "p_blocks": blocks])
     }

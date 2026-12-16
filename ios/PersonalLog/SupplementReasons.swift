@@ -95,7 +95,7 @@ struct SupplementReasonsSection: View {
             reasons = (try JSONSerialization.jsonObject(with: d) as? [[String: Any]]) ?? []
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -161,7 +161,7 @@ struct ReasonEditSheet: View {
                 await saved()
                 dismiss()
             } catch {
-                self.error = error.localizedDescription
+                self.error = APIError.describe(error)
             }
             busy = false
         }
@@ -176,7 +176,7 @@ struct ReasonEditSheet: View {
                 await saved()
                 dismiss()
             } catch {
-                self.error = error.localizedDescription
+                self.error = APIError.describe(error)
             }
         }
     }

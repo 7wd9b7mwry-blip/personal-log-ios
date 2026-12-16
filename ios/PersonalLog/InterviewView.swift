@@ -88,7 +88,7 @@ final class InterviewModel: ObservableObject {
             }
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
         loaded = true
     }
@@ -99,7 +99,7 @@ final class InterviewModel: ObservableObject {
             await load(creds)
             return true
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
             return false
         }
     }
@@ -297,7 +297,7 @@ struct InterviewQuestionPage: View {
                                               line: Int(ResumeModel.num($0["line"]) ?? 1))
             }
         } catch {
-            model.error = error.localizedDescription
+            model.error = APIError.describe(error)
         }
     }
 }

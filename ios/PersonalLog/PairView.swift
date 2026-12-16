@@ -115,7 +115,7 @@ struct PairView: View {
                 let data = try? await API(creds: store.creds).rpc("app_report_pair", json: ["p_a": p.a, "p_b": p.b])
                 evidence = data.flatMap { try? Lenient.array(REvidence.self, from: $0) } ?? []
             }
-            do { rows = try await store.pairDays(lever: lever, target: target) } catch { self.error = error.localizedDescription }
+            do { rows = try await store.pairDays(lever: lever, target: target) } catch { self.error = APIError.describe(error) }
             loaded = true
         }
     }

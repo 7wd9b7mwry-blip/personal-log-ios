@@ -28,37 +28,40 @@ struct ReportView: View {
             .navigationTitle("Report")
             .navigationBarTitleDisplayMode(.inline)
             // Report > Medical's lab card opens these by value (LabResultsView.swift, UrineTrends.swift)
-            .navigationDestination(for: LabResultsPage.self) { _ in LabResultsView() }
-            .navigationDestination(for: UrinePage.self) { _ in UrineView() }
+            .navigationDestination(for: LabResultsPage.self) { _ in LabResultsView().trackScreen("Report/labs") }
+            .navigationDestination(for: UrinePage.self) { _ in UrineView().trackScreen("Report/urine") }
             .navigationDestination(for: LabTestPage.self) { p in LabTestDetailView(name: p.name) }
             .navigationDestination(for: UrinePadPage.self) { p in UrinePadDetailView(key: p.key) }
-            .navigationDestination(for: EntityRoute.self) { $0.destination }   // a metric's own page (MetricView), by value
+            .navigationDestination(for: EntityRoute.self) { $0.destination.trackScreen("Report/" + usageKey($0)) }   // a metric's own page (MetricView), by value
             .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .analysis: AnalysisView()
-                case .recommendations: WatchedView(embedded: true)
-                case .rankings: RankingsView()
-                case .weekChanges: WeekChangesView()
-                case .sleep: SleepView()
-                case .news: NewsView(data: NewsData(news), reload: load)
-                case let .newsTopic(p): NewsTopicView(data: NewsData(news), page: p, reload: load)
-                default:
-                    ZStack {
-                        Theme.page.ignoresSafeArea()
-                        if let r = store.report {
-                            switch route {
-                            case let .metric(id): MetricView(r: r, id: id)
-                            case let .pair(lever, target): PairView(r: r, lever: lever, target: target)
-                            case let .suggestion(t): SuggestionView(r: r, t: t)
-                            case .browse: BrowseView(r: r)
-                            case let .entity(g): EntityView(r: r, g: g)
-                            case let .focus(f): FocusReportView(r: r, focus: f)
-                            case let .causal(f): CausalMapView(report: f)
-                            default: EmptyView()
+                Group {
+                    switch route {
+                    case .analysis: AnalysisView()
+                    case .recommendations: WatchedView(embedded: true)
+                    case .rankings: RankingsView()
+                    case .weekChanges: WeekChangesView()
+                    case .sleep: SleepView()
+                    case .news: NewsView(data: NewsData(news), reload: load)
+                    case let .newsTopic(p): NewsTopicView(data: NewsData(news), page: p, reload: load)
+                    default:
+                        ZStack {
+                            Theme.page.ignoresSafeArea()
+                            if let r = store.report {
+                                switch route {
+                                case let .metric(id): MetricView(r: r, id: id)
+                                case let .pair(lever, target): PairView(r: r, lever: lever, target: target)
+                                case let .suggestion(t): SuggestionView(r: r, t: t)
+                                case .browse: BrowseView(r: r)
+                                case let .entity(g): EntityView(r: r, g: g)
+                                case let .focus(f): FocusReportView(r: r, focus: f)
+                                case let .causal(f): CausalMapView(report: f)
+                                default: EmptyView()
+                                }
                             }
                         }
                     }
                 }
+                .trackScreen("Report/" + usageKey(route))   // which pushed pages are read (#590)
             }
             .task { await load(); if store.report == nil { await store.refreshReport() } }
         }
@@ -305,7 +308,7 @@ struct InsightCard: View {
                 : "Still not done: the PC (HA logger) may be off. Try again later."
         } catch is CancellationError {
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -467,7 +470,7 @@ struct SectionAsk: View {
                         rememberError = nil
                         await onRemember?()
                     } catch {
-                        rememberError = error.localizedDescription
+                        rememberError = APIError.describe(error)
                     }
                 }
             } label: {
@@ -558,7 +561,7 @@ struct SectionAsk: View {
                     thread[idx].error = a.error.map { "It failed: \($0.prefix(160))" } ?? "No answer: is the PC (HA logger) running?"
                 }
             } catch {
-                thread[idx].error = error.localizedDescription
+                thread[idx].error = APIError.describe(error)
             }
         }
     }

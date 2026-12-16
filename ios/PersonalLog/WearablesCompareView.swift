@@ -128,7 +128,7 @@ struct WearablesCompareView: View {
             s = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = s.isEmpty ? "No comparison yet (the daily run writes it)." : nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

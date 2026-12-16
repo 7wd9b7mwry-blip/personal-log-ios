@@ -366,7 +366,7 @@ struct EntityEffectSheet: View {
             for g in store.catalog { for x in g.metrics where m[x.key] == nil { m[x.key] = x.id } }
             ids = m
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -864,7 +864,7 @@ struct RecsSectionView: View {
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -1119,7 +1119,7 @@ struct BookProgressSheet: View {
                 await done()
                 dismiss()
             } catch {
-                self.error = error.localizedDescription
+                self.error = APIError.describe(error)
             }
         }
     }
@@ -1272,7 +1272,7 @@ struct SupplementSheet: View {
                 await saved()
                 dismiss()
             } catch {
-                self.error = error.localizedDescription
+                self.error = APIError.describe(error)
             }
         }
     }

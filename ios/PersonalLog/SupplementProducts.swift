@@ -179,7 +179,7 @@ struct SupplementProductsView: View {
     }
 
     private func load() async {
-        do { data = try await SupplementProducts.load(store.creds); error = nil } catch { self.error = error.localizedDescription }
+        do { data = try await SupplementProducts.load(store.creds); error = nil } catch { self.error = APIError.describe(error) }
         loaded = true
     }
 }
@@ -274,11 +274,11 @@ struct SupplementProductView: View {
         var q = extra
         q["id"] = id
         do { _ = try await SupplementProducts.save(q, store.creds); await load() }
-        catch { self.error = error.localizedDescription }
+        catch { self.error = APIError.describe(error) }
     }
 
     private func load() async {
-        do { data = try await SupplementProducts.load(store.creds); error = nil } catch { self.error = error.localizedDescription }
+        do { data = try await SupplementProducts.load(store.creds); error = nil } catch { self.error = APIError.describe(error) }
     }
 }
 
@@ -420,7 +420,7 @@ struct SupplementProductEditView: View {
                 let name = data.catalog.first { $0["key"] as? String == c["key"] as? String }?["name"] as? String ?? (c["key"] as? String ?? "")
                 return "\(name) \(SupplementProducts.fmt(SupplementProducts.num(c["dose"])))"
             }.joined(separator: ", ")
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = APIError.describe(error) }
     }
 }
 
@@ -565,7 +565,7 @@ struct SupplementProductAIView: View {
         do {
             _ = try await SupplementProducts.save(p, store.creds)
             dismiss()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = APIError.describe(error) }
     }
 }
 

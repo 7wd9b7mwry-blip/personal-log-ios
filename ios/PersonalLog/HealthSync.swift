@@ -266,7 +266,7 @@ final class HealthSync {
                 + " · " + Date().formatted(date: .omitted, time: .shortened)
             await report(creds, "phone_health_result", ["ok": true, "result": lastResult ?? ""])
         } catch {
-            lastResult = "failed: \(error.localizedDescription) · " + Date().formatted(date: .omitted, time: .shortened)
+            lastResult = "failed: \(APIError.describe(error)) · " + Date().formatted(date: .omitted, time: .shortened)
             await report(creds, "phone_health_result", ["ok": false, "stage": stage ?? "", "bg_expired": hold.expired,
                                                         "error": String(APIError.describe(error).prefix(300))])
         }

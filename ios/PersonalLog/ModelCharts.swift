@@ -282,7 +282,7 @@ struct TodayCurvesView: View {
             data = TodayCurves(j)
             error = data == nil ? "No curves came back." : nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -718,7 +718,7 @@ struct SleepModelCards: View {
             data = (try JSONSerialization.jsonObject(with: raw) as? [String: Any]) ?? [:]
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -1343,7 +1343,7 @@ struct EnergyTrendView: View {
             density = j["energy_density"] as? String
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
         loaded = true
     }

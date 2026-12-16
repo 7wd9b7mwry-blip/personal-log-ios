@@ -270,7 +270,7 @@ struct DevRequest: Identifiable, Hashable {
             await load(creds)
             return (o["followup_id"] as? NSNumber)?.intValue
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
             return nil
         }
     }
@@ -287,7 +287,7 @@ struct DevRequest: Identifiable, Hashable {
             await load(creds)
             return (o["delivery"] as? String ?? "prompt", (o["followup_id"] as? NSNumber)?.intValue)
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
             return nil
         }
     }
@@ -315,7 +315,7 @@ struct DevRequest: Identifiable, Hashable {
             open = (o["open"] as? NSNumber)?.intValue ?? requests.filter { $0.isRequest && $0.active }.count
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -324,7 +324,7 @@ struct DevRequest: Identifiable, Hashable {
             _ = try await API(creds: creds).rpc("app_dev_request_cancel", json: ["p_id": id])
             await load(creds)
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -334,7 +334,7 @@ struct DevRequest: Identifiable, Hashable {
             _ = try await API(creds: creds).rpc("app_dev_request_run_next", json: ["p_id": id])
             await load(creds)
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -759,7 +759,7 @@ struct ClaudeDoView: View {
             error = nil
             await model.load(store.creds)
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

@@ -9,6 +9,7 @@ import SwiftUI
 /// it never becomes a metric, an outcome, a report line or the weekly chore, and shows under Guest results only.
 struct UrineState: Decodable {
     var strip: String?
+    var retake_pitch_px: Double? = nil     // a reading whose pads are narrower than this in the photo asks for a retake
     @LossyArray var pads: [UrinePadSpec]
     var claude_fallback: Bool
     var auto_trusted: Bool
@@ -66,6 +67,12 @@ struct UrinePad: Decodable, Hashable {
     var dist: Double?
     var auto_block: Int?
     var confidence: String?
+    var check_block: Int?   // the AI check's block (urine_worker), when it ran
+    var uncertain: Bool?    // app_urine (urine.pad_uncertain): the AI check read another block or the chart match was close
+
+    /// Out of range and not contested: the orange ones. A contested one reads "<label> (unsure)" in plain text (#1359).
+    func off(_ p: UrinePadSpec) -> Bool { value.map { !p.isNormal($0) } ?? false && !(uncertain ?? false) }
+    func unsure(_ p: UrinePadSpec) -> Bool { value.map { !p.isNormal($0) } ?? false && (uncertain ?? false) }
 }
 
 struct UrineReading: Decodable, Identifiable, Hashable {
@@ -79,9 +86,18 @@ struct UrineReading: Decodable, Identifiable, Hashable {
     let has_photo: Bool
     let notes: String?
     var guest: Bool?
+    var pitch_px: Double?       // pixels per pad in the photo (urine_strip quality)
 
     var date: Date? { DevicesView.date(taken_at) }
     var isGuest: Bool { guest ?? false }
+
+    /// "agrees on 8 of 10 pads": the AI check against the read, over the pads it checked (#1359); nil when it didn't run
+    var checkText: String? {
+        let checked = pads.values.filter { $0.check_block != nil && $0.block != nil && $0.method != "manual" }
+        guard !checked.isEmpty else { return nil }
+        let agree = checked.filter { $0.check_block == $0.block }.count
+        return "agrees on \(agree) of \(checked.count) pads"
+    }
 
     static func methodText(_ m: String?) -> String {
         switch m {
@@ -260,7 +276,8 @@ struct UrineView: View {
     }
 
     private func row(_ r: UrineReading, _ specs: [UrinePadSpec]) -> some View {
-        let off = specs.filter { p in r.pads[p.key]?.value.map { !p.isNormal($0) } ?? false }
+        let off = specs.filter { p in r.pads[p.key].map { $0.off(p) || $0.unsure(p) } ?? false }
+        let orange = off.contains { p in r.pads[p.key]?.off(p) ?? false }
         return VStack(alignment: .leading, spacing: 3) {
             Text(r.date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? r.taken_at)
             Group {
@@ -268,7 +285,7 @@ struct UrineView: View {
                 case "queued": Text(r.attempts > 0 ? "waiting to retry: \(r.error ?? "")" : "waiting for the PC").foregroundStyle(.secondary)
                 case "failed": Text("couldn't be read: \(r.error ?? "")").foregroundStyle(.red)
                 default:
-                    Text(offText(r, off)).foregroundStyle(off.isEmpty ? Color.secondary : Color.orange)
+                    Text(offText(r, off)).foregroundStyle(orange ? Color.orange : Color.secondary)
                 }
             }
             .font(.caption).lineLimit(2)
@@ -278,7 +295,9 @@ struct UrineView: View {
 
     private func offText(_ r: UrineReading, _ off: [UrinePadSpec]) -> String {
         if off.isEmpty { return "all in the normal range" }
-        let parts: [String] = off.map { p in p.name + " " + (r.pads[p.key]?.label ?? "") }
+        let parts: [String] = off.map { p in
+            p.name + " " + (r.pads[p.key]?.label ?? "") + ((r.pads[p.key]?.unsure(p) ?? false) ? " (unsure)" : "")
+        }
         return parts.joined(separator: ", ")
     }
 
@@ -346,8 +365,15 @@ struct UrineReadingView: View {
                     }
                     LabeledContent("Taken", value: r.date.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? r.taken_at)
                     LabeledContent("Read", value: r.status == "done" ? UrineReading.methodText(r.method) : r.status)
+                    if r.status == "done", let c = r.checkText { LabeledContent("AI check", value: c) }
                     if let e = r.error, r.status != "done" { Text(e).font(.caption).foregroundStyle(.red) }
                     if let n = r.notes, !n.isEmpty { Text(n).font(.caption).foregroundStyle(.secondary) }
+                    if r.status == "done", let px = r.pitch_px, let limit = s.retake_pitch_px, px < limit {
+                        // #1359 part 3: a small strip in the photo is what the AI check disagrees on most
+                        Label("The strip was small in the photo (\(Int(px.rounded())) px per pad, under \(Int(limit))): "
+                              + "take the next one closer, the strip filling most of the frame.", systemImage: "camera.metering.spot")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if r.status != "done" && r.has_photo {
                         Button("Try again") { Task { await save(["id": r.id, "retry": true]) } }
                     }
@@ -357,7 +383,9 @@ struct UrineReadingView: View {
                         Button { editing = p } label: { padRow(p, r.pads[p.key]) }
                             .foregroundStyle(.primary)
                     }
-                } header: { Text("Pads") } footer: { Text("Tap a pad to correct it.") }
+                } header: { Text("Pads") } footer: {
+                    Text("Tap a pad to correct it. \"(unsure)\": outside normal, but the AI check read another level or the colour match was close.")
+                }
                 Section {
                     Button(r.isGuest ? "Mine after all: move it to my readings" : "Someone else's: make it a guest test") {
                         Task { await save(["id": r.id, "guest": !r.isGuest]) }
@@ -382,7 +410,7 @@ struct UrineReadingView: View {
     }
 
     private func padRow(_ p: UrinePadSpec, _ v: UrinePad?) -> some View {
-        let abnormal = v?.value.map { !p.isNormal($0) } ?? false
+        let abnormal = v?.off(p) ?? false
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(p.name)
@@ -395,8 +423,9 @@ struct UrineReadingView: View {
 
     private func valueText(_ p: UrinePadSpec, _ v: UrinePad?) -> String {
         guard let l = v?.label else { return "–" }
-        if p.unit.isEmpty || l == "Negative" { return l }
-        return l + " " + p.unit
+        let unsure = (v?.unsure(p) ?? false) ? " (unsure)" : ""
+        if p.unit.isEmpty || l == "Negative" { return l + unsure }
+        return l + " " + p.unit + unsure
     }
 
     /// "normal Negative · chart Negative … Large +++ · AI (high) · PC read Trace"
@@ -417,6 +446,9 @@ struct UrineReadingView: View {
             if m != "auto", let ab = v?.auto_block, ab != v?.block, !p.blocks.isEmpty {
                 let i: Int = min(ab, p.blocks.count - 1)
                 parts.append("PC read " + p.blocks[i].label)
+            }
+            if m != "manual", let cb = v?.check_block, cb != v?.block, !p.blocks.isEmpty {
+                parts.append("AI check read " + p.blocks[max(0, min(cb, p.blocks.count - 1))].label)
             }
         }
         return parts.joined(separator: " · ")

@@ -195,7 +195,7 @@ struct AskAIView: View {
             error = nil
             await load()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 

@@ -254,6 +254,8 @@ struct DecisionsView: View {
                 Spacer()
                 if d["review_due"] as? Bool == true {
                     Text("how did it go?").font(.caption.bold()).foregroundStyle(.orange)
+                } else if d["pick_due"] as? Bool == true {
+                    Text("pick one?").font(.caption.bold()).foregroundStyle(.orange)
                 }
             }
             if Dec.pending(d["status"] as? String) && (d["recommendation"] as? String) == nil {
@@ -262,13 +264,24 @@ struct DecisionsView: View {
                     Text(d["step"] as? String ?? "Working on it…").font(.caption).foregroundStyle(.secondary)
                 }
             } else if let r = d["recommendation"] as? String {
-                Text(r).font(.caption).lineLimit(2)
+                if d["tossup"] as? Bool == true {   // (#1315) a 1-point lead isn't an answer
+                    (Text("Toss-up: any of the top options is fine. ").bold().foregroundColor(.orange) + Text(r))
+                        .font(.caption).lineLimit(3)
+                } else {
+                    Text(r).font(.caption).lineLimit(2)
+                }
             } else if let e = d["error"] as? String {
                 Text(e).font(.caption).foregroundStyle(.red).lineLimit(2)
             }
             HStack(spacing: 8) {
                 if let c = d["chosen_label"] as? String { Label(c, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.green) }
                 Text("edited " + Dec.ago(d["updated_at"])).font(.caption).foregroundStyle(.secondary)
+            }
+            // (#1315) decisions whose titles share a key word (the same UPS, the same award)
+            if let rel = d["related"] as? [Dec.J], !rel.isEmpty {
+                Label("Related: " + rel.map { "#\(Hunt.int($0["id"]) ?? 0) \($0["title"] as? String ?? "")" }.joined(separator: "; "),
+                      systemImage: "link")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }
     }

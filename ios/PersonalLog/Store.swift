@@ -165,7 +165,7 @@ final class Store: ObservableObject {
                 }
                 try? FileManager.default.removeItem(at: f)
             } catch {
-                message = "Photos queued (\(files.count - i)): \(error.localizedDescription)"
+                message = "Photos queued (\(files.count - i)): \(APIError.describe(error))"
                 return
             }
         }
@@ -192,7 +192,7 @@ final class Store: ObservableObject {
             }
             save()
         } catch {
-            message = "Queued (\(queue.count)): \(error.localizedDescription)"
+            message = "Queued (\(queue.count)): \(APIError.describe(error))"
         }
     }
 
@@ -332,7 +332,7 @@ final class Store: ObservableObject {
             let msg = ((try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any])?["error"] as? String
             return "\(code): \(msg ?? text)"
         }
-        return error.localizedDescription
+        return APIError.describe(error)
     }
 
     /// The AI's take on a report page (the app-insight Edge Function). `cachedOnly`: the stored answer, or a status
@@ -671,7 +671,7 @@ final class Store: ObservableObject {
             await refresh()
             return nil
         } catch {
-            return error.localizedDescription
+            return APIError.describe(error)
         }
     }
 
@@ -691,7 +691,7 @@ final class Store: ObservableObject {
             await loadFocusReports()
             return nil
         } catch {
-            return error.localizedDescription
+            return APIError.describe(error)
         }
     }
 
@@ -701,7 +701,7 @@ final class Store: ObservableObject {
             await loadFocusReports()
             return nil
         } catch {
-            return error.localizedDescription
+            return APIError.describe(error)
         }
     }
 
@@ -724,7 +724,7 @@ final class Store: ObservableObject {
             if p["delete"] as? Bool == true { offerUndo(r, fallback: "idea") }   // Undo (UndoDelete.swift)
             return nil
         } catch {
-            return error.localizedDescription
+            return APIError.describe(error)
         }
     }
 
@@ -742,7 +742,7 @@ final class Store: ObservableObject {
             await refresh()
             return nil
         } catch {
-            return error.localizedDescription
+            return APIError.describe(error)
         }
     }
 
@@ -768,7 +768,7 @@ final class Store: ObservableObject {
             await loadFoodDay()
             return nil
         } catch {
-            return error.localizedDescription
+            return APIError.describe(error)
         }
     }
 
@@ -779,7 +779,7 @@ final class Store: ObservableObject {
             await loadFoodDay()
             return nil
         } catch {
-            return error.localizedDescription
+            return APIError.describe(error)
         }
     }
 

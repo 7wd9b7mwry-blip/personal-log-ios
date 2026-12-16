@@ -122,7 +122,7 @@ struct IntegrationsView: View {
             checked = date(j["checked"]) ?? Date()
             error = nil
         } catch {
-            self.error = "Couldn't load: \(error.localizedDescription)"
+            self.error = "Couldn't load: \(APIError.describe(error))"
         }
     }
 }
@@ -179,7 +179,7 @@ struct IntegrationDetailView: View {
             result = status == "retired" ? "Marked stopped: it's off the list until it logs again." : "Snoozed for a week."
             await reload()
         } catch {
-            result = "Couldn't save: \(error.localizedDescription)"
+            result = "Couldn't save: \(APIError.describe(error))"
         }
     }
 
@@ -208,7 +208,7 @@ struct IntegrationDetailView: View {
             result = st == "success" ? "Connected, and a sync ran." : "Signed in, but the sync said: \(j["error"] as? String ?? st)"
             await reload()
         } catch {
-            result = "Couldn't connect: \(error.localizedDescription)"
+            result = "Couldn't connect: \(APIError.describe(error))"
         }
     }
 }
@@ -259,7 +259,7 @@ struct AddPSNView: View {
                 : "Signed in, but the sync said: \(j["error"] as? String ?? "?")"
             await reload()
         } catch {
-            result = "Couldn't connect: \(error.localizedDescription)"
+            result = "Couldn't connect: \(APIError.describe(error))"
         }
     }
 }

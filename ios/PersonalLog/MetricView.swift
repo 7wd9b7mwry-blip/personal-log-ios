@@ -108,7 +108,7 @@ struct MetricView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             store.prefetch(oneTapAway())
-            do { days = try await store.metricSeries(id) } catch { self.error = error.localizedDescription }
+            do { days = try await store.metricSeries(id) } catch { self.error = APIError.describe(error) }
             loaded = true
             if (r.metric(id)?.domain ?? "body") == "body" { weighIns = try? await store.weighIns(id) }
             if r.metric(id)?.key == "day_distance_usual" { strip = try? await store.dayStrip() }

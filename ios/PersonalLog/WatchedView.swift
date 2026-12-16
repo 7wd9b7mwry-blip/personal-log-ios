@@ -624,7 +624,7 @@ struct WatchedView: View {
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
         if let d = try? await API(creds: store.creds).rpc("app_recs_reports"),
            let j = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] {
@@ -702,7 +702,7 @@ struct RateSheet: View {
             dismiss()
             return true
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
             return false
         }
     }
@@ -712,7 +712,7 @@ struct RateSheet: View {
             _ = try await API(creds: store.creds).rpc("app_rate", json: ["p_imdb": title.id, "p_delete": true])
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -863,7 +863,7 @@ struct LookupSheet: View {
             let d = try await API(creds: store.creds).rpc("app_title_lookup", json: ["p_imdb": title.id])
             info = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -959,7 +959,7 @@ struct RatingsView: View {
             titles = (j["rated"] as? [[String: Any]] ?? []).map(WatchedView.Title.init)
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

@@ -25,7 +25,7 @@ final class NotifyBudget: ObservableObject {
         do {
             take(try await API(creds: creds).rpc("app_notify_budget"))
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -33,7 +33,7 @@ final class NotifyBudget: ObservableObject {
         do {
             take(try await API(creds: creds).rpc("app_notify_budget_save", json: ["p": p]))
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 

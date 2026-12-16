@@ -139,7 +139,7 @@ final class TrainingModel: ObservableObject {
                 expandedSet = true
             }
         } catch {
-            self.error = "Couldn't load the muscle model: \(error.localizedDescription)"
+            self.error = "Couldn't load the muscle model: \(APIError.describe(error))"
         }
         loaded = true
     }

@@ -135,7 +135,7 @@ struct RecipeEditView: View {
                 recipes = j["recipes"] as? [String] ?? []
             }
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -145,7 +145,7 @@ struct RecipeEditView: View {
             await store.refresh()
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -161,7 +161,7 @@ struct RecipeEditView: View {
             await store.refresh()   // the recipe list the Log tab uses
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

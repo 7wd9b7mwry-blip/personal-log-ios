@@ -125,7 +125,7 @@ extension Store {
             _ = try await API(creds: creds).rpc("app_food_price_set", json: args)
             return nil
         } catch {
-            return error.localizedDescription
+            return APIError.describe(error)
         }
     }
 

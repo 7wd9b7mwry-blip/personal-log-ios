@@ -253,7 +253,7 @@ struct LogTodaySection: View {
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
         if let d = try? await API(creds: store.creds).rpc("app_today_curves"),
            let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {

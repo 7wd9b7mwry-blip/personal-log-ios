@@ -21,6 +21,10 @@ struct LLMBudgetView: View {
                             .tint(cap > 0 && spent / cap > 0.85 ? .orange : .accentColor)
                         Text("\(money(num(s["remaining_usd"]) ?? 0)) left · at most \(money(num(s["per_call_max_usd"]) ?? 0)) a call")
                             .font(.caption).foregroundStyle(.secondary)
+                        if cap > 0 && (num(s["remaining_usd"]) ?? 0) < 0.5 {
+                            Text("Cap reached: API calls are skipped and the jobs run on the next backend until \(Self.day(s["cap_resets"] as? String))")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                     }
                     if (s["enabled"] as? Bool) == false {
                         Text("Router off: every job runs on the Claude subscription").font(.caption).foregroundStyle(.secondary)
@@ -92,9 +96,21 @@ struct LLMBudgetView: View {
         }
     }
 
+    /// Budget skips (over the cap / allowance: no call made, the job moved on) apart from real failures (#1314).
     private func callsText(_ x: [String: Any]) -> String {
-        let calls = Int(num(x["calls"]) ?? 0), failed = Int(num(x["failed"]) ?? 0)
-        return "\(calls) call\(calls == 1 ? "" : "s")" + (failed > 0 ? ", \(failed) failed" : "")
+        let calls = Int(num(x["calls"]) ?? 0), failed = Int(num(x["failed"]) ?? 0), skipped = Int(num(x["skipped"]) ?? 0)
+        return "\(calls) call\(calls == 1 ? "" : "s")" + (skipped > 0 ? ", \(skipped) skipped (cap)" : "")
+            + (failed > 0 ? ", \(failed) failed" : "")
+    }
+
+    /// "2027-01-01" -> "Jan 1"
+    static func day(_ iso: String?) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        guard let iso, let d = f.date(from: iso) else { return "next month" }
+        f.dateFormat = "MMM d"
+        return f.string(from: d)
     }
 
     private func num(_ x: Any?) -> Double? { (x as? NSNumber)?.doubleValue ?? (x as? String).flatMap(Double.init) }
@@ -106,7 +122,7 @@ struct LLMBudgetView: View {
             s = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = s.isEmpty ? "No AI budget yet." : nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

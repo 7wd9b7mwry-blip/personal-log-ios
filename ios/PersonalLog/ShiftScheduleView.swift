@@ -190,6 +190,6 @@ struct ShiftScheduleView: View {
             let data = try await API(creds: store.creds).rpc("app_shift_schedule")
             d = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = APIError.describe(error) }
     }
 }

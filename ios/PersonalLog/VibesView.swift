@@ -121,7 +121,7 @@ final class PhoneVibes: ObservableObject {
                 self?.stop()
             }
         } catch {
-            message = "Couldn't play: \(error.localizedDescription)"
+            message = "Couldn't play: \(APIError.describe(error))"
             finish()
         }
     }

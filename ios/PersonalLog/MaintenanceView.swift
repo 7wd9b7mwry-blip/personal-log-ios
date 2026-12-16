@@ -128,7 +128,7 @@ struct MaintenanceView: View {
             updated = (j["updated"] as? String).flatMap(ChoreTime.instant)
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -183,7 +183,7 @@ private struct StockSheet: View {
             await done()
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

@@ -462,7 +462,7 @@ struct WorkoutsView: View {
             drafts = (j["drafts"] as? [[String: Any]] ?? []).map(HevyDraft.init)
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
         loaded = true
         if templates.isEmpty,
@@ -487,7 +487,7 @@ struct WorkoutsView: View {
             store.offerUndo(try await API(creds: store.creds).rpc("app_hevy_draft_delete", json: ["p_id": id]), fallback: "draft")
             await load()
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }
@@ -781,7 +781,7 @@ struct WorkoutEditView: View {
            let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let m = j["message"] as? String {
             return m
         }
-        return e.localizedDescription
+        return APIError.describe(e)
     }
 }
 

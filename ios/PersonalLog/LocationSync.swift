@@ -127,7 +127,7 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
                 lastSent = Date()
                 if !queue.isEmpty { flush(creds) }
             } catch {
-                status = "send failed: \(error.localizedDescription)"
+                status = "send failed: \(APIError.describe(error))"
             }
         }
     }

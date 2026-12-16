@@ -11,7 +11,7 @@ struct UrinePadPage: Hashable {
 /// date, mini trend) opening the pad's page (UrinePadDetailView; Lab results opens it too for a clinical urine test the
 /// strip measures) with a big chart over time. The y-axis is the pad's bottle-chart levels in the chart's words (Negative / Trace / + / ++
 /// ...; numbers for pH and specific gravity), the normal levels shaded green, strip readings as dots (orange outside
-/// normal), and the clinical urinalysis of the same test (labs.result via labs.test_info.pad, public.app_urine
+/// normal unless the read was contested: then "(unsure)", #1359), and the clinical urinalysis of the same test (labs.result via labs.test_info.pad, public.app_urine
 /// 'clinical') as gray diamonds, so the home strip and the clinic can be compared. Blood tests of the same analyte
 /// (serum bilirubin under the bilirubin pad, 'related') sit under the chart as a link to their lab result.
 /// Scrub a chart for the date and level. Pads with readings come first.
@@ -127,13 +127,20 @@ struct UrineSeriesPoint: Identifiable {
     var readingID: Int? = nil   // urine.reading id (strip)
     var labID: Int? = nil       // labs.result id (clinic)
     var source: String? = nil
+    var uncertain = false       // strip pad contested (UrinePad.uncertain): never orange, label says "(unsure)"
+}
+
+extension UrineSeriesPoint {
+    /// "Trace (unsure)" for a contested out-of-range strip pad (#1359).
+    func shownLabel(_ p: UrinePadSpec) -> String { uncertain && !p.isNormal(value) ? label + " (unsure)" : label }
 }
 
 enum UrineSeries {
     static func strip(_ s: UrineState, _ key: String) -> [UrineSeriesPoint] {
         s.readings.compactMap { (r: UrineReading) -> UrineSeriesPoint? in
             guard r.status == "done", let d = r.date, let p = r.pads[key], let v = p.value else { return nil }
-            return UrineSeriesPoint(id: "s\(r.id)", date: d, value: v, label: p.label ?? "", clinical: false, readingID: r.id)
+            return UrineSeriesPoint(id: "s\(r.id)", date: d, value: v, label: p.label ?? "", clinical: false, readingID: r.id,
+                                    uncertain: p.uncertain ?? false)
         }
         .sorted { $0.date < $1.date }
     }
@@ -198,7 +205,7 @@ struct UrinePadChart: View {
             ForEach(strip) { p in
                 PointMark(x: .value("Day", p.date), y: .value("Level", scale.y(p.value)))
                     .symbol {
-                        Circle().strokeBorder(pad.isNormal(p.value) ? Theme.accent : Color.orange, lineWidth: small ? 1.2 : 2)
+                        Circle().strokeBorder(pad.isNormal(p.value) || p.uncertain ? Theme.accent : Color.orange, lineWidth: small ? 1.2 : 2)
                             .background(Circle().fill(Theme.card))
                             .frame(width: small ? 5 : 9, height: small ? 5 : 9)
                     }
@@ -211,7 +218,7 @@ struct UrinePadChart: View {
             }
             if let hit {
                 ScrubRule(x: hit.date, title: LabAPI.day(hit.date),
-                          lines: [ScrubLine(name: hit.clinical ? "Clinic" : "Home strip", value: hit.label,
+                          lines: [ScrubLine(name: hit.clinical ? "Clinic" : "Home strip", value: hit.shownLabel(pad),
                                             color: hit.clinical ? Self.clinicColor : Theme.accent)])
             }
         }
@@ -271,7 +278,7 @@ struct UrinePadRow: View {
         let strip = UrineSeries.strip(state, pad.key)
         let clinical = UrineSeries.clinical(state, pad.key)
         let last = strip.last
-        let normal = last.map { pad.isNormal($0.value) } ?? true
+        let normal = last.map { pad.isNormal($0.value) || $0.uncertain } ?? true
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(pad.name).font(.subheadline)
@@ -281,7 +288,7 @@ struct UrinePadRow: View {
             if strip.count + clinical.count >= 2 {
                 UrinePadChart(pad: pad, strip: strip, clinical: clinical, small: true)
             }
-            Text(last?.label ?? "–")
+            Text(last?.shownLabel(pad) ?? "–")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(normal ? Color.primary : Color.orange)
                 .lineLimit(1).minimumScaleFactor(0.7)
@@ -341,9 +348,11 @@ struct UrinePadDetailView: View {
         Section {
             if let l = strip.last {
                 // the entity header every entity page uses (EntityPage.swift)
+                let ok = p.isNormal(l.value)
                 EntityHeader(value: l.label, date: "home strip " + LabAPI.day(l.date),
-                             status: p.isNormal(l.value) ? "normal" : "outside normal", statusKind: p.isNormal(l.value) ? .good : .warn,
-                             off: !p.isNormal(l.value), sentence: about(p))
+                             status: ok ? "normal" : l.uncertain ? "unsure" : "outside normal",
+                             statusKind: ok ? .good : l.uncertain ? .info : .warn,
+                             off: !ok && !l.uncertain, sentence: about(p))
             } else {
                 Text(about(p)).font(.caption).foregroundStyle(.secondary)
             }
@@ -404,7 +413,7 @@ struct UrinePadDetailView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(pt.label).bold().foregroundStyle(p.isNormal(pt.value) ? Color.primary : Color.orange)
+            Text(pt.shownLabel(p)).bold().foregroundStyle(p.isNormal(pt.value) || pt.uncertain ? Color.primary : Color.orange)
         }
     }
 

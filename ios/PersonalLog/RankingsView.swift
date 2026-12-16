@@ -92,6 +92,9 @@ struct MediaRankView: View {
                         if ((data["with_effect"] as? NSNumber)?.intValue ?? 0) == 0 {
                             Muted(text: "No title has an effect yet: neither its genres nor \(kind == "games" ? "playing games" : "watching") in general has enough logged days (5). They follow in overall order.")
                         }
+                        if let sh = sharedEffect {
+                            Muted(text: "Every title has the same effect for now (\(sh)): no genre has enough logged days yet, so each gets what \(kind == "games" ? "playing games" : "watching") in general does. They follow in overall order; what it helps and hurts is in the card below.")
+                        }
                     }
                     if let error { Muted(text: error) }
                     if !query.isEmpty {
@@ -149,13 +152,13 @@ struct MediaRankView: View {
                         Muted(text: [x["year"] as? String,
                                      num(x, "my_rating").map { String(format: "you %.0f", $0) },
                                      num(x, "predicted").map { String(format: "predicted %.0f", $0) },
-                                     effect.map { String(format: "effect %+.4f", $0) + ((x["effect_via"] as? String).map {
+                                     (sharedEffect == nil ? effect : nil).map { String(format: "effect %+.4f", $0) + ((x["effect_via"] as? String).map {
                                          " via " + $0.replacingOccurrences(of: " Duration", with: "") } ?? "") },
-                                     (x["effect_tier"] as? String).map { $0 == "best guess" ? "best guess" : $0 }].compactMap { $0 }.joined(separator: " · "))
+                                     (sharedEffect == nil ? x["effect_tier"] as? String : nil)].compactMap { $0 }.joined(separator: " · "))
                     }
                     Spacer()
                     Text(value(x)).font(.system(size: 15, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(sort == "outcome" ? ((effect ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
+                        .foregroundStyle(sort == "outcome" && sharedEffect == nil ? ((effect ?? 0) >= 0 ? Theme.good : Color.red) : Theme.text)
                 }
             }
         }
@@ -167,9 +170,23 @@ struct MediaRankView: View {
         switch sort {
         case "rating": return num(x, "my_rating").map { String(format: "%.0f", $0) } ?? "–"
         case "predicted": return num(x, "predicted").map { String(format: "%.0f", $0) } ?? "–"
-        case "outcome": return num(x, "effect").map { String(format: "%+.4f", $0) } ?? "–"
+        case "outcome" where sharedEffect == nil: return num(x, "effect").map { String(format: "%+.4f", $0) } ?? "–"
         default: return num(x, "overall").map { String(format: "%.0f", $0) } ?? "–"
         }
+    }
+
+    /// #128: every listed title carries the same effect through one shared lever (no genre has enough days, so all get
+    /// watching / playing in general): one line above the list says so, and rows show the overall score instead of
+    /// the same +0.0001 a hundred times. Its text: the effect, the lever, its days and tier.
+    private var sharedEffect: String? {
+        guard sort == "outcome" else { return nil }
+        let items = (data["items"] as? [[String: Any]] ?? []).filter { num($0, "effect") != nil }
+        guard items.count > 1, let f = items.first, let v = num(f, "effect") else { return nil }
+        let via = f["effect_via"] as? String
+        guard items.allSatisfy({ num($0, "effect") == v && ($0["effect_via"] as? String) == via }) else { return nil }
+        return [String(format: "%+.4f", v) + (via.map { " via " + $0.replacingOccurrences(of: " Duration", with: "") } ?? ""),
+                num(f, "effect_days").map { String(format: "%.0f days", $0) },
+                f["effect_tier"] as? String].compactMap { $0 }.joined(separator: ", ")
     }
 
     /// "gap": my rated titles by |predicted - my rating| (the value shown is predicted minus mine)
@@ -207,7 +224,7 @@ struct MediaRankView: View {
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 }

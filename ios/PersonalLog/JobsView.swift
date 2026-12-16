@@ -76,7 +76,7 @@ final class JobsModel: ObservableObject {
             }
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
         }
     }
 
@@ -86,7 +86,7 @@ final class JobsModel: ObservableObject {
             await load(creds)
             return true
         } catch {
-            self.error = error.localizedDescription
+            self.error = APIError.describe(error)
             return false
         }
     }
