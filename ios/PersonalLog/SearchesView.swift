@@ -830,6 +830,25 @@ struct HuntView: View {
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
             }
+            let proposed = criteria.filter { $0["status"] as? String == "proposed" }
+            if !proposed.isEmpty {
+                // #1064 step 2: the AI's criteria proposals answered here, not two taps down under Criteria
+                Section {
+                    ForEach(Array(proposed.prefix(3).enumerated()), id: \.offset) { _, c in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(c["label"] as? String ?? "").font(.subheadline.bold())
+                            if let w = c["why"] as? String, !w.isEmpty { Text(w).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
+                            HStack {
+                                Button("Approve") { Task { await criterion(c, "approve") } }.buttonStyle(.borderedProminent)
+                                Button("Reject") { Task { await criterion(c, "reject") } }.buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                    if proposed.count > 3 {
+                        NavigationLink("All \(proposed.count) proposals") { HuntCriteriaPage(searchID: id) }
+                    }
+                } header: { Text("To approve (\(proposed.count))") }
+            }
             Section {
                 NavigationLink { HuntCriteriaPage(searchID: id) } label: {
                     HStack {
@@ -872,13 +891,13 @@ struct HuntView: View {
                     ForEach(tierGroups, id: \.tier) { g in
                         NavigationLink {
                             HuntTierPage(name: g.name, members: g.members) { i, c in
-                                AnyView(NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i, c) })
+                                AnyView(candidateLink(i, c))
                             }
                         } label: { tierRow(g) }
                     }
                 } else {
                     ForEach(Array(candidates.enumerated()), id: \.offset) { i, c in
-                        NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
+                        candidateLink(i + 1, c)
                     }
                 }
             } footer: {
@@ -898,6 +917,7 @@ struct HuntView: View {
                                     if let l = Self.check(c)?["line"] as? String { Text(l).font(.caption2).foregroundStyle(.orange) }
                                 }
                             }
+                            .modifier(TriageSwipes(c: c) { await triage(c, $0) })
                         }
                     } header: {
                         Text("Worth checking (\(checking.count))")
@@ -909,7 +929,7 @@ struct HuntView: View {
                 if !untiered.isEmpty {
                     Section {
                         ForEach(Array(untiered.enumerated()), id: \.offset) { i, c in
-                            NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
+                            candidateLink(i + 1, c)
                         }
                     } header: {
                         Text("Not in a tier yet (\(untiered.count))")
@@ -922,7 +942,7 @@ struct HuntView: View {
                 Section {
                     DisclosureGroup("Not checked yet (\(n))", isExpanded: $showUnchecked) {
                         ForEach(Array(unchecked.enumerated()), id: \.offset) { i, c in
-                            NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(i + 1, c) }
+                            candidateLink(i + 1, c)
                         }
                     }
                 } footer: {
@@ -992,6 +1012,26 @@ struct HuntView: View {
     private func mine(_ c: [String: Any]) -> Bool? {
         guard let p = search["params"] as? [String: Any], p["supplement"] != nil else { return nil }
         return Hunt.int(p["mine"]) != nil && Hunt.int(p["mine"]) == Hunt.int(c["id"])
+    }
+
+    /// A candidate row: tap opens it; swipe right shortlists (or un-stars), swipe left dismisses (or restores) (#1064).
+    private func candidateLink(_ rank: Int, _ c: [String: Any]) -> some View {
+        NavigationLink { HuntCandidatePage(candidate: c, product: search["kind"] as? String == "product", mine: mine(c)) { await load() } } label: { row(rank, c) }
+            .modifier(TriageSwipes(c: c) { await triage(c, $0) })
+    }
+
+    private func triage(_ c: [String: Any], _ status: String) async {
+        do {
+            _ = try await Hunt.call("app_hunt_candidate", ["id": Hunt.int(c["id"]) ?? 0, "status": status], store.creds)
+            await load()
+        } catch { self.error = APIError.describe(error) }
+    }
+
+    private func criterion(_ c: [String: Any], _ action: String) async {
+        do {
+            _ = try await Hunt.call("app_hunt_criterion", ["id": Hunt.int(c["id"]) ?? 0, "action": action], store.creds)
+            await load()
+        } catch { self.error = APIError.describe(error) }
     }
 
     private func row(_ rank: Int, _ c: [String: Any]) -> some View {
@@ -1155,6 +1195,31 @@ struct HuntView: View {
 
 /// One quality tier of a search (#263): its products by value for the tier (the RPC's order: furthest under the
 /// price-for-quality curve first), by quality, or cheapest first.
+/// Swipe triage on a candidate row (#1064): leading Shortlist / Unstar, trailing Dismiss / Restore.
+struct TriageSwipes: ViewModifier {
+    let c: [String: Any]
+    let set: (String) async -> Void
+
+    func body(content: Content) -> some View {
+        let status = c["status"] as? String ?? "new"
+        content
+            .swipeActions(edge: .leading) {
+                if status == "shortlist" {
+                    Button { Task { await set("new") } } label: { Label("Unstar", systemImage: "star.slash") }.tint(.gray)
+                } else if status != "dismissed" {
+                    Button { Task { await set("shortlist") } } label: { Label("Shortlist", systemImage: "star.fill") }.tint(.yellow)
+                }
+            }
+            .swipeActions(edge: .trailing) {
+                if status == "dismissed" {
+                    Button { Task { await set("new") } } label: { Label("Restore", systemImage: "arrow.uturn.backward") }.tint(.blue)
+                } else {
+                    Button { Task { await set("dismissed") } } label: { Label("Dismiss", systemImage: "xmark") }.tint(.red)
+                }
+            }
+    }
+}
+
 struct HuntTierPage: View {
     let name: String
     let members: [[String: Any]]
