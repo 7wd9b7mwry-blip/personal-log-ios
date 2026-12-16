@@ -110,8 +110,19 @@ struct ShiftScheduleView: View {
         let times = (d["build_times"] as? [String] ?? []).sorted().joined(separator: ", ")
         let cycle = d["build_cycle"] as? [String] ?? []
         let builds = cycle.filter { $0 == "build" }.count, refactors = cycle.count - builds
-        var s = "\((d["build_times"] as? [String] ?? []).count)× a day (\(times)), one at a time. Rotation: \(builds) build"
+        let scheduled = (d["build_times"] as? [String] ?? []).count
+        var s = "\(scheduled) scheduled times a day (\(times)), one at a time. Rotation: \(builds) build"
             + (refactors > 0 ? " then \(refactors) refactor" : "") + " slots. Takes the top of Ideas & issues (\(num(d["backlog"]).map { Int($0) } ?? 0) open: yours and broken things first)."
+        // #1384: the projection also turns finder slots into builds, so say the total the role list below adds up to.
+        let lane = slots.filter { ($0["lane"] as? String) == "build" }
+        if !lane.isEmpty {
+            let perDay = Double(lane.count) / Double(max(days, 1)), extra = Int((perDay - Double(scheduled)).rounded())
+            let counts = roles.filter { ($0["lane"] as? String) == "build" }
+                .map { "\(num($0["count"]).map(Int.init) ?? 0) \(Self.roleName($0["role"] as? String ?? "").lowercased())" }
+            s += String(format: " Projected ≈%.0f a day", perDay)
+                + (extra > 0 ? " (\(scheduled) scheduled + \(extra) finder slots turned into builds)" : "")
+                + ": \(counts.joined(separator: " + ")) in the next \(days) days."
+        }
         if let rate = num(d["fix_rate"]), let lim = num(d["brake_threshold"]) {
             s += (d["brake"] as? Bool == true ? " Stability brake ON" : " Stability brake off")
                 + String(format: " (fix-of-a-fix %.0f %%, brakes at %.0f %%).", rate * 100, lim * 100)
@@ -124,12 +135,16 @@ struct ShiftScheduleView: View {
         let times = (d["finder_times"] as? [String] ?? []).sorted().joined(separator: ", ")
         let n = num(d["finder_count"]).map(Int.init) ?? 1
         let cycle = (d["finder_cycle"] as? [String] ?? []).map(Self.roleName).joined(separator: " → ")
-        var s = "\(n) side by side at \(times). Rotation: \(cycle)."
+        var s = "Up to \(n) side by side at \(times). Rotation: \(cycle)."
         if d["adaptive"] as? Bool == true {
             let share = (num(d["dry_share"]) ?? 0) * 100, recent = num(d["recent"]).map(Int.init) ?? 0
             s += String(format: " A role whose shifts run out of work rests (2, then 4 days); %.0f %% of the last %d finder shifts did", share, recent)
                 + (share * Double(n) / 100 >= 0.5 ? ", so some finder slots become builds."
                    : String(format: " (finder slots turn into builds from %.0f %%).", 50 / Double(max(n, 1))))
+        }
+        let found = slots.filter { ($0["lane"] as? String ?? "").hasPrefix("finder") }.count
+        if !slots.isEmpty {
+            s += String(format: " Projected ≈%.0f finder shifts a day (\(found) in the next \(days) days).", Double(found) / Double(max(days, 1)))
         }
         return s
     }

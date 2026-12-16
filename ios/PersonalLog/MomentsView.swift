@@ -10,6 +10,7 @@ struct MomentsSection: View {
     let keys: [String]
     @State private var data: [String: Any] = [:]
     @State private var loaded = false
+    @State private var error: String?
     @State private var score = "focus"
     @State private var picked: MomentSeg?
 
@@ -20,6 +21,10 @@ struct MomentsSection: View {
         Section {
             if !loaded {
                 ProgressView()
+            } else if let e = error {
+                // #1385: a failed load says so instead of looking like a title with no moments.
+                Text("Couldn't load moments: \(e)").font(.footnote).foregroundStyle(.secondary)
+                Button("Retry") { Task { loaded = false; await load() } }
             } else if segs.isEmpty {
                 if let n = data["note"] as? String { Text(n).font(.footnote).foregroundStyle(.secondary) }
                 ForEach(Array(moments.suffix(30).reversed().enumerated()), id: \.offset) { _, m in
@@ -56,9 +61,11 @@ struct MomentsSection: View {
 
     private func load() async {
         defer { loaded = true }
-        guard let d = try? await API(creds: store.creds).rpc("app_title_moments", json: ["p_keys": keys]),
-              let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
-        data = o
+        do {
+            let d = try await API(creds: store.creds).rpc("app_title_moments", json: ["p_keys": keys])
+            data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            error = nil
+        } catch { self.error = APIError.describe(error) }
     }
 }
 
