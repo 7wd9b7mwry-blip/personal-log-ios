@@ -48,6 +48,7 @@ struct HomeView: View {
     private var recentBuzzPrompt: Bool {
         (mon.lastAlert.map { Date().timeIntervalSince($0.at) < 60 } ?? false)
             || (mon.crPrompt.map { Date().timeIntervalSince($0.at) < 120 } ?? false)
+            || mon.labelPrompt != nil
     }
 
     var body: some View {
@@ -69,6 +70,15 @@ struct HomeView: View {
                     }
                 } else if let m = chores.message {
                     Text(m).font(.footnote)
+                }
+                if let q = mon.labelPrompt {   // Lab 'habit_label_prompts' (#1154): Yes / No on a sampled moment
+                    Section {
+                        Text(q.sample == "random" ? "Biting or picking just now?"
+                             : "Hand at your \(q.region ?? "mouth") just now?")
+                            .font(.headline)
+                        Button { mon.answerLabel(true) } label: { Label("Yes", systemImage: "checkmark") }
+                        Button { mon.answerLabel(false) } label: { Label("No", systemImage: "xmark") }
+                    }
                 }
                 if let a = mon.lastAlert {
                     TimelineView(.periodic(from: .now, by: 5)) { ctx in

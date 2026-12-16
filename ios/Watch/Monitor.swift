@@ -19,6 +19,10 @@ final class Monitor: NSObject, ObservableObject {
     @Published private(set) var liveRegion = HabitRegion.none
     /// Labs 'habit_buzz_trial' (#86): in buzz + competing response weeks, the instruction shown at a bout's first buzz.
     @Published private(set) var crPrompt: (at: Date, text: String)?
+    /// Lab 'habit_label_prompts' (#1154): the open Yes / No label prompt on a random detected bout or a random awake
+    /// moment (the detector's precision and misses; the It was / Not a habit taps only come when a buzz annoys)
+    @Published private(set) var labelPrompt: LabelPrompt?
+    struct LabelPrompt { let id: String; let at: Date; let sample: String; let region: String? }
     @Published var vibrate: Bool { didSet { defaults.set(vibrate, forKey: "vibrate"); response.enabled = vibrate } }
     @Published var smartVibesOn: Bool { didSet { defaults.set(smartVibesOn, forKey: "smartVibes") } }
     /// How a habit buzz feels: light taps went unnoticed (2026-11-30: 40 alerts an hour, none felt), the old haptics
@@ -410,6 +414,7 @@ final class Monitor: NSObject, ObservableObject {
                 if let b = habitBout, Date().timeIntervalSince(b.last) > Double(boutGapMs) / 1000 { closeHabitBout() }
                 if habitBout == nil {
                     habitBout = HabitBout(first: Date().addingTimeInterval(-Double(ep.durationMs) / 1000), last: Date())
+                    askLabel(sample: "detected", region: ep.region.name)
                 }
                 habitBout?.episodes += 1
                 habitBout?.regions.insert(ep.region.name)
@@ -560,6 +565,39 @@ final class Monitor: NSObject, ObservableObject {
         habitBout?.taps.append("not_habit")
         lastAlert = nil
         WKInterfaceDevice.current().play(.success)
+        Uploader.shared.flush()
+    }
+
+    /// Lab 'habit_label_prompts' (#1154): ask with the poll's probability (detected: per new bout, habit_label_p;
+    /// random: per worn minute with no bout open, habit_label_rand_h / 60), only when a habit buzz could play (not
+    /// quiet, budget lets priority 3 through) and no prompt is open. The prompt and its p are logged, so
+    /// analysis.habit_label_sample can weight by 1 / p; unanswered after 60 s it's logged skipped.
+    private func askLabel(sample: String, region: String?) {
+        let l = Uploader.shared.labs
+        let p = sample == "detected" ? Double(l["habit_label_p"] ?? "") ?? 0
+                                     : (Double(l["habit_label_rand_h"] ?? "") ?? 0) / 60
+        guard p > 0, p < 1, labelPrompt == nil, quietReason == nil, Uploader.shared.budgetMaxPriority >= 3,
+              Double.random(in: 0..<1) < p else { return }
+        let id = String(Int(Date().timeIntervalSince1970 * 1000))
+        labelPrompt = LabelPrompt(id: id, at: Date(), sample: sample, region: region)
+        var f: [String: Any] = ["id": id, "sample": sample, "p": p]
+        if let region { f["region"] = region }
+        record("label_prompt", f)
+        WKInterfaceDevice.current().play(.click)   // a light tap, not a habit buzz
+        Uploader.shared.flush()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(60))
+            self?.answerLabel(nil, id: id)
+        }
+    }
+
+    /// Yes / No on the label prompt (nil: skipped, also the 60 s timeout for that prompt's id).
+    func answerLabel(_ yes: Bool?, id: String? = nil) {
+        guard let q = labelPrompt, id == nil || q.id == id else { return }
+        labelPrompt = nil
+        record("label_answer", ["id": q.id, "answer": yes.map { $0 ? "yes" : "no" } ?? "skipped",
+                                "after_s": Int(Date().timeIntervalSince(q.at))])
+        if yes != nil { WKInterfaceDevice.current().play(.click) }
         Uploader.shared.flush()
     }
 
@@ -737,6 +775,10 @@ final class Monitor: NSObject, ObservableObject {
             }
         }
         if let b = habitBout, Date().timeIntervalSince(b.last) > 75, detector.state == .idle { closeHabitBout() }
+        // a random worn minute with no bout open: the misses side of the label prompts (#1154)
+        if running, !charging, mMotion / mN >= 10, habitBout == nil, detector.state == .idle {
+            askLabel(sample: "random", region: nil)
+        }
         if running, let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
             record("alive", f)   // memory / CPU every 15 min: why a session dies (SessionKeeper)
         }

@@ -35,7 +35,7 @@ final class PacerPrompt: ObservableObject {
         // card, or a wave playing. The next poll (a minute later) tries again.
         let mon = Monitor.shared
         let busy = (mon.lastAlert.map { Date().timeIntervalSince($0.at) < 60 } ?? false)
-            || (mon.crPrompt.map { Date().timeIntervalSince($0.at) < 120 } ?? false)
+            || (mon.crPrompt.map { Date().timeIntervalSince($0.at) < 120 } ?? false) || mon.labelPrompt != nil
             || ChoreAlerts.shared.showing != nil || VibePlayer.shared.playing != nil
         if showing?.night != night {
             if busy { return }
