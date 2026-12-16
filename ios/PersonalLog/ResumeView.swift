@@ -716,8 +716,10 @@ struct ResumeIdeasPage: View {
     static let statuses = [("all", "All"), ("open", "Open"), ("adopted", "Adopted"), ("dropped", "Dropped")]
     static let stances = [("all", "All"), ("agree", "Agree"), ("disagree", "Disagree"), ("note", "Note"), ("tried", "Tried")]
     static let changes = [("add", "Add"), ("remove", "Remove"), ("modify", "Modify"), ("other", "Other")]
-    static let changeNotes = ["add": "A new experience / project, line or skill", "remove": "Takes an entry, line or skill out",
-                              "modify": "Rewords, reorders, merges, splits or swaps what's there", "other": "Strategy and process"]
+    // by whole entry (phone request #391): trimming skills or a line inside an entry is Modify
+    static let changeNotes = ["add": "A new experience or project entry", "remove": "Takes a whole experience or project entry out",
+                              "modify": "Changes inside an entry or Skills / Education: rewords, reorders, adds or drops lines, skills, courses",
+                              "other": "Strategy and process"]
     static let sections = [("all", "All"), ("experience", "Experience"), ("projects", "Projects"), ("skills", "Skills"),
                            ("education", "Education")]
 
