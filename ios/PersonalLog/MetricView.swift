@@ -581,10 +581,17 @@ extension View {
 
 extension View {
     /// The report and entity pages by value (Route, EntityRoute), for a tab's root stack that has no own registration:
-    /// a link pushed by value in a stack that doesn't register its type does nothing.
-    func entityRoutes() -> some View {
-        navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
-            .navigationDestination(for: EntityRoute.self) { $0.destination }
+    /// a link pushed by value in a stack that doesn't register its type does nothing. `track` is the tab's usage name
+    /// ("Home", "More"): the pushed pages then count as "Home/<kind>" like Log's and Report's do (#590 part 2); a
+    /// sheet's own stack passes none.
+    @ViewBuilder func entityRoutes(track: String? = nil) -> some View {
+        if let track {
+            navigationDestination(for: Route.self) { route in LogRouteView(route: route).trackScreen(track + "/" + usageKey(route)) }
+                .navigationDestination(for: EntityRoute.self) { $0.destination.trackScreen(track + "/" + usageKey($0)) }
+        } else {
+            navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
+                .navigationDestination(for: EntityRoute.self) { $0.destination }
+        }
     }
 }
 

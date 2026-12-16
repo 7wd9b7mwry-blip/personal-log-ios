@@ -17,9 +17,18 @@ struct WearablesCompareView: View {
     var body: some View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-            if let v = s["verdict"] as? [String], !v.isEmpty {
-                Section("If the Oura goes") {
-                    ForEach(Array(v.enumerated()), id: \.offset) { _, line in Text(line).font(.subheadline) }
+            if let ag = s["agreement"] as? [String: [String: [String: Any]]] {
+                Section {
+                    if let h = headline { Text(h).font(.subheadline.weight(.semibold)) }
+                    ForEach(Self.order.filter { ag[$0] != nil }, id: \.self) { m in scoreRow(m, ag[m]!) }
+                    if let d = dayHRRow { d }
+                    if let v = s["verdict"] as? [String], !v.isEmpty {
+                        DisclosureGroup("Details") {
+                            ForEach(Array(v.enumerated()), id: \.offset) { _, line in Text(line).font(.caption) }
+                        }
+                    }
+                } header: { Text("If the Oura goes") } footer: {
+                    Text("Replaced: agreement (CCC) 0.8+ with the ring over 7+ nights; partly: 0.5+ or r 0.7+; lost: lower.")
                 }
             }
             if let h = s["hrv_types"] as? [String: String] {
@@ -59,6 +68,58 @@ struct WearablesCompareView: View {
         .refreshable { await load() }
         .task { await load() }
         .overlay { if s.isEmpty && error == nil { ProgressView() } }
+    }
+
+    /// #1380: the answer to 'can the ring go' first. Watch coverage is the one blocker while it has under 14 nights
+    /// or under 12 h/day of daytime HR.
+    private var headline: String? {
+        guard let cov = s["coverage"] as? [String: Any] else { return nil }
+        let nights = Int(num((cov["watch"] as? [String: Any])?["nights"]) ?? 0)
+        let dayHR = num((cov["day_hr_hours"] as? [String: Any])?["watch"]) ?? 0
+        if nights >= 14 && dayHR >= 12 { return nil }
+        return "The Watch can't replace the ring yet: \(nights) night\(nights == 1 ? "" : "s"), \(Fmt.num(dayHR)) h/day of daytime HR."
+    }
+
+    private var dayHRRow: AnyView? {
+        guard let d = (s["coverage"] as? [String: Any])?["day_hr_hours"] as? [String: Any],
+              let oura = num(d["oura"]), let watch = num(d["watch"]) else { return nil }
+        let (chip, color) = watch >= oura * 0.8 ? ("Replaced", Color.green) : watch >= oura * 0.4 ? ("Partly", .orange) : ("Lost", .red)
+        return AnyView(LabeledContent {
+            Text("\(chip) · Watch \(Fmt.num(watch)) of \(Fmt.num(oura)) h/day").font(.caption).foregroundStyle(color)
+        } label: { Text("Daytime HR").font(.subheadline) })
+    }
+
+    /// The best non-Oura device for metric m: (device, agreement, n) from its oura~x pair, judged on 7+ nights.
+    private func best(_ pairs: [String: [String: Any]]) -> (String, Double, Double, Int)? {
+        var out: (String, Double, Double, Int)?
+        for (p, st0) in pairs {
+            let ends = p.split(separator: "~").map(String.init)
+            guard ends.count == 2, ends.contains("oura") else { continue }
+            let other = ends[0] == "oura" ? ends[1] : ends[0]
+            let st = (st0["clean"] as? [String: Any]).flatMap { (num($0["n"]) ?? 0) >= 3 ? $0 : nil } ?? st0
+            let n = Int(num(st["n"]) ?? 0)
+            guard n >= 7, let r = num(st["r"]) else { continue }
+            let ccc = num(st["ccc"]) ?? r
+            if out == nil || ccc > out!.1 { out = (other, ccc, r, n) }
+        }
+        return out
+    }
+
+    @ViewBuilder private func scoreRow(_ m: String, _ pairs: [String: [String: Any]]) -> some View {
+        let label = metrics[m]?["label"] ?? m
+        if let b = best(pairs) {
+            let dev = names[b.0] ?? b.0
+            let chip = b.1 >= 0.8 ? "Replaced by \(dev)" : (b.1 >= 0.5 || b.2 >= 0.7) ? "Partly (\(dev))" : "Lost without the ring"
+            let color: Color = b.1 >= 0.8 ? .green : (b.1 >= 0.5 || b.2 >= 0.7) ? .orange : .red
+            LabeledContent {
+                Text("\(chip) · CCC \(String(format: "%.2f", b.1)), \(b.3) nights").font(.caption).foregroundStyle(color)
+                    .multilineTextAlignment(.trailing)
+            } label: { Text(label).font(.subheadline) }
+        } else {
+            LabeledContent {
+                Text("Not judged yet (under 7 nights)").font(.caption).foregroundStyle(.secondary)
+            } label: { Text(label).font(.subheadline) }
+        }
     }
 
     private func failureText(_ x: [String: Any]) -> String {

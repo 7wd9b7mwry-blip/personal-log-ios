@@ -89,10 +89,10 @@ struct RootView: View {
         TabView(selection: $tab) {
             LogView().trackScreen("Log").tabItem { Label("Log", systemImage: "square.grid.2x2") }.tag(0)
             ChoresView().trackScreen("Tasks").tabItem { Label("Tasks", systemImage: "checklist") }.tag(1)
-            NavigationStack(path: $homePath) { HomeView().entityRoutes() }.pushRoutes($homePath).trackScreen("Home").tabItem { Label("Home", systemImage: "house") }.tag(2)   // the map and the controls
+            NavigationStack(path: $homePath) { HomeView().entityRoutes(track: "Home") }.pushRoutes($homePath).trackScreen("Home").tabItem { Label("Home", systemImage: "house") }.tag(2)   // the map and the controls
             // Report holds the analysis, the media recommendations and the daily news; Food is a category of Log
             ReportView().trackScreen("Report").tabItem { Label("Report", systemImage: "chart.xyaxis.line") }.tag(3)
-            NavigationStack(path: $morePath) { MoreView().entityRoutes() }.pushRoutes($morePath).trackScreen("More").tabItem { Label("More", systemImage: "ellipsis") }.tag(4)
+            NavigationStack(path: $morePath) { MoreView().entityRoutes(track: "More") }.pushRoutes($morePath).trackScreen("More").tabItem { Label("More", systemImage: "ellipsis") }.tag(4)
         }
         .onChange(of: store.openHunt) { _, _ in openHunt() }
         .onChange(of: store.openDecision) { _, _ in openDecision() }

@@ -253,6 +253,7 @@ struct FoodTodayView: View {
                         Label("Burn and weight", systemImage: "chart.xyaxis.line")
                     }
                 }
+                FoodGoalSection()   // the goal + its 28-day pace, editable (#591 part 2)
             }
             if isToday && !store.foodLogs.isEmpty {
                 Section("Sending") {

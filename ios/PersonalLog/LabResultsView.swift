@@ -157,10 +157,28 @@ struct LabResultsView: View {
     @State private var error: String?
     @State private var search = ""
     @State private var adding = false
+    @State private var missing: [MissingDraw] = []   // lab bills with no newer draw in the app (#1355 part 3)
+
+    /// A Quest / Labcorp charge after the newest draw we have: the report is probably missing (app_labs_missing_draw).
+    struct MissingDraw: Codable, Identifiable {
+        var charge_day: String
+        var payee: String?
+        var text: String
+        var id: String { charge_day + (payee ?? "") }
+    }
 
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            if !missing.isEmpty {
+                Section {
+                    ForEach(missing) { m in
+                        Button { adding = true } label: {
+                            Label(m.text, systemImage: "doc.badge.plus").foregroundStyle(Color.primary)
+                        }
+                    }
+                } footer: { Text("A lab bill with no draw after it in the app. Tap to add the report.") }
+            }
             if let d = data {
                 let q = search.trimmingCharacters(in: .whitespaces).lowercased()
                 let panels = d.panels.compactMap { p -> LabPanel? in
@@ -233,6 +251,7 @@ struct LabResultsView: View {
     }
 
     private func load() async {
+        async let nudge = loadMissing()
         do {
             data = try await LabAPI.load(store)
             error = nil
@@ -240,6 +259,14 @@ struct LabResultsView: View {
             if (error as? URLError)?.code == .cancelled { return }
             self.error = APIError.describe(error)
         }
+        missing = await nudge
+    }
+
+    /// Nothing shown when the check fails: the list itself still loads.
+    private func loadMissing() async -> [MissingDraw] {
+        guard store.creds.isComplete else { return [] }
+        guard let d = try? await API(creds: store.creds).rpc("app_labs_missing_draw") else { return [] }
+        return (try? JSONDecoder().decode([MissingDraw].self, from: d)) ?? []
     }
 
     private func restore(_ id: Int) async {
