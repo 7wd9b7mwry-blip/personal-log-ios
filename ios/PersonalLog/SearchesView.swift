@@ -298,6 +298,14 @@ struct HuntSearchRow: View {
             if let a = Hunt.int(s["alerts"]), a > 0 {
                 Label("\(a) at a target / new low", systemImage: "bell.fill").font(.caption.bold()).foregroundStyle(.green)
             }
+            // #1064: what changed since the page was last opened (app_hunt_seen stamps hunt.search.seen_at)
+            let newN = Hunt.int(s["new_since"]) ?? 0, newP = Hunt.int(s["new_proposed"]) ?? 0
+            if newN > 0 || newP > 0 {
+                Text("Since you looked: " + [newN > 0 ? "\(newN) new" : nil,
+                                             newP > 0 ? "\(newP) proposal\(newP == 1 ? "" : "s")" : nil]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption.bold()).foregroundStyle(.blue)
+            }
             Text("\(Hunt.int(s["candidates"]) ?? 0) candidates · \(Hunt.int(s["shortlist"]) ?? 0) shortlisted")
                 .font(.caption).foregroundStyle(.secondary)
             Text(Hunt.checked(s["last_run_at"]) + (product ? storesText : ""))
@@ -781,6 +789,9 @@ struct HuntView: View {
     @State private var sheet: String?   // "link" | "settings"
     @State private var msg: String?
     @State private var showUnchecked = false
+    /// When this page was opened before this visit (app_hunt_seen): candidates first seen after it get a "new" badge.
+    @State private var seenBefore: Date?
+    @State private var stamped = false
 
     private var search: [String: Any] { data["search"] as? [String: Any] ?? [:] }
     private var criteria: [[String: Any]] { data["criteria"] as? [[String: Any]] ?? [] }
@@ -1007,7 +1018,12 @@ struct HuntView: View {
                         if unverified { Text("unverified").font(.caption2.bold()).foregroundStyle(.orange) }
                     }
                 }
-                Text(c["title"] as? String ?? "").font(.subheadline).lineLimit(2).strikethrough(excluded)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if let seenBefore, let f = Hunt.date(c["first_seen"]), f > seenBefore {
+                        Text("new").font(.caption2.bold()).foregroundStyle(.blue)
+                    }
+                    Text(c["title"] as? String ?? "").font(.subheadline).lineLimit(2).strikethrough(excluded)
+                }
                 if mine(c) == true { Text("You take this one").font(.caption2.bold()).foregroundStyle(Theme.good) }
                 HStack(spacing: 6) {
                     if !cheap, let p = Hunt.money(c["price"]) { Text(p) }
@@ -1111,6 +1127,10 @@ struct HuntView: View {
     }
 
     private func load() async {
+        if !stamped, let r = try? await Hunt.call("app_hunt_seen", ["id": id], store.creds) as? [String: Any] {
+            stamped = true
+            seenBefore = Hunt.date(r["previous"])
+        }
         do {
             data = (try await Hunt.call("app_hunt", ["id": id, "show": show], store.creds) as? [String: Any]) ?? [:]
             error = nil

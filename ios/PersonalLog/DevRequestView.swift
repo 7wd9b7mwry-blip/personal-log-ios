@@ -376,6 +376,9 @@ struct DevRequestsView: View {
             }
             Section {
                 if let h = model.health { WorkHealthRows(h: h) }
+                NavigationLink { OpenQuestionsView(model: model) } label: {
+                    Label("Needs you · one list", systemImage: "person.fill.questionmark")
+                }
                 NavigationLink { WorkDigestView() } label: { Label("Weekly digest", systemImage: "newspaper") }
                 NavigationLink { ShiftScheduleView() } label: { Label("Schedule · next 7 days", systemImage: "calendar.badge.clock") }
             } header: { Text("Health") } footer: {
