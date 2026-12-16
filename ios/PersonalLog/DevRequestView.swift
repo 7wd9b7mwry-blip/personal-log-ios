@@ -240,6 +240,7 @@ struct DevRequest: Identifiable, Hashable {
     @Published var monthCap: Double?
     @Published var dayCap: Double?
     @Published var quotas: [AIQuota] = []  // the subscriptions' usage windows (analysis.llm_quota, the PC every 10 min)
+    @Published var timeline: QuotaTimeline?  // every plan simulated together to the last reset (analysis/quota_timeline.py)
     @Published var open = 0              // open phone requests
     @Published var pcOffline = false
     @Published var nextShift: Date?
@@ -312,6 +313,7 @@ struct DevRequest: Identifiable, Hashable {
             monthCap = DevRequest.num(b["month_cap_usd"])
             dayCap = DevRequest.num(b["day_cap_usd"])
             quotas = (o["quota"] as? [[String: Any]] ?? []).compactMap { AIQuota($0) }
+            timeline = QuotaTimeline(o["timeline"])
             open = (o["open"] as? NSNumber)?.intValue ?? requests.filter { $0.isRequest && $0.active }.count
             error = nil
         } catch {
@@ -385,6 +387,7 @@ struct DevRequestsView: View {
                 Text("Ready backlog: ideas the build shifts may take (yours, or value ≥ medium with the decision and payoff stated). Fix-of-a-fix: agent commits repairing what an agent changed in the week before; over 20 % pauses new features. Every session's commits get a code review by a second Claude model.")
             }
             Section("AI quota") {
+                if let tl = model.timeline { QuotaTimelineChart(tl: tl) }
                 NavigationLink { LLMBudgetView() } label: {
                     QuotaRow(name: "Claude API", detail: apiLeft, sub: nil, warn: (model.dayLeft ?? 1) < 1 || (model.monthLeft ?? 1) < 1)
                 }
@@ -1090,7 +1093,8 @@ struct AIQuota: Identifiable {
             var t = i == 0 ? "\(pct) used of the \(w.name) window" : "\(w.name) \(pct)"
             if let r = w.resets, r > Date() {
                 t += ", resets " + AIQuota.when(r)
-                // the PC's projection at the recent pace (scripts/usage_autopilot.py, phone request #333)
+                // the pool timeline's % at the reset (analysis/quota_timeline.py: every plan together in the router's
+                // order); the PC's own-rate projection while the timeline is missing (scripts/usage_autopilot.py, #333)
                 if let p = w.projected { t += " (on pace for \(Int(min(p, 999).rounded()))%)" }
             }
             return t

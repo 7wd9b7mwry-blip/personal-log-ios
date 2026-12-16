@@ -107,6 +107,12 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
+    /// '<version> (<build>)' like the phone's check-in: the DB keeps when each Watch build was first seen (#1389)
+    static let app: String = {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+    }()
+
     func flush() {
         guard !sending, !(records.isEmpty && minutes.isEmpty && foodLogs.isEmpty), Self.creds() != nil else { return }
         sending = true
@@ -114,7 +120,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         Task {
             defer { sending = false }
             do {
-                let data = try await rpc("app_applewatch_log", ["p": ["records": r, "minutes": m, "foods": f]])
+                let data = try await rpc("app_applewatch_log", ["p": ["records": r, "minutes": m, "foods": f, "app": Self.app]])
                 records.removeFirst(min(r.count, records.count))
                 minutes.removeFirst(min(m.count, minutes.count))
                 foodLogs.removeFirst(min(f.count, foodLogs.count))   // refused ones too (a recipe gone): not retried
@@ -128,14 +134,61 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
                 lastSent = Date()
                 lastError = nil
             } catch {
-                lastError = error.localizedDescription
+                lastError = failed("app_applewatch_log", error)
             }
         }
     }
 
+    /// #1399: a failed call in short words for the watch screen (the phone's APIError.friendly), not PostgREST's JSON body.
     struct HTTPError: LocalizedError {
         let code: Int, body: String
-        var errorDescription: String? { "HTTP \(code): \(body.prefix(120))" }
+        var json: [String: Any]? { (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] }
+        var errorDescription: String? {
+            if code == 0 { return body == "not set up" ? "Not set up: open the iPhone app" : body }
+            let j = json
+            let msg = (j?["message"] as? String) ?? String(body.prefix(80))
+            if j?["code"] as? String == "57014" || msg.contains("statement timeout") { return "Database slow, try again" }
+            switch code {
+            case 401, 403: return "Not allowed: check Settings"
+            case 404: return "Not on the server (404)"
+            case 500...599 where j == nil: return "Server down (\(code)), try again"
+            default: return msg.isEmpty ? "Server error \(code)" : String(msg.prefix(80))
+            }
+        }
+    }
+
+    nonisolated static func describe(_ error: Error) -> String {
+        if let h = error as? HTTPError { return h.errorDescription ?? "Server error" }
+        if let u = error as? URLError {
+            switch u.code {
+            case .notConnectedToInternet, .networkConnectionLost: return "No connection"
+            case .timedOut: return "Server took too long, try again"
+            default: break
+            }
+        }
+        return error.localizedDescription
+    }
+
+    private var errorLogged: [String: Date] = [:]
+
+    /// A failed call: its text for the screen, and (#1399) one 'rpc_error' record per RPC per 10 min, uploaded with the
+    /// rest, so watch failures are counted next to the phone's (no record while offline).
+    func failed(_ rpc: String, _ error: Error) -> String {
+        let offline = (error as? URLError).map { $0.code == .notConnectedToInternet || $0.code == .networkConnectionLost } ?? false
+        if !offline, errorLogged[rpc].map({ Date().timeIntervalSince($0) > 600 }) ?? true {
+            errorLogged[rpc] = Date()
+            var f: [String: Any] = ["rpc": rpc]
+            if let h = error as? HTTPError {
+                f["code"] = h.code
+                if let pg = h.json?["code"] as? String { f["pg_code"] = pg }
+                f["message"] = String(((h.json?["message"] as? String) ?? h.body).prefix(200))
+            } else {
+                if let u = error as? URLError { f["url_error"] = u.code.rawValue }
+                f["message"] = String(error.localizedDescription.prefix(200))
+            }
+            Monitor.shared.log("rpc_error", f)
+        }
+        return Self.describe(error)
     }
 
     func rpc(_ name: String, _ body: [String: Any] = [:]) async throws -> Data {
@@ -185,7 +238,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
                 lastPoll = Date()
                 pollError = nil
             } catch {
-                pollError = error.localizedDescription   // shown on the Upload row (it failed silently before)
+                pollError = failed("app_applewatch_poll", error)   // shown on the Upload row (it failed silently before)
                 return
             }
             guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }

@@ -62,7 +62,9 @@ final class ResumeModel: ObservableObject {
         let author: String; let status: String; let statusNote: String?; let tried: Int; let at: Date?; let comments: [IdeaComment]
         var versionID: Int? = nil
         /// The specialty it was started in, its specialty / entry tags and last change (phone request #326).
-        var track = "general"; var tracks: [String] = []; var items: [String] = []; var updated: Date? = nil }
+        var track = "general"; var tracks: [String] = []; var items: [String] = []; var updated: Date? = nil
+        /// What it does to the resume: add / remove / modify / other (resume.idea.change, phone request #385).
+        var change = "other" }
 
     @Published var markdown: String?
     @Published var score: Double?
@@ -226,7 +228,7 @@ final class ResumeModel: ObservableObject {
                                                    tracks: c["tracks"] as? [String] ?? [], items: c["items"] as? [String] ?? [])
                             }, versionID: Self.num($0["version_id"]).map { Int($0) }, track: $0["track"] as? String ?? "general",
                             tracks: $0["tracks"] as? [String] ?? [], items: $0["items"] as? [String] ?? [],
-                            updated: Self.date($0["updated_at"]))
+                            updated: Self.date($0["updated_at"]), change: $0["change"] as? String ?? "other")
             }
             error = nil
         } catch {
@@ -689,13 +691,16 @@ struct ResumeVersionsPage: View {
 /// find_comments as filters (phone request #326): ideas by status, kind, specialty, entry and words (in the idea or
 /// any of its comments, or the idea's own only), sorted; or every comment across the board by stance, specialty,
 /// entry, author and words. A specialty / entry / words filter matches like find_ideas: all of them on the idea
-/// itself or all of them on one of its comments.
+/// itself or all of them on one of its comments. Ideas come in groups by the change they make (Add / Remove / Modify /
+/// Other, resume.idea.change, phone request #385), filterable by that and by the resume section they touch.
 struct ResumeIdeasPage: View {
     @ObservedObject var model: ResumeModel
     @State private var mode = "ideas"
     @State private var sort = "board"
     @State private var status = "all"
     @State private var kind = "all"
+    @State private var change = "all"
+    @State private var section = "all"
     @State private var track = "all"
     @State private var entry = "all"
     @State private var lookIn = "comments"
@@ -710,6 +715,11 @@ struct ResumeIdeasPage: View {
                         ("comments", "Most comments"), ("tried", "Most tried")]
     static let statuses = [("all", "All"), ("open", "Open"), ("adopted", "Adopted"), ("dropped", "Dropped")]
     static let stances = [("all", "All"), ("agree", "Agree"), ("disagree", "Disagree"), ("note", "Note"), ("tried", "Tried")]
+    static let changes = [("add", "Add"), ("remove", "Remove"), ("modify", "Modify"), ("other", "Other")]
+    static let changeNotes = ["add": "A new experience / project, line or skill", "remove": "Takes an entry, line or skill out",
+                              "modify": "Rewords, reorders, merges, splits or swaps what's there", "other": "Strategy and process"]
+    static let sections = [("all", "All"), ("experience", "Experience"), ("projects", "Projects"), ("skills", "Skills"),
+                           ("education", "Education")]
 
     private func tagsHit(_ tracks: [String], _ items: [String]) -> Bool {
         (track == "all" || tracks.contains(track)) && (entry == "all" || items.contains(entry))
@@ -720,7 +730,9 @@ struct ResumeIdeasPage: View {
 
     private var ideaRows: [ResumeModel.Idea] {
         let rows = model.ideas.filter { i in
-            guard status == "all" || i.status == status, kind == "all" || i.kind == kind else { return false }
+            guard status == "all" || i.status == status, kind == "all" || i.kind == kind,
+                  change == "all" || i.change == change,
+                  section == "all" || i.items.contains(where: { $0.hasPrefix(section + "/") }) else { return false }
             let own = tagsHit(i.tracks, i.items) && ResumeFind.matches([i.title, i.body, i.example], search, allWords: words == "all_words")
             return own || (lookIn == "comments" && i.comments.contains(where: commentHit))
         }
@@ -762,6 +774,8 @@ struct ResumeIdeasPage: View {
                 }
                 .pickerStyle(.segmented)
                 if mode == "ideas" {
+                    PickerRow(label: "Change", selection: $change, options: [("all", "All, in groups")] + Self.changes)
+                    PickerRow(label: "Section", selection: $section, options: Self.sections)
                     PickerRow(label: "Sort", selection: $sort, options: Self.sorts)
                     PickerRow(label: "Status", selection: $status, options: Self.statuses)
                 } else {
@@ -790,9 +804,19 @@ struct ResumeIdeasPage: View {
                 }
             }
             if mode == "ideas" {
-                Section {
-                    ForEach(ideas) { i in
-                        NavigationLink { ResumeIdeaView(idea: i) } label: { ResumeIdeaRow(idea: i) }
+                // one group per change (Add / Remove / Modify / Other), each in the chosen sort
+                ForEach(Self.changes, id: \.0) { c in
+                    let group = ideas.filter { $0.change == c.0 }
+                    if !group.isEmpty {
+                        Section {
+                            ForEach(group) { i in
+                                NavigationLink { ResumeIdeaView(idea: i) } label: { ResumeIdeaRow(idea: i) }
+                            }
+                        } header: {
+                            Text("\(c.1) (\(group.count))")
+                        } footer: {
+                            Text(Self.changeNotes[c.0] ?? "")
+                        }
                     }
                 }
             } else {

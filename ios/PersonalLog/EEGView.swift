@@ -437,9 +437,14 @@ struct EEGView: View {
                 scoreRow(it, pct: pct, raw: raw, have: have, need: need)
             }
             activationBlock(sc, pct: pct, raw: raw, have: have, need: need)
-            if let faa = EEGView.num(raw["faa"]) {
-                Muted(text: String(format: "Frontal alpha asymmetry %+.2f", faa)
-                      + (EEGView.num(pct["faa"]).map { " (\(Int($0.rounded())))" } ?? "")
+            // contact-corrected when the receiver sends it (#942): raw FAA mostly tracks which forehead sensor sits worse
+            if let faa = EEGView.num(sc["faa_adj"]) ?? EEGView.num(raw["faa"]) {
+                let adj = EEGView.num(sc["faa_adj"]) != nil
+                // the percentile counts only when it ranks the same value the line shows
+                let samePct = adj == ((sc["faa_pct_src"] as? String) == "faa_adj")
+                let pctText: String = samePct ? (EEGView.num(pct["faa"]).map { " (\(Int($0.rounded())))" } ?? "") : ""
+                let label: String = String(format: "Frontal alpha asymmetry %+.2f", faa) + (adj ? " contact-corrected" : "")
+                Muted(text: label + pctText
                       + " · experimental: right minus left alpha, higher = more left-frontal activity").padding(.top, 4)
             }
             if !facts.isEmpty { Muted(text: facts.joined(separator: " · ")).padding(.top, 4) }

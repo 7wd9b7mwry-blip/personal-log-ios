@@ -55,7 +55,7 @@ final class ChoreAlerts: ObservableObject {
                 WKInterfaceDevice.current().play(.success)
                 Monitor.shared.log("chore_action", ["chore": c.choreId, "action": action])
             } catch {
-                message = error.localizedDescription
+                message = Uploader.shared.failed("app_chore_action", error)
                 WKInterfaceDevice.current().play(.failure)
             }
         }
@@ -97,7 +97,7 @@ final class ChoreList: ObservableObject {
             items = out
             message = nil
         } catch {
-            message = error.localizedDescription
+            message = Uploader.shared.failed("app_chores", error)
         }
     }
 
@@ -109,7 +109,7 @@ final class ChoreList: ObservableObject {
             items.removeAll { $0.choreId == c.choreId }
             await refresh()
         } catch {
-            message = error.localizedDescription
+            message = Uploader.shared.failed("app_chore_action", error)
             WKInterfaceDevice.current().play(.failure)
         }
     }
