@@ -240,6 +240,7 @@ struct DevRequest: Identifiable, Hashable {
     @Published var monthCap: Double?
     @Published var dayCap: Double?
     @Published var quotas: [AIQuota] = []  // the subscriptions' usage windows (analysis.llm_quota, the PC every 10 min)
+    @Published var quality: [String: String] = [:]  // per plan: its 30 days of work (analysis.backend_quality, #292)
     @Published var timeline: QuotaTimeline?  // every plan simulated together to the last reset (analysis/quota_timeline.py)
     @Published var open = 0              // open phone requests
     @Published var pcOffline = false
@@ -313,6 +314,7 @@ struct DevRequest: Identifiable, Hashable {
             monthCap = DevRequest.num(b["month_cap_usd"])
             dayCap = DevRequest.num(b["day_cap_usd"])
             quotas = (o["quota"] as? [[String: Any]] ?? []).compactMap { AIQuota($0) }
+            quality = (o["backend_quality"] as? [String: Any] ?? [:]).compactMapValues { AIQuota.quality($0) }
             timeline = QuotaTimeline(o["timeline"])
             open = (o["open"] as? NSNumber)?.intValue ?? requests.filter { $0.isRequest && $0.active }.count
             error = nil
@@ -389,17 +391,18 @@ struct DevRequestsView: View {
             Section("AI quota") {
                 if let tl = model.timeline { QuotaTimelineChart(tl: tl) }
                 NavigationLink { LLMBudgetView() } label: {
-                    QuotaRow(name: "Claude API", detail: apiLeft, sub: nil, warn: (model.dayLeft ?? 1) < 1 || (model.monthLeft ?? 1) < 1)
+                    QuotaRow(name: "Claude API", detail: apiLeft, sub: nil, warn: (model.dayLeft ?? 1) < 1 || (model.monthLeft ?? 1) < 1,
+                             quality: model.quality["claude_api"])
                 }
                 ForEach(model.quotas) { q in
-                    NavigationLink { LLMBudgetView() } label: { QuotaRow(name: q.title, detail: q.detail, sub: q.asOf, warn: q.full) }
+                    NavigationLink { LLMBudgetView() } label: { QuotaRow(name: q.title, detail: q.detail, sub: q.asOf, warn: q.full, quality: model.quality[q.id]) }
                 }
             }
             Section {
                 Button { adding = true } label: { Label("New fix request", systemImage: "plus.circle") }
                 PickerRow(label: "Show", selection: $kind, options: DevRequest.kinds)
             } footer: {
-                Text("Every Claude session on the repo: your requests from the phone, the scheduled autonomous shifts, the daily issue fixer and subagents the desktop session hands work to. Requests run on the PC one at a time, in order, each from the latest code: the Claude API first (within its monthly cap), then the second Max account, your main subscription last.")
+                Text("Every Claude session on the repo: your requests from the phone, the scheduled autonomous shifts, the daily issue fixer and subagents the desktop session hands work to. Requests run on the PC one at a time, in order, each from the latest code: the extra plans first (Claude via agy on Ultra, then Pro), then the Claude API (within its monthly cap), the second Max account, your main subscription last. Under each plan: its last 30 days of agent work (sessions, code-review findings per reviewed session, follow-up fixes), to judge which plan can go.")
             }
             if let restart = model.restartNote {   // a note, never a blocker: the queue keeps running
                 Section { Label(restart, systemImage: "arrow.clockwise").font(.caption).foregroundStyle(.secondary) }
@@ -1106,6 +1109,22 @@ struct AIQuota: Identifiable {
         return "as of " + AIQuota.when(d) + (error.map { " · " + $0 } ?? "")
     }
 
+    /// "30 d: 41 sessions · 2 failed · 0.04 high · 1.0 medium findings / review · 9 follow-ups" from one plan's
+    /// app_dev_requests backend_quality entry {"7": {...}, "30": {...}} (analysis.backend_quality)
+    static func quality(_ v: Any) -> String? {
+        guard let w = (v as? [String: Any])?["30"] as? [String: Any],
+              let n = DevRequest.num(w["sessions"]), n > 0 else { return nil }
+        var t = "30 d: \(Int(n)) session\(n == 1 ? "" : "s")"
+        if let f = DevRequest.num(w["failed"]), f > 0 { t += " · \(Int(f)) failed" }
+        if let h = DevRequest.num(w["high_per_review"]), let m = DevRequest.num(w["medium_per_review"]) {
+            t += " · " + String(format: "%.2g high · %.2g medium findings / review", h, m)
+        } else {
+            t += " · not reviewed"
+        }
+        if let fu = DevRequest.num(w["followups"]), fu > 0 { t += " · \(Int(fu)) follow-up\(fu == 1 ? "" : "s")" }
+        return t
+    }
+
     static func when(_ d: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = Calendar.current.isDateInToday(d) ? "h:mm a" : "EEE h:mm a"
@@ -1118,11 +1137,13 @@ struct QuotaRow: View {
     let detail: String
     let sub: String?
     let warn: Bool
+    var quality: String? = nil   // the plan's 30 days of work (analysis.backend_quality)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(name).font(.subheadline.weight(.medium))
             Text(detail).font(.caption).foregroundStyle(warn ? .orange : .secondary)
+            if let quality { Text(quality).font(.caption2).foregroundStyle(.secondary) }
             if let sub { Text(sub).font(.caption2).foregroundStyle(.tertiary) }
         }
     }

@@ -1361,6 +1361,9 @@ struct ResumeVersionView: View {
                         .buttonStyle(.borderless)
                     }
                 }
+                if let g = (v["attempts"] as? [String: Any])?["gate"] as? [String: Any], g["verdict"] is String {
+                    ResumeGateSection(gate: g)
+                }
                 if let pdf {
                     Section {
                         if diffPDF != nil {
@@ -1503,6 +1506,43 @@ struct ResumeVersionView: View {
             error = nil
         } catch {
             self.error = APIError.describe(error)
+        }
+    }
+}
+
+/// The gate's verdict and each requirement it checked, what the try got and whether it was met (phone request #403):
+/// the whole attempt's, the item-merged resume's when the attempt fell short, then the typeset page's.
+struct ResumeGateSection: View {
+    let gate: [String: Any]
+    var body: some View {
+        let verdict = gate["verdict"] as? String ?? ""
+        let accepted = verdict.hasPrefix("Accepted")
+        let merged = (gate["merged"] as? [String: Any])?["checks"] as? [[String: Any]] ?? []
+        Section {
+            Label(verdict, systemImage: accepted ? "checkmark.seal.fill" : "xmark.seal.fill")
+                .font(.callout.bold()).foregroundStyle(accepted ? .green : .orange)
+            ForEach(Array((gate["checks"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, c in Self.row(c) }
+            if !merged.isEmpty {
+                Text("The entries the item gate took, as a merged resume:").font(.caption.bold()).foregroundStyle(.secondary)
+                ForEach(Array(merged.enumerated()), id: \.offset) { _, c in Self.row(c) }
+            }
+            ForEach(Array((gate["page_checks"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, c in Self.row(c) }
+        } header: { Text("Gate") } footer: {
+            Text("Each requirement in the order the gate checks it; a dash means it wasn't reached because an earlier one already decided.")
+        }
+    }
+
+    @ViewBuilder static func row(_ c: [String: Any]) -> some View {
+        let met = c["met"] as? Bool
+        HStack(alignment: .firstTextBaseline) {
+            Image(systemName: met == true ? "checkmark.circle.fill" : met == false ? "xmark.circle.fill" : "minus.circle")
+                .foregroundStyle(met == true ? .green : met == false ? .red : .secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(c["req"] as? String ?? "").font(.callout)
+                if let got = c["got"] as? String, !got.isEmpty {
+                    Text(got).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
         }
     }
 }
