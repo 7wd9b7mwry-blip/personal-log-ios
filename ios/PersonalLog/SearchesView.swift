@@ -834,13 +834,17 @@ struct HuntView: View {
         return Text(t).font(.caption)
     }
 
+    /// The venture search (#1689) lists its ideas on its own page (VentureView); here only its criteria and runs, none
+    /// of the listing / price / tier / completed parts (the user 12-17: "Seems to think this is product").
+    private var isVenture: Bool { search["kind"] as? String == "venture" }
+
     /// hunt.search.tiers (scripts/hunt_tiers.py): quality tiers and what the price buys between them.
     private var tiers: [String: Any]? { search["tiers"] as? [String: Any] }
 
     var body: some View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-            if !data.isEmpty {
+            if !data.isEmpty && !isVenture {
                 Section {
                     AISummaryCard(headline: tiers?["headline"] as? String, notes: tiers?["lines"] as? [String] ?? [],
                                   status: (tiers?["headline"] as? String) == nil
@@ -898,6 +902,7 @@ struct HuntView: View {
                     }
                 }
             }
+            if !isVenture {
             Section {
                 PickerRow(label: "Show", selection: $show,
                           options: [("open", "By tier"), ("quality", "Quality"), ("price", "Price"),
@@ -967,6 +972,7 @@ struct HuntView: View {
                     Text("A must-have isn't scored yet, so these don't rank, count as good enough or join a group plan. Checked a few a run, likeliest first.")
                 }
             }
+            }
             if search["kind"] as? String == "product", let sites = data["sites"] as? [[String: Any]], !sites.isEmpty {
                 Section {
                     NavigationLink { HuntStoresPage(sites: sites) } label: {
@@ -975,6 +981,13 @@ struct HuntView: View {
                     }
                 }
             }
+            if isVenture {
+                Section {
+                    Button { sheet = "settings" } label: { Label("Search settings", systemImage: "slider.horizontal.3") }
+                } footer: {
+                    Text("The ideas, their versions, forums and outreach approvals are on the Venture ideas page.")
+                }
+            } else {
             Section {
                 Button { sheet = "bar" } label: {
                     HStack {
@@ -997,8 +1010,9 @@ struct HuntView: View {
             } footer: {
                 if !(search["completed_at"] is String) { Text("Done with it (bought, found or no longer needed): it stops running and moves under Completed.") }
             }
+            }
         }
-        .navigationTitle(search["name"] as? String ?? "Search")
+        .navigationTitle(isVenture ? "Criteria and runs" : (search["name"] as? String ?? "Search"))
         .task(id: show) { await load() }
         .refreshable { await load() }
         .sheet(item: Binding(get: { sheet.map { ResumeSheet.Mode(kind: $0) } }, set: { sheet = $0?.kind })) { m in
