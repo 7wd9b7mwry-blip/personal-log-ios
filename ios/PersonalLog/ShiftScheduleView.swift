@@ -2,7 +2,9 @@ import SwiftUI
 
 /// Work sessions > "Schedule" (phone request #261): the order scheduled work is taken in (your requests, the build lane,
 /// the finder lanes, the issue fixer) and how often each shift role is projected to run over the next 7 days
-/// (public.app_shift_schedule: scripts/autonomous_shift.py forecast(), refreshed at each scheduled-task run).
+/// (public.app_shift_schedule: scripts/autonomous_shift.py forecast(), refreshed at each scheduled-task run). On top, how
+/// often each kind of worker runs (the user, 2026-12-17: "one page that shows the work frequency scheduled for each type
+/// of worker"; scripts/worker_schedule.py -> the forecast's "workers").
 struct ShiftScheduleView: View {
     @EnvironmentObject var store: Store
     @State private var d: [String: Any] = [:]
@@ -12,12 +14,29 @@ struct ShiftScheduleView: View {
     private var slots: [[String: Any]] { d["slots"] as? [[String: Any]] ?? [] }
     private var resting: [String: Any] { d["resting"] as? [String: Any] ?? [:] }
     private var days: Int { num(d["days"]).map(Int.init) ?? 7 }
+    private var workers: [[String: Any]] { d["workers"] as? [[String: Any]] ?? [] }
+    private var workerGroups: [(String, [[String: Any]])] {
+        var order: [String] = [], g: [String: [[String: Any]]] = [:]
+        for w in workers {
+            let k = w["group"] as? String ?? ""
+            if g[k] == nil { order.append(k) }
+            g[k, default: []].append(w)
+        }
+        return order.map { ($0, g[$0] ?? []) }
+    }
 
     var body: some View {
         List {
             if let e = error { Text(e).font(.footnote).foregroundStyle(.red) }
             if d["enabled"] as? Bool == false {
                 Label("Autonomous shifts are off", systemImage: "pause.circle").foregroundStyle(.secondary)
+            }
+            ForEach(workerGroups, id: \.0) { group, rows in
+                Section {
+                    ForEach(rows.indices, id: \.self) { i in workerRow(rows[i]) }
+                } header: {
+                    Text(group == workerGroups.first?.0 ? "How often · \(group)" : group)
+                }
             }
             Section {
                 priorityRow(1, "Your requests", "iphone", requestsText)
@@ -63,6 +82,20 @@ struct ShiftScheduleView: View {
 
     // MARK: rows
 
+    private func workerRow(_ w: [String: Any]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(w["name"] as? String ?? "").font(.subheadline)
+                Spacer()
+                Text(w["every"] as? String ?? "").font(.subheadline.weight(.medium))
+                    .foregroundStyle((w["every"] as? String) == "Off" ? .secondary : .primary)
+            }
+            if let detail = w["detail"] as? String, !detail.isEmpty {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func priorityRow(_ n: Int, _ title: String, _ icon: String, _ detail: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("\(n)").font(.headline.monospacedDigit()).foregroundStyle(.secondary)
@@ -89,7 +122,7 @@ struct ShiftScheduleView: View {
     }
 
     private func roleDetail(_ r: [String: Any]) -> String {
-        var parts = [(r["lane"] as? String) == "build" ? "build lane" : "finder lane",
+        var parts = ["\(r["lane"] as? String ?? "finder") lane",
                      (r["model"] as? String ?? "").capitalized]
         if let until = DevRequest.date(resting[r["role"] as? String ?? ""]), until > Date() {
             parts.append("resting until \(Self.when(until))")
@@ -106,8 +139,13 @@ struct ShiftScheduleView: View {
         return "Go ahead of every scheduled shift (Run next and answered follow-ups jump the line); a shift already running finishes first. \(n) queued now."
     }
 
+    /// "every hour" for a lane on all 24 hours (12-17), else the times
+    private static func timesText(_ t: [String]) -> String {
+        t.count == 24 ? "every hour" : t.sorted().joined(separator: ", ")
+    }
+
     private var buildText: String {
-        let times = (d["build_times"] as? [String] ?? []).sorted().joined(separator: ", ")
+        let times = Self.timesText(d["build_times"] as? [String] ?? [])
         let cycle = d["build_cycle"] as? [String] ?? []
         let builds = cycle.filter { $0 == "build" }.count, refactors = cycle.count - builds
         let scheduled = (d["build_times"] as? [String] ?? []).count
@@ -132,10 +170,10 @@ struct ShiftScheduleView: View {
     }
 
     private var finderText: String {
-        let times = (d["finder_times"] as? [String] ?? []).sorted().joined(separator: ", ")
+        let times = Self.timesText(d["finder_times"] as? [String] ?? [])
         let n = num(d["finder_count"]).map(Int.init) ?? 1
         let cycle = (d["finder_cycle"] as? [String] ?? []).map(Self.roleName).joined(separator: " → ")
-        var s = "Up to \(n) side by side at \(times). Rotation: \(cycle)."
+        var s = "Up to \(n) side by side, \(times). Rotation: \(cycle)."
         if d["adaptive"] as? Bool == true {
             let share = (num(d["dry_share"]) ?? 0) * 100, recent = num(d["recent"]).map(Int.init) ?? 0
             s += String(format: " A role whose shifts run out of work rests (2, then 4 days); %.0f %% of the last %d finder shifts did", share, recent)
@@ -176,7 +214,8 @@ struct ShiftScheduleView: View {
 
     private func dayCounts(_ rows: [[String: Any]]) -> String {
         let b = rows.filter { ($0["lane"] as? String) == "build" }.count
-        return "\(b) build · \(rows.count - b) finder"
+        let v = rows.filter { ($0["lane"] as? String) == "venture" }.count
+        return "\(b) build · \(rows.count - b - v) finder" + (v > 0 ? " · \(v) venture" : "")
     }
 
     // MARK: helpers
@@ -188,6 +227,10 @@ struct ShiftScheduleView: View {
         case "sunset": return "Sunset review"
         case "ux": return "UX"
         case "ml": return "ML"
+        case "venture_scout": return "Venture scout"
+        case "venture_refine": return "Venture refine"
+        case "venture_mvp": return "Venture MVP"
+        case "venture_gtm": return "Venture go-to-market"
         default: return r.capitalized
         }
     }
