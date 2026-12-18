@@ -21,8 +21,21 @@ struct QuotaTimeline {
         let fullAt: Date?       // hits 100 % before its reset
         let fullAgainAt: Date?  // full again in the window after it
     }
+    /// The plain answer (quota_timeline.verdict(), the user 2026-12-17): per work stream, the gaps when all its plans
+    /// are full and for how long.
+    struct Stream: Identifiable {
+        let name: String
+        let what: String
+        let ok: Bool
+        let text: String
+        let gaps: [(Date, Date)]
+        var id: String { name }
+    }
     let plans: [Plan]
     let stalls: [(Date, Date)]
+    let verdictOK: Bool?
+    let headline: String
+    let streams: [Stream]
     let summary: String
     let start: Date
     let end: Date
@@ -47,6 +60,17 @@ struct QuotaTimeline {
             guard let a = DevRequest.date(s["from"]), let b = DevRequest.date(s["to"]) else { return nil }
             return (a, b)
         }
+        let v = o["verdict"] as? [String: Any]
+        verdictOK = v?["ok"] as? Bool
+        headline = v?["headline"] as? String ?? ""
+        streams = (v?["streams"] as? [[String: Any]] ?? []).map { x in
+            Stream(name: x["name"] as? String ?? "", what: x["what"] as? String ?? "", ok: x["ok"] as? Bool ?? true,
+                   text: x["text"] as? String ?? "",
+                   gaps: (x["spans"] as? [[String: Any]] ?? []).compactMap { g in
+                       guard let a = DevRequest.date(g["from"]), let b = DevRequest.date(g["to"]) else { return nil }
+                       return (a, b)
+                   })
+        }
         if plans.isEmpty { return nil }
     }
 
@@ -68,16 +92,27 @@ struct QuotaTimeline {
 struct QuotaTimelineChart: View {
     let tl: QuotaTimeline
     @State private var picked: Date?
+    @State private var showChart = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            chart.frame(height: 190)
-            legend
-            if !tl.summary.isEmpty {
-                Text(tl.summary).font(.caption).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+            if tl.verdictOK != nil {
+                QuotaVerdict(tl: tl)
+                DisclosureGroup("Plan by plan", isExpanded: $showChart) { detail }
+                    .font(.subheadline)
+            } else {
+                detail
             }
         }
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var detail: some View {
+        chart.frame(height: 190)
+        legend
+        if !tl.summary.isEmpty {
+            Text(tl.summary).font(.caption).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var chart: some View {
@@ -150,5 +185,71 @@ struct QuotaTimelineChart: View {
     /// A plan's projected % at a time: the last point at or before it.
     private func value(_ p: QuotaTimeline.Plan, _ at: Date) -> Double? {
         p.points.last { $0.at <= at }?.pct ?? p.points.first?.pct
+    }
+}
+
+/// The verdict on top of AI quota (the user 2026-12-17: "a simple verdict or diagram that makes it clear if we are going
+/// to hit no quota and for how long"): one headline, then per work stream a bar from now to the last reset, green while
+/// some plan has room and red while all its plans are full, with the gap in words under it.
+struct QuotaVerdict: View {
+    let tl: QuotaTimeline
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(tl.headline, systemImage: tl.verdictOK == true ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(tl.verdictOK == true ? Theme.good : Color.red)
+            ForEach(tl.streams) { s in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(s.name).font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text(s.ok ? "OK" : "Gaps").font(.caption.weight(.semibold))
+                            .foregroundStyle(s.ok ? Theme.good : Color.red)
+                    }
+                    bar(s.gaps).frame(height: 12)
+                    Text(s.text).font(.caption).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+                    if !s.what.isEmpty { Text(s.what).font(.caption2).foregroundStyle(Theme.muted) }
+                }
+            }
+            dayTicks.frame(height: 14)
+        }
+    }
+
+    private func x(_ d: Date, _ w: CGFloat) -> CGFloat {
+        let span = tl.end.timeIntervalSince(tl.start)
+        guard span > 0 else { return 0 }
+        return CGFloat(min(max(d.timeIntervalSince(tl.start) / span, 0), 1)) * w
+    }
+
+    private func bar(_ gaps: [(Date, Date)]) -> some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.good.opacity(0.75))
+                ForEach(gaps.indices, id: \.self) { i in
+                    let a = x(gaps[i].0, g.size.width), b = x(gaps[i].1, g.size.width)
+                    Rectangle().fill(Color.red).frame(width: max(b - a, 2)).offset(x: a)
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .accessibilityLabel(gaps.isEmpty ? "No gaps" : "\(gaps.count) gaps")
+    }
+
+    /// Midnight of each day under the bars, labelled with the weekday.
+    private var dayTicks: some View {
+        GeometryReader { g in
+            let cal = Calendar.current
+            let days = stride(from: cal.startOfDay(for: tl.start).addingTimeInterval(86_400),
+                              through: tl.end, by: 86_400).map { $0 }
+            ZStack(alignment: .topLeading) {
+                ForEach(days, id: \.self) { d in
+                    Text(d.formatted(.dateTime.weekday(.abbreviated)))
+                        .font(.caption2).foregroundStyle(Theme.muted)
+                        .fixedSize()
+                        .offset(x: x(d, g.size.width) - 2)
+                }
+            }
+        }
     }
 }
