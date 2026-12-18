@@ -73,6 +73,11 @@ struct LabInfo {
         if let s = results["summary"] as? String, !s.isEmpty { return s }
         return nil
     }
+    var portfolio: [String: Any]? { raw["portfolio"] as? [String: Any] }
+    var nextExperimentRank: Int? { (portfolio?["next_rank"] as? NSNumber)?.intValue }
+    var estDaysToVerdict: Int? { (portfolio?["est_days"] as? NSNumber)?.intValue }
+    var portfolioCompatible: Bool { portfolio?["compatible"] as? Bool ?? false }
+    var portfolioReason: String? { portfolio?["reason"] as? String }
     func matches(_ q: String) -> Bool {
         let q = q.lowercased()
         return [title, key, cardTitle, categoryTitle, raw["description"] as? String ?? ""]
@@ -92,6 +97,21 @@ struct LabsView: View {
 
     private var all: [LabInfo] { model.labs.map { LabInfo(raw: $0) } }
 
+    /// #589: highest-ranked ready-to-start trial from analysis.trial_portfolio (compatible with running trials).
+    private var nextExperiment: LabInfo? {
+        all.filter { $0.status == "active" && !$0.isOn && $0.nextExperimentRank != nil }
+           .sorted { ($0.nextExperimentRank ?? 999) < ($1.nextExperimentRank ?? 999) }
+           .first
+    }
+
+    private func nextExperimentSubtitle(_ l: LabInfo) -> String {
+        var parts: [String] = []
+        if let d = l.estDaysToVerdict { parts.append("~\(d) d to verdict") }
+        if l.portfolioCompatible { parts.append("compatible with running trials") }
+        if let r = l.portfolioReason, !r.isEmpty { parts.append(r) }
+        return parts.isEmpty ? "Ready to start in Labs" : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         List {
             if let error = model.error { Text(error).foregroundStyle(.red).font(.footnote) }
@@ -99,6 +119,22 @@ struct LabsView: View {
                 if head.enabled { HeadPostureCard() }   // Labs 'airpods_posture': today's forward-head minutes
                 // every model's skill over time, the weekly self-test and planted-effect recovery (feature request #78)
                 NavigationLink { ModelSkillView() } label: { Label("Model skill history", systemImage: "chart.xyaxis.line") }
+                if let next = nextExperiment {
+                    Section("Next experiment") {
+                        Button { openKey = next.key } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "flask.fill").foregroundStyle(.blue).padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(next.title).foregroundStyle(.primary)
+                                    Text(nextExperimentSubtitle(next)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).padding(.top, 4)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 ForEach(categories, id: \.key) { c in
                     Section {
                         ForEach(cards(in: c.key), id: \.key) { card in cardView(card.key, card.title, card.labs) }

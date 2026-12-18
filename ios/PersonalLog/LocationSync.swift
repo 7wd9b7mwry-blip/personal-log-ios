@@ -114,10 +114,24 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
         if let d = try? JSONSerialization.data(withJSONObject: queue) { try? d.write(to: file, options: .atomic) }
     }
 
+    private static func parseISO(_ s: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
+    }
+
     func flush(_ creds: Credentials) {
         guard !sending, !queue.isEmpty, creds.isComplete else { return }
         sending = true
         let batch = Array(queue.prefix(500))
+        let hasStale = batch.contains { feat in
+            guard let props = feat["properties"] as? [String: Any],
+                  let ts = props["timestamp"] as? String,
+                  let d = Self.parseISO(ts) else { return false }
+            return Date().timeIntervalSince(d) > 1800
+        }
         Task {
             let bg = BackgroundHold("PersonalLog.LocationFlush")
             defer {
@@ -130,7 +144,7 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
                     json: ["p_body": ["locations": batch], "p_token": creds.token],
                     timeout: 10,
                     screen: "Location",
-                    ignoreTransientTimeout: true
+                    ignoreTransientTimeout: !hasStale
                 )
                 queue.removeFirst(min(batch.count, queue.count))
                 save()

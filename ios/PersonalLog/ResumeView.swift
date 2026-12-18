@@ -89,6 +89,9 @@ final class ResumeModel: ObservableObject {
     @Published var questions: [Question] = []
     @Published var facts: [Fact] = []
     @Published var history: [Version] = []
+    @Published var versionItems: [Int: [String: Double]] = [:]   // #1234: loaded lazily via app_resume_version_items
+    @Published var loadingVersionItems = false
+    private var versionItemsLoaded = false
     @Published var ideas: [Idea] = []
     @Published var ideaCounts: [String: Int] = [:]   // exact per status from app_resume (12-18: the board stuck at 1000)
     @Published var tracks: [Track] = []
@@ -159,6 +162,26 @@ final class ResumeModel: ObservableObject {
 
     nonisolated static func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
 
+    /// #1234: lazy-loads per-version entry scores only when the user picks the "One entry's score" sort.
+    func loadVersionItems(_ creds: Credentials) async {
+        guard !versionItemsLoaded, !loadingVersionItems, creds.isComplete else { return }
+        loadingVersionItems = true
+        defer { loadingVersionItems = false }
+        do {
+            let d = try await API(creds: creds).rpc("app_resume_version_items", json: ["p": [String: Any]()])
+            let raw = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            var out: [Int: [String: Double]] = [:]
+            for (k, v) in raw {
+                guard let id = Int(k), let m = v as? [String: Any] else { continue }
+                out[id] = m.compactMapValues { Self.num($0) }
+            }
+            versionItems = out
+            versionItemsLoaded = true
+        } catch {
+            // Fall back silently to any inline items already on history rows
+        }
+    }
+
     func load(_ creds: Credentials) async {
         do {
             let d = try await API(creds: creds).rpc("app_resume")
@@ -193,6 +216,7 @@ final class ResumeModel: ObservableObject {
                             type: $0["type"] as? String, framing: $0["framing"] as? String,
                             sources: ($0["sources"] as? [Any] ?? []).compactMap { Self.num($0).map { Int($0) } })
             }
+            versionItemsLoaded = false
             history = (o["history"] as? [[String: Any]] ?? []).compactMap {
                 guard let id = Self.num($0["id"]) else { return nil }
                 return Version(id: Int(id), at: Self.date($0["at"]), score: Self.num($0["score"]), ats: Self.num($0["ats_score"]),
@@ -593,6 +617,7 @@ enum ResumeFind {
 /// entry's whole-item score in each version, resume.top_versions(sort_by => 'item'), phone request #334); one
 /// specialty; accepted, rejected or each specialty's current one; words in the note / summary.
 struct ResumeVersionsPage: View {
+    @EnvironmentObject var store: Store
     @ObservedObject var model: ResumeModel
     @State private var sort = "newest"
     @State private var track = "all"
@@ -603,11 +628,15 @@ struct ResumeVersionsPage: View {
     static let sorts = [("newest", "Newest"), ("review", "AI review"), ("review_then", "AI review when made"),
                         ("vector", "Vector score"), ("ats", "ATS"), ("entry", "One entry's score")]
 
+    private func itemsFor(_ v: ResumeModel.Version) -> [String: Double] {
+        model.versionItems[v.id] ?? v.items
+    }
+
     /// The entries any version has a score for, Experience first (as on the resume), then by name.
     private var entryOptions: [(String, String)] {
         let order = ["experience", "projects", "education"]
         func rank(_ k: String) -> Int { order.firstIndex(of: String(k.split(separator: "/").first ?? "")) ?? order.count }
-        let keys = Set(model.history.flatMap { Array($0.items.keys) }).sorted { (rank($0), $0) < (rank($1), $1) }
+        let keys = Set(model.history.flatMap { Array(itemsFor($0).keys) }).sorted { (rank($0), $0) < (rank($1), $1) }
         return keys.map { ($0, ResumeFind.entryTitle($0)) }
     }
     private var entryKey: String { entry.isEmpty ? (entryOptions.first?.0 ?? "") : entry }
@@ -632,7 +661,7 @@ struct ResumeVersionsPage: View {
             case "review": return v.review
             case "review_then": return v.reviewThen ?? v.review
             case "vector": return v.score
-            case "entry": return v.items[entryKey]
+            case "entry": return itemsFor(v)[entryKey]
             default: return v.ats
             }
         }
@@ -651,7 +680,11 @@ struct ResumeVersionsPage: View {
             Section {
                 PickerRow(label: "Sort", selection: $sort, options: Self.sorts)
                 if sort == "entry" {
-                    PickerRow(label: "Entry", selection: Binding(get: { entryKey }, set: { entry = $0 }), options: entryOptions)
+                    if model.loadingVersionItems && entryOptions.isEmpty {
+                        HStack { Text("Entry"); Spacer(); ProgressView() }
+                    } else {
+                        PickerRow(label: "Entry", selection: Binding(get: { entryKey }, set: { entry = $0 }), options: entryOptions)
+                    }
                 }
                 PickerRow(label: "Specialty", selection: $track, options: ResumeFind.trackOptions(model, extra: model.history.map(\.track)))
                 PickerRow(label: "Show", selection: $status, options: Self.statuses)
@@ -668,6 +701,12 @@ struct ResumeVersionsPage: View {
         .searchable(text: $search, prompt: "Words in the note")
         .navigationTitle("Versions")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: sort) { _, s in
+            if s == "entry" { Task { await model.loadVersionItems(store.creds) } }
+        }
+        .task {
+            if sort == "entry" { await model.loadVersionItems(store.creds) }
+        }
     }
 
     private func versionRow(_ v: ResumeModel.Version) -> some View {
@@ -679,7 +718,7 @@ struct ResumeVersionsPage: View {
                 if !ResumeModel.leadsWithReview(counted: v.counted ?? model.counted, review: v.review) { Text(v.score.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit() }
                 if let r = v.review { Text("AI \(Int(r.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 if let a = v.ats { Text("ATS \(Int(a.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                if sort == "entry", let e = v.items[entryKey] { Text("Entry \(String(format: "%.1f", e))").font(.caption.bold().monospacedDigit()).foregroundStyle(.orange) }
+                if sort == "entry", let e = itemsFor(v)[entryKey] { Text("Entry \(String(format: "%.1f", e))").font(.caption.bold().monospacedDigit()).foregroundStyle(.orange) }
                 if v.hasPDF { Image(systemName: "doc.richtext").font(.caption).foregroundStyle(.secondary) }
                 if v.hasDiff { Image(systemName: "arrow.left.arrow.right").font(.caption).foregroundStyle(.secondary) }
                 if v.attempts > 1 { Text("\(v.attempts) attempts").font(.caption2).foregroundStyle(.secondary) }

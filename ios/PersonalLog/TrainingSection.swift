@@ -55,6 +55,7 @@ final class TrainingModel: ObservableObject {
     var range: [String: Any] { muscle["range"] as? [String: Any] ?? [:] }
     var check: [String: Any] { data["muscle_check"] as? [String: Any] ?? [:] }
     var body: [String: Any] { data["body"] as? [String: Any] ?? [:] }
+    var overload: [String: Any] { data["overload"] as? [String: Any] ?? [:] }
     var withCardio: Bool { muscle["with_cardio"] as? Bool == true }
     /// finer Hevy muscles within a group (lats / upper back in 'back'), from muscle.parts
     func parts(_ group: String) -> [[String: Any]] {
@@ -198,6 +199,131 @@ struct TrainingMuscleSection: View {
                      + (model.withCardio ? " and cardio (Labs: walks, runs, rides add fatigue to the muscles they use)" : "")
                      + ". Fatigue decays over ~36 h for small muscles, 48 h for large ones; ready below 2 set-equivalents. "
                      + "Weekly target 10-20 hard sets. Tap a group to open it and highlight it on the map.")
+            }
+        }
+    }
+}
+
+/// #1721: Venue-aware progressive overload, plateau / gap alerts & YMCA trainer ROI (analysis.training_overload_brief).
+struct TrainingOverloadSection: View {
+    @ObservedObject var model: TrainingModel
+
+    private var summary: [String: Any] { model.overload["summary"] as? [String: Any] ?? [:] }
+    private var alerts: [String: Any] { model.overload["alerts"] as? [String: Any] ?? [:] }
+    private var regressing: [[String: Any]] { alerts["regressing"] as? [[String: Any]] ?? [] }
+    private var stalled: [[String: Any]] { alerts["stalled"] as? [[String: Any]] ?? [] }
+    private var gaps: [String] { summary["muscle_gaps_14d"] as? [String] ?? [] }
+    private var trainerROI: [String: Any] { model.overload["trainer_roi"] as? [String: Any] ?? [:] }
+    private var nextSessions: [String: Any] { model.overload["next_sessions"] as? [String: Any] ?? [:] }
+
+    private var tracked: Int { (summary["exercises_tracked"] as? NSNumber)?.intValue ?? 0 }
+    private var progressing: Int { (summary["progressing"] as? NSNumber)?.intValue ?? 0 }
+    private var stalledCount: Int { (summary["stalled"] as? NSNumber)?.intValue ?? 0 }
+    private var regressingCount: Int { (summary["regressing"] as? NSNumber)?.intValue ?? 0 }
+
+    private func targetText(_ ex: [String: Any]) -> String {
+        let sets = (ex["target_sets"] as? NSNumber)?.intValue ?? 0
+        let reps = (ex["target_reps"] as? NSNumber)?.intValue ?? 0
+        if let lb = TrainingView.num(ex["target_weight_lb"]), lb > 0 {
+            return "\(sets)×\(reps) @ \(Fmt.num(lb)) lb"
+        }
+        return "\(sets)×\(reps) reps"
+    }
+
+    var body: some View {
+        if tracked > 0 {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(progressing) progressing · \(stalledCount) stalled · \(regressingCount) regressing")
+                        .font(.subheadline.weight(.medium))
+                    if !gaps.isEmpty {
+                        let gapNames = gaps.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
+                        Text("14d gaps: \(gapNames)")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if model.overload["work_gym_inactive"] as? Bool == true,
+                       let d = (model.overload["work_gym_inactive_days"] as? NSNumber)?.intValue {
+                        Text("Work Gym inactive \(d) d — horizontal rows auto-added to Apartment & Trainer plans")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if !regressing.isEmpty || !stalled.isEmpty {
+                    DisclosureGroup("Regressing & stalled (\(regressing.count + stalled.count))") {
+                        ForEach(Array(regressing.prefix(5).enumerated()), id: \.offset) { _, e in
+                            let name = TrainingView.shortName(e["exercise"] as? String ?? "")
+                            let pct = TrainingView.num(e["pct_change"]) ?? 0
+                            HStack {
+                                Text(name).font(.footnote)
+                                Spacer()
+                                Text(String(format: "%+.1f%%", pct))
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.red)
+                            }
+                        }
+                        ForEach(Array(stalled.prefix(5).enumerated()), id: \.offset) { _, e in
+                            let name = TrainingView.shortName(e["exercise"] as? String ?? "")
+                            let streak = (e["flat_or_down_streak"] as? NSNumber)?.intValue ?? 0
+                            HStack {
+                                Text(name).font(.footnote)
+                                Spacer()
+                                Text("\(streak) flat")
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                }
+                let venues = ["Apartment Gym", "Trainer Day"].filter { nextSessions[$0] != nil }
+                if !venues.isEmpty {
+                    DisclosureGroup("Next session targets") {
+                        ForEach(venues, id: \.self) { v in
+                            if let block = nextSessions[v] as? [String: Any],
+                               let exs = block["exercises"] as? [[String: Any]], !exs.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(v).font(.caption.bold()).foregroundStyle(.secondary).padding(.top, 2)
+                                    ForEach(Array(exs.prefix(8).enumerated()), id: \.offset) { _, ex in
+                                        let name = TrainingView.shortName(ex["exercise"] as? String ?? "")
+                                        let injected = ex["injected"] as? Bool == true
+                                        HStack(alignment: .firstTextBaseline) {
+                                            Text(injected ? "+ \(name)" : name)
+                                                .font(.footnote)
+                                                .foregroundStyle(injected ? .blue : .primary)
+                                            Spacer()
+                                            Text(targetText(ex))
+                                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let spend = TrainingView.num(trainerROI["spend_180d"]), spend > 0 {
+                    let sess = (trainerROI["sessions_180d"] as? NSNumber)?.intValue ?? 0
+                    let perSess = TrainingView.num(trainerROI["cost_per_session_180d"])
+                    let perSet = TrainingView.num(trainerROI["cost_per_set_180d"])
+                    let trPct = TrainingView.num(trainerROI["trainer_only_mean_e1rm_pct"])
+                    let soloPct = TrainingView.num(trainerROI["solo_only_mean_e1rm_pct"])
+                    let agenda = trainerROI["bring_to_trainer"] as? [String] ?? []
+                    DisclosureGroup("YMCA trainer brief (\(sess) sess / 180 d)") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("$\(Int(spend.rounded())) over \(sess) sessions"
+                                 + (perSess.map { " ($\(Int($0.rounded()))/sess" } ?? "")
+                                 + (perSet.map { String(format: " · $%.2f/set)", $0) } ?? (perSess != nil ? ")" : "")))
+                                .font(.footnote.weight(.medium))
+                            if let trPct, let soloPct {
+                                Text(String(format: "Trainer-only lifts %+.1f%% vs solo %+.1f%% e1RM", trPct, soloPct))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            ForEach(Array(agenda.enumerated()), id: \.offset) { _, line in
+                                Text("• \(line)").font(.caption).foregroundStyle(.primary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            } header: {
+                Text("Progressive overload")
+            } footer: {
+                Text("Bodyweight-adjusted e1RM trends (120 d) and venue-aware double progression.")
             }
         }
     }

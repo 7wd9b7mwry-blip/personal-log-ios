@@ -354,6 +354,7 @@ struct WorkoutsView: View {
                 Text("From Hevy (Apple Watch heart rate in the load below). Tap a session to copy it or edit it in Hevy.")
             }
             TrainingMuscleSection(model: training)
+            TrainingOverloadSection(model: training)
             TrainingBodySection(model: training)
             TrainingLoadSection()   // Banister fitness / fatigue / form (ModelCharts.swift)
             RecentlyDeletedSection(area: "training")   // deleted drafts, with Restore (UndoDelete.swift)

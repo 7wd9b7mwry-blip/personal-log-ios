@@ -27,7 +27,13 @@ final class InterviewModel: ObservableObject {
         var line = 1
     }
 
+    struct Gap: Identifiable {
+        let id: Int; let story: String; let prompt: String; let questions: [(Int, String)]
+        let marketPostings: Int; let marketTerms: [String]
+    }
+
     @Published var questions: [Question] = []
+    @Published var gaps: [Gap] = []   // #1356: grouped [bracket] prompts from app_interview_gaps
     @Published var ideas: [ResumeModel.Idea] = []
     @Published var ideaQuestion: [Int: Int] = [:]   // idea id -> its question (none: about every answer)
     @Published var error: String?
@@ -87,10 +93,45 @@ final class InterviewModel: ObservableObject {
                             })
             }
             error = nil
+            await loadGaps(creds)
         } catch {
             self.error = APIError.describe(error)
         }
         loaded = true
+    }
+
+    func loadGaps(_ creds: Credentials) async {
+        do {
+            let d = try await API(creds: creds).rpc("app_interview_gaps")
+            let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            gaps = (o["gaps"] as? [[String: Any]] ?? []).compactMap { g in
+                guard let id = ResumeModel.num(g["id"]), let p = g["prompt"] as? String else { return nil }
+                let qs = (g["questions"] as? [[String: Any]] ?? []).compactMap { q -> (Int, String)? in
+                    guard let qid = ResumeModel.num(q["id"]), let qt = q["question"] as? String else { return nil }
+                    return (Int(qid), qt)
+                }
+                return Gap(id: Int(id), story: g["story"] as? String ?? "Story", prompt: p, questions: qs,
+                           marketPostings: Int(ResumeModel.num(g["market_postings"]) ?? 0),
+                           marketTerms: g["market_terms"] as? [String] ?? [])
+            }
+        } catch {
+            // Keep existing questions usable even if gaps fail to load
+        }
+    }
+
+    func saveGap(id: Int, answer: String? = nil, skip: Bool = false, _ creds: Credentials) async -> Bool {
+        var p: [String: Any] = ["id": id]
+        if skip { p["skip"] = true }
+        if let answer { p["answer"] = answer }
+        do {
+            _ = try await API(creds: creds).rpc("app_interview_gap_save", json: ["p": p])
+            gaps.removeAll { $0.id == id }
+            if !skip { await load(creds) }
+            return true
+        } catch {
+            self.error = APIError.describe(error)
+            return false
+        }
     }
 
     func save(_ p: [String: Any], _ creds: Credentials) async -> Bool {
@@ -121,6 +162,11 @@ struct InterviewView: View {
                     Text(scored.isEmpty ? "–" : String(format: "%.1f", scored.reduce(0, +) / Double(scored.count)))
                         .font(.title2.monospacedDigit().bold())
                     Text("mean of \(scored.count) answered / \(model.questions.count)").font(.caption).foregroundStyle(.secondary)
+                }
+                if !model.gaps.isEmpty {
+                    NavigationLink { InterviewGapsPage(model: model) } label: {
+                        Label("Fill the gaps (\(model.gaps.count))", systemImage: "square.and.pencil")
+                    }
                 }
                 if !model.ideas.isEmpty {
                     NavigationLink { InterviewIdeasPage(model: model) } label: {
@@ -333,5 +379,85 @@ struct InterviewIdeasPage: View {
         }
         .navigationTitle("Interview ideas")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// #1356: Grouped missing-fact prompts across all Draft interview answers (app_interview_gaps / app_interview_gap_save).
+struct InterviewGapsPage: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var model: InterviewModel
+    @State private var draft = ""
+    @State private var saving = false
+
+    var body: some View {
+        List {
+            if let e = model.error { Text(e).font(.footnote).foregroundStyle(.red) }
+            if let g = model.gaps.first {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(g.story).font(.caption.bold()).foregroundStyle(.blue)
+                            Spacer()
+                            Text("\(model.gaps.count) left").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Text(g.prompt).font(.body)
+                        if g.marketPostings > 0 {
+                            let terms = g.marketTerms.prefix(3).joined(separator: ", ")
+                            Text("High market demand (\(g.marketPostings) postings" + (terms.isEmpty ? ")" : ": \(terms))"))
+                                .font(.caption2).foregroundStyle(.orange)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    TextField("Your answer (appended as notes to every linked question)", text: $draft, axis: .vertical)
+                        .lineLimit(3...8)
+                    HStack {
+                        Button("Skip") {
+                            Task {
+                                saving = true
+                                _ = await model.saveGap(id: g.id, skip: true, store.creds)
+                                draft = ""
+                                saving = false
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                        .disabled(saving)
+                        Spacer()
+                        Button("Save to \(g.questions.count) question\(g.questions.count == 1 ? "" : "s")") {
+                            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !text.isEmpty else { return }
+                            Task {
+                                saving = true
+                                if await model.saveGap(id: g.id, answer: text, store.creds) {
+                                    draft = ""
+                                }
+                                saving = false
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(saving || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } header: {
+                    Text("Next missing fact")
+                } footer: {
+                    Text("Saving appends your answer to the notes of every question below so they leave Draft and get rewritten within ~10 min.")
+                }
+                if !g.questions.isEmpty {
+                    Section("Used in (\(g.questions.count))") {
+                        ForEach(g.questions, id: \.0) { _, q in
+                            Text(q).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else {
+                Section {
+                    Text("No open bracket prompts left across your active interview answers.").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Fill the gaps")
+        .navigationBarTitleDisplayMode(.inline)
+        .trackScreen("Interview gaps")
+        .refreshable { await model.loadGaps(store.creds) }
+        .task { if model.gaps.isEmpty { await model.loadGaps(store.creds) } }
     }
 }
