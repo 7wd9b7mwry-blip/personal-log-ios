@@ -103,6 +103,19 @@ struct VentureView: View {
                         }
                     }
                 }
+                NavigationLink { VentureBlockersView() } label: {
+                    HStack {
+                        Label("MVP blockers", systemImage: "exclamationmark.octagon")
+                        Spacer()
+                        let n = Hunt.int(data["blockers_user"]) ?? 0, all = Hunt.int(data["blockers_open"]) ?? 0
+                        if n > 0 {
+                            Text("\(n) need you").font(.caption.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(.orange, in: Capsule())
+                        } else {
+                            Text(all > 0 ? "\(all) open" : "none").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 NavigationLink { VentureForumView(lineId: nil, scope: "ideas", title: "Ideas forum") } label: {
                     HStack {
                         Label("Ideas forum", systemImage: "bubble.left.and.bubble.right")
@@ -164,6 +177,8 @@ struct VentureView: View {
             let total = Int((Hunt.num(t["total"]) ?? 0).rounded())
             var h = "Top idea: " + (t["title"] as? String ?? "") + " (\(total)) · " + ideas
             if pending > 0 { h += " · \(pending) outreach drafts wait for you" }
+            let blk = Hunt.int(data["blockers_user"]) ?? 0
+            if blk > 0 { h += " · \(blk) MVP blocker\(blk == 1 ? "" : "s") need you" }
             headline = h
         }
         return AISummaryCard(headline: headline, notes: notes,
@@ -201,11 +216,13 @@ struct VentureLineRow: View {
             }
             let done = Hunt.int(l["milestones_done"]) ?? 0, all = Hunt.int(l["milestones"]) ?? 0
             let posts = Hunt.int(l["open_posts"]) ?? 0, pend = Hunt.int(l["pending"]) ?? 0
+            let blk = Hunt.int(l["blockers"]) ?? 0, blkYou = Hunt.int(l["blockers_user"]) ?? 0
             let parts: [String?] = [all > 0 ? "\(done)/\(all) milestones" : nil, posts > 0 ? "\(posts) open posts" : nil,
-                                    pend > 0 ? "\(pend) approvals waiting" : nil]
-            if all > 0 || posts > 0 || pend > 0 {
+                                    pend > 0 ? "\(pend) approvals waiting" : nil,
+                                    blkYou > 0 ? "\(blkYou) blocker\(blkYou == 1 ? "" : "s") need you" : blk > 0 ? "\(blk) blocked" : nil]
+            if all > 0 || posts > 0 || pend > 0 || blk > 0 {
                 Text(parts.compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption2).foregroundStyle(pend > 0 ? .orange : .secondary)
+                    .font(.caption2).foregroundStyle(pend > 0 || blkYou > 0 ? .orange : .secondary)
             }
         }
     }
@@ -252,6 +269,7 @@ struct VentureLineView: View {
                 }
             }
             VentureMediaSection(items: d["media"] as? [[String: Any]] ?? [], stage: line["stage"] as? String ?? "idea")
+            VentureBlockersSection(items: d["blockers"] as? [[String: Any]] ?? []) { await load() }
             Section("The idea") {
                 ForEach(Ven.docOrder.filter { doc[$0] != nil }, id: \.self) { k in
                     DisclosureGroup {
