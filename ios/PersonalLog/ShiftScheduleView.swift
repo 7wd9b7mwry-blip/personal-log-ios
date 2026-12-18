@@ -147,10 +147,11 @@ struct ShiftScheduleView: View {
     private var buildText: String {
         let times = Self.timesText(d["build_times"] as? [String] ?? [])
         let cycle = d["build_cycle"] as? [String] ?? []
-        let builds = cycle.filter { $0 == "build" }.count, refactors = cycle.count - builds
+        let builds = cycle.filter { $0 == "build" }.count, vsys = cycle.filter { $0 == "venture_system" }.count
+        let refactors = cycle.count - builds - vsys
         let scheduled = (d["build_times"] as? [String] ?? []).count
         var s = "\(scheduled) scheduled times a day (\(times)), one at a time. Rotation: \(builds) build"
-            + (refactors > 0 ? " then \(refactors) refactor" : "") + " slots. Takes the top of Ideas & issues (\(num(d["backlog"]).map { Int($0) } ?? 0) open: yours and broken things first)."
+            + (vsys > 0 ? ", \(vsys) venture loop" : "") + (refactors > 0 ? " then \(refactors) refactor" : "") + " slots. Takes the top of Ideas & issues (\(num(d["backlog"]).map { Int($0) } ?? 0) open: yours and broken things first)."
         // #1384: the projection also turns finder slots into builds, so say the total the role list below adds up to.
         let lane = slots.filter { ($0["lane"] as? String) == "build" }
         if !lane.isEmpty {
@@ -231,6 +232,7 @@ struct ShiftScheduleView: View {
         case "venture_refine": return "Venture refine"
         case "venture_mvp": return "Venture MVP"
         case "venture_gtm": return "Venture go-to-market"
+        case "venture_system": return "Venture loop builder"
         default: return r.capitalized
         }
     }

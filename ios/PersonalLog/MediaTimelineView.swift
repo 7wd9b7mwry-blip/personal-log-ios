@@ -18,6 +18,7 @@ struct MediaTimelineView: View {
     @State private var error: String?
     @State private var picked: MTSpan?
     @State private var whoError: String?
+    @State private var whoSkill: String?   // #842: loso:overall agreement from app_model_skill_history('media_who')
     @State private var moodSpan: MTSpan?   // the scene under the finger on the Environment / mood lane
     @State private var moodAt: Date?
 
@@ -233,9 +234,10 @@ struct MediaTimelineView: View {
     }
 
     private var whoFooter: String {
-        (raw["guest_counts"] as? Bool) == true
+        let base = (raw["guest_counts"] as? Bool) == true
             ? "Guest stretches (yours or inferred) and Not playing stretches are left out of my taste, engagement and play-time models; capture still runs."
             : "Your marks leave guest stretches out of my taste, engagement and play-time models; the inferred calls only show here until the Lab 'Who played' is on."
+        return whoSkill.map { base + " " + $0 } ?? base
     }
 
     private var controllerSection: some View {
@@ -265,6 +267,7 @@ struct MediaTimelineView: View {
                 "p_source": source, "p_item": item, "p_start": iso.string(from: start), "p_end": iso.string(from: end)])
             raw = (try JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
             error = nil
+            if whoSkill == nil { whoSkill = await MT.whoSkillLine(store.creds) }
         } catch {
             self.error = APIError.describe(error)
         }
@@ -312,6 +315,26 @@ enum MT {
                         "somber", "calm", "neutral"]
 
     static func strings(_ v: Any?) -> [String] { v as? [String] ?? [] }
+
+    /// #842: latest leave-one-signal-out agreement for media_who when n >= 30, from app_model_skill_history.
+    static func whoSkillLine(_ creds: Credentials) async -> String? {
+        guard creds.isComplete,
+              let d = try? await API(creds: creds).rpc("app_model_skill_history", json: ["p_model": "media_who", "p_days": 30]),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let series = j["series"] as? [[String: Any]],
+              let overall = series.first(where: { ($0["scope"] as? String) == "loso:overall" && ($0["metric"] as? String) == "agreement" }),
+              let pts = overall["points"] as? [[String: Any]],
+              let pt = pts.last(where: { (num($0["n"]) ?? 0) >= 30 && num($0["value"]) != nil }),
+              let val = num(pt["value"]), let n = num(pt["n"]) else { return nil }
+        let pct = Int((val * 100).rounded())
+        let ci: String
+        if let lo = num(pt["lo"]), let hi = num(pt["hi"]) {
+            ci = " (\(Int((lo * 100).rounded()))–\(Int((hi * 100).rounded()))%)"
+        } else {
+            ci = ""
+        }
+        return "Detector agreement: \(pct)%\(ci) over \(Int(n)) min (leave-one-signal-out)."
+    }
 
     static func moodShort(_ s: MTSpan) -> String? {
         let set = s.extra["setting"] as? String

@@ -168,7 +168,7 @@ enum MorePage: String, CaseIterable, Hashable {
         case .maintenance: ("Maintenance", "wrench.and.screwdriver")
         case .integrations: ("Integrations", "link")                      // what's connected, fix what isn't
         case .vibes: ("Vibes", "water.waves")                             // the Pebble's waves, smooth, on the phone
-        case .alarms: ("Alarms", "alarm")                                 // wake-ups, bed or phone / watch
+        case .alarms: ("Alarms", "alarm")                                 // secondary: toolbar button on Home (#353)
         case .meds: ("Meds & supplements", "pills")                       // supplement / medication regimen
         case .devices: ("Devices", "sensor.tag.radiowaves.forward")       // tracked devices and tags
         case .labs: ("Labs", "flask")                                     // experiments behind a switch
@@ -176,8 +176,8 @@ enum MorePage: String, CaseIterable, Hashable {
         }
     }
 
-    /// The More list: Ideas & issues is reached from Work sessions, not listed here.
-    static var listed: [MorePage] { allCases.filter { $0 != .issues } }
+    /// The More list: Ideas & issues is reached from Work sessions; Alarms is in Home's toolbar (one-in-one-out for Searches, #353).
+    static var listed: [MorePage] { allCases.filter { $0 != .issues && $0 != .alarms } }
 
     /// The page, counted by usage tracking under its More label (ScreenUsage).
     var destination: some View { page.trackScreen(label.0) }

@@ -8,6 +8,7 @@ struct GamesView: View {
     @State private var error: String?
     @State private var onlyUnmarked = false
     @State private var coop: [[String: Any]] = []   // co-op sessions (an event card: hidden when none)
+    @State private var whoSkill: String?            // #842: loso:overall agreement footnote
 
     struct Game: Identifiable {
         let family, itemId, name: String
@@ -30,26 +31,30 @@ struct GamesView: View {
                 }
             }
             Toggle("Only unmarked", isOn: $onlyUnmarked)
-            ForEach($games) { $g in
-                if !onlyUnmarked || g.player == nil {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(g.name).font(.headline)
-                        Text(detail(g)).font(.caption).foregroundStyle(.secondary)
-                        BrainBadge(keys: [g.id])
-                        Picker("Who", selection: Binding(get: { g.player ?? "" }, set: { v in
-                            g.player = v.isEmpty ? nil : v
-                            let game = g
-                            Task { await set(game, v) }
-                        })) {
-                            Text("Me").tag("me")
-                            Text("Other").tag("other")
-                            Text("Both").tag("both")
-                            Text("?").tag("")
+            Section {
+                ForEach($games) { $g in
+                    if !onlyUnmarked || g.player == nil {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(g.name).font(.headline)
+                            Text(detail(g)).font(.caption).foregroundStyle(.secondary)
+                            BrainBadge(keys: [g.id])
+                            Picker("Who", selection: Binding(get: { g.player ?? "" }, set: { v in
+                                g.player = v.isEmpty ? nil : v
+                                let game = g
+                                Task { await set(game, v) }
+                            })) {
+                                Text("Me").tag("me")
+                                Text("Other").tag("other")
+                                Text("Both").tag("both")
+                                Text("?").tag("")
+                            }
+                            .pickerStyle(.segmented)
                         }
-                        .pickerStyle(.segmented)
+                        .padding(.vertical, 2)
                     }
-                    .padding(.vertical, 2)
                 }
+            } footer: {
+                if let whoSkill { Text(whoSkill) }
             }
         }
         .navigationTitle("Who played")
@@ -69,6 +74,7 @@ struct GamesView: View {
 
     private func load() async {
         coop = await CoopNights.fetch(store.creds)
+        whoSkill = await MT.whoSkillLine(store.creds)
         do {
             let d = try await API(creds: store.creds).rpc("app_games")
             let iso = ISO8601DateFormatter()

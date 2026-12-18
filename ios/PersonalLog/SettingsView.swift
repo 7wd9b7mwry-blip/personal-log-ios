@@ -1,3 +1,4 @@
+import EventKit
 import SwiftUI
 
 /// The setup: the database connection, the send queue, the MacroFactor Shortcut. History is in HistoryView.swift.
@@ -35,6 +36,13 @@ struct SettingsView: View {
                 Text("Location")
             } footer: {
                 Text("Visits, big moves and a fence around each of your places, sent to the database in place of Overland (you can delete Overland).")
+            }
+            Section {
+                NavigationLink { CalendarSyncView() } label: { Label("Calendars synced", systemImage: "calendar") }
+            } header: {
+                Text("Calendar")
+            } footer: {
+                Text("Choose which phone calendars count as your busy time and planned trips; unchecked shared calendars stay out of chore planning.")
             }
             Section("Status") {
                 if let m = store.message { Text(m).font(.footnote) }
@@ -95,5 +103,97 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .onAppear { draft = store.creds }
+    }
+}
+
+/// Per-calendar include list for routine.busy / planned-trip calendar sync (#445).
+struct CalendarSyncView: View {
+    @State private var eventStore = EKEventStore()
+    @State private var authStatus = EKEventStore.authorizationStatus(for: .event)
+    @State private var excluded: Set<String> = Chores.CalendarSyncPrefs.excludedIds
+    @State private var syncing = false
+    @State private var note: String?
+
+    private struct Group: Identifiable {
+        let source: String
+        let calendars: [EKCalendar]
+        var id: String { source }
+    }
+
+    private var groups: [Group] {
+        let all = eventStore.calendars(for: .event)
+        let bySource = Dictionary(grouping: all) { $0.source?.title ?? "Other" }
+        return bySource.keys.sorted().map { src in
+            Group(source: src, calendars: (bySource[src] ?? []).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending })
+        }
+    }
+
+    var body: some View {
+        List {
+            if authStatus != .fullAccess {
+                Section {
+                    if authStatus == .notDetermined {
+                        Button("Allow Calendar access") {
+                            Task {
+                                _ = try? await eventStore.requestFullAccessToEvents()
+                                authStatus = EKEventStore.authorizationStatus(for: .event)
+                            }
+                        }
+                    } else {
+                        Text("Calendar access isn't enabled. Turn on Full Access in iOS Settings > Privacy & Security > Calendars.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                ForEach(groups) { g in
+                    Section(g.source) {
+                        ForEach(g.calendars, id: \.calendarIdentifier) { cal in
+                            Toggle(isOn: Binding(
+                                get: { !excluded.contains(cal.calendarIdentifier) },
+                                set: { on in
+                                    Chores.CalendarSyncPrefs.setIncluded(cal.calendarIdentifier, on)
+                                    excluded = Chores.CalendarSyncPrefs.excludedIds
+                                    Task { await resync() }
+                                }
+                            )) {
+                                HStack(spacing: 8) {
+                                    let cg: CGColor? = cal.cgColor
+                                    Circle()
+                                        .fill(cg.map { Color(cgColor: $0) } ?? Color.accentColor)
+                                        .frame(width: 10, height: 10)
+                                    Text(cal.title)
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Button(syncing ? "Syncing…" : "Sync calendars now") {
+                        Task { await resync() }
+                    }
+                    .disabled(syncing)
+                    if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                } footer: {
+                    Text("All calendars are included by default. Turning off a shared or partner calendar keeps its events from blocking your chore windows.")
+                }
+            }
+        }
+        .navigationTitle("Calendars synced")
+        .navigationBarTitleDisplayMode(.inline)
+        .trackScreen("Calendar sync")
+        .task {
+            if authStatus == .notDetermined {
+                _ = try? await eventStore.requestFullAccessToEvents()
+            }
+            authStatus = EKEventStore.authorizationStatus(for: .event)
+            excluded = Chores.CalendarSyncPrefs.excludedIds
+        }
+    }
+
+    private func resync() async {
+        syncing = true
+        defer { syncing = false }
+        await Chores.shared.syncCalendarNow()
+        note = "Synced at \(Date().formatted(date: .omitted, time: .shortened))."
     }
 }

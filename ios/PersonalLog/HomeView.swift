@@ -44,9 +44,9 @@ struct HomeView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Home")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {   // the wake-ups from Home too (the user, 2026-12-02); also under More > Alarms
+        .toolbar {   // the wake-ups live on Home (the user, 2026-12-02; pushed by value, #353)
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { AlarmsView() } label: { Label("Alarms", systemImage: "alarm") }
+                NavigationLink(value: EntityRoute.alarms) { Label("Alarms", systemImage: "alarm") }
             }
         }
         .refreshable { await load(map: false); await loadMap(plan: true) }

@@ -564,7 +564,33 @@ final class Chores: ObservableObject {
         loadedAt = Date()
     }
 
-    /// The next 8 days' busy events from every calendar on the phone (not ones marked free), plus the next 30 days'
+    /// Per-calendar include filter for Calendar sync (#445): stores excluded calendar identifiers so every calendar is
+    /// included by default (zero setup) while shared or other people's calendars can be unchecked in Settings.
+    enum CalendarSyncPrefs {
+        static let excludedKey = "excludedCalendarIds"
+
+        static var excludedIds: Set<String> {
+            get { Set(UserDefaults.standard.stringArray(forKey: excludedKey) ?? []) }
+            set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: excludedKey) }
+        }
+
+        static func isIncluded(_ id: String) -> Bool { !excludedIds.contains(id) }
+
+        static func setIncluded(_ id: String, _ on: Bool) {
+            var s = excludedIds
+            if on { s.remove(id) } else { s.insert(id) }
+            excludedIds = s
+        }
+
+        static func includedCalendars(in store: EKEventStore) -> [EKCalendar] {
+            let ex = excludedIds
+            return store.calendars(for: .event).filter { !ex.contains($0.calendarIdentifier) }
+        }
+    }
+
+    func syncCalendarNow() async { await syncCalendar() }
+
+    /// The next 8 days' busy events from included calendars on the phone (not ones marked free), plus the next 30 days'
     /// all-day events (trips, days off; often marked free) with all_day true: the server keeps them out of chore
     /// planning and reads them as planned away days (#445).
     private func syncCalendar() async {
@@ -575,7 +601,14 @@ final class Chores: ObservableObject {
         let from = Calendar.current.startOfDay(for: Date())
         let timedTo = from.addingTimeInterval(8 * 86400)
         let to = from.addingTimeInterval(30 * 86400)
-        let events = calendar.events(matching: calendar.predicateForEvents(withStart: from, end: to, calendars: nil))
+        let excluded = CalendarSyncPrefs.excludedIds
+        let events: [EKEvent]
+        if excluded.isEmpty {
+            events = calendar.events(matching: calendar.predicateForEvents(withStart: from, end: to, calendars: nil))
+        } else {
+            let cals = CalendarSyncPrefs.includedCalendars(in: calendar)
+            events = cals.isEmpty ? [] : calendar.events(matching: calendar.predicateForEvents(withStart: from, end: to, calendars: cals))
+        }
         let blocks: [[String: Any]] = events
             .filter { $0.isAllDay || ($0.availability != .free && $0.startDate < timedTo) }
             .map { e -> [String: Any] in

@@ -15,6 +15,7 @@ struct IntegrationsView: View {
     @State private var error: String?
     @State private var loading = false
     @State private var coverage: [CoverageSource] = []   // analysis.coverage_summary (CoverageView.swift)
+    @State private var silentActiveCount = 0             // non-retired silent HA devices (app_ha_devices, #461)
 
     struct Item: Identifiable, Hashable {
         let key, kind, name, detail: String
@@ -42,6 +43,10 @@ struct IntegrationsView: View {
                     // auto-detector recall & false fires from your taps, undos and buttons (#450)
                     NavigationLink { DetectorScorecardView() } label: {
                         Label("Detectors", systemImage: "checkmark.seal")
+                    }
+                    // unavailable / silent HA devices grouped by device, with Retire / Restore (#461)
+                    NavigationLink { SilentDevicesView(onChanged: load) } label: {
+                        Label(silentDevicesLabel, systemImage: "wifi.exclamationmark")
                     }
                     NavigationLink { AddPSNView(reload: load) } label: { Label("Add a PlayStation account", systemImage: "plus.circle") }
                     // the PC's AI jobs: Claude subscription / Claude API (monthly cap) / ChatGPT (LLMBudgetView.swift)
@@ -91,6 +96,11 @@ struct IntegrationsView: View {
         return n == 0 ? "Coverage" : "Coverage: \(n) with gaps (14 days)"
     }
 
+    /// "Silent HA devices: 2" when non-retired silent devices exist (#461)
+    private var silentDevicesLabel: String {
+        silentActiveCount == 0 ? "Silent HA devices" : "Silent HA devices: \(silentActiveCount)"
+    }
+
     private func row(_ i: Item) -> some View {
         NavigationLink(value: i) {
             HStack(spacing: 10) {
@@ -125,6 +135,11 @@ struct IntegrationsView: View {
             coverage = ((j["coverage"] as? [String: Any])?["sources"] as? [[String: Any]] ?? []).map(CoverageSource.init)
             checked = date(j["checked"]) ?? Date()
             error = nil
+            if let hd = try? await API(creds: store.creds).rpc("app_ha_devices"),
+               let hj = try? JSONSerialization.jsonObject(with: hd) as? [String: Any],
+               let devs = hj["devices"] as? [[String: Any]] {
+                silentActiveCount = devs.filter { ($0["retired"] as? Bool) != true }.count
+            }
         } catch {
             self.error = "Couldn't load: \(APIError.describe(error))"
         }
@@ -466,6 +481,172 @@ struct DetectorScorecardView: View {
             detectors = p.detectors ?? []
             flaggedNames = p.flagged ?? []
             error = nil
+        } catch {
+            self.error = APIError.describe(error)
+        }
+    }
+}
+
+/// Home Assistant devices silent > 24 h, grouped by device with Retire / Restore (#461).
+/// Calls public.app_ha_devices() and public.app_ha_device_retire(p_device, p_retire).
+struct SilentDevicesView: View {
+    @EnvironmentObject var store: Store
+    let onChanged: () async -> Void
+    @State private var devices: [Device] = []
+    @State private var ignore: [String] = []
+    @State private var checkedAt: String?
+    @State private var busyDevice: String?
+    @State private var loading = false
+    @State private var error: String?
+
+    struct Device: Decodable, Identifiable {
+        let device: String
+        let entities: Int
+        let entity_ids: [String]?
+        let since: String?
+        let retired: Bool
+        var id: String { device }
+    }
+
+    private struct Payload: Decodable {
+        let devices: [Device]?
+        let ignore: [String]?
+        let checked_at: String?
+    }
+
+    var body: some View {
+        let active = devices.filter { !$0.retired }
+        let retired = devices.filter { $0.retired }
+        List {
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.red)
+            }
+            if !active.isEmpty {
+                Section {
+                    ForEach(active) { d in row(d) }
+                } header: {
+                    Text("Silent > 24 h (\(active.count))")
+                } footer: {
+                    Text("Retiring adds the device to the HA health ignore list so it stops alerting; nothing in Home Assistant is changed.")
+                }
+            } else if !loading {
+                Section {
+                    Label("No active silent Home Assistant devices.", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.subheadline)
+                }
+            }
+            if !retired.isEmpty {
+                Section("Retired (\(retired.count))") {
+                    ForEach(retired) { d in row(d) }
+                }
+            }
+            if !ignore.isEmpty {
+                Section("Ignore patterns") {
+                    Text(ignore.joined(separator: ", "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let checkedAt, let label = Self.formatTime(checkedAt) {
+                Section {
+                    Text("Checked \(label)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Silent HA devices")
+        .navigationBarTitleDisplayMode(.inline)
+        .trackScreen("Silent HA devices")
+        .refreshable { await load() }
+        .task { await load() }
+        .overlay { if loading && devices.isEmpty { ProgressView() } }
+    }
+
+    private func row(_ d: Device) -> some View {
+        let ids = d.entity_ids ?? []
+        let isBusy = busyDevice == d.device
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: d.retired ? "eye.slash" : "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(d.retired ? .secondary : .orange)
+                    .padding(.top, 3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(d.device).font(.callout.weight(.semibold))
+                    Text("\(d.entities) entit\(d.entities == 1 ? "y" : "ies")"
+                         + (Self.formatDay(d.since).map { " · no value since \($0)" } ?? ""))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button(d.retired ? "Restore" : "Retire") {
+                    Task { await toggle(d) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(d.retired ? .blue : .orange)
+                .disabled(isBusy || busyDevice != nil)
+            }
+            if !ids.isEmpty {
+                DisclosureGroup("Entities (\(ids.count))") {
+                    ForEach(ids, id: \.self) { eid in
+                        Text(eid).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private static let isoFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain = ISO8601DateFormatter()
+
+    private static func formatDay(_ raw: String?) -> String? {
+        guard let raw, let dt = isoFrac.date(from: raw) ?? isoPlain.date(from: raw) else { return nil }
+        return dt.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    private static func formatTime(_ raw: String?) -> String? {
+        guard let raw, let dt = isoFrac.date(from: raw) ?? isoPlain.date(from: raw) else { return raw }
+        return dt.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func apply(_ d: Data) throws {
+        let p = try JSONDecoder().decode(Payload.self, from: d)
+        devices = p.devices ?? []
+        ignore = p.ignore ?? []
+        checkedAt = p.checked_at
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let d = try await API(creds: store.creds).rpc("app_ha_devices")
+            try apply(d)
+            error = nil
+        } catch {
+            self.error = APIError.describe(error)
+        }
+    }
+
+    private func toggle(_ dev: Device) async {
+        busyDevice = dev.device
+        defer { busyDevice = nil }
+        do {
+            let d = try await API(creds: store.creds).rpc("app_ha_device_retire",
+                                                          json: ["p_device": dev.device, "p_retire": !dev.retired])
+            try apply(d)
+            error = nil
+            await onChanged()
         } catch {
             self.error = APIError.describe(error)
         }

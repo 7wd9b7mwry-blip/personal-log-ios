@@ -16,7 +16,7 @@ final class JobsModel: ObservableObject {
     struct Posting: Identifiable { let id: Int; let company: String; let title: String; let ats: String; let status: String
                                    let note: String?; let url: String; let answers: [Answer]; let captcha: [String]
                                    let preview: Preview? }
-    /// #1588: Top Boston/US-Remote market posting from public.app_job_digest.
+    /// #1588 / #430: Top Boston/US-Remote market posting from public.app_job_digest.
     struct DigestPosting: Identifiable {
         let marketId: Int?
         let company: String
@@ -28,9 +28,32 @@ final class JobsModel: ObservableObject {
         let terms: Int
         let gaps: [String]
         let isNew: Bool
+        let payText: String?
+        let commuteLabel: String?
+        let workMode: String?
+        let seniority: String?
         var id: String { marketId.map { "mp-\($0)" } ?? url }
     }
-    /// #1588: Instant dry-run prep output from public.app_job_digest_prep.
+    /// #430: Aggregate digest stats from public.app_job_digest.summary.
+    struct DigestSummary {
+        let totalMatched: Int
+        let withPay: Int
+        let medianPayMid: Double?
+        let remote: Int
+        let bostonLocal: Int
+
+        var line: String {
+            var parts = ["\(totalMatched) matched"]
+            if withPay > 0 {
+                let med = medianPayMid.map { " (median $\(Int(($0 / 1000).rounded()))k)" } ?? ""
+                parts.append("\(withPay) with pay\(med)")
+            }
+            if remote > 0 { parts.append("\(remote) Remote") }
+            if bostonLocal > 0 { parts.append("\(bostonLocal) Boston") }
+            return parts.joined(separator: " · ")
+        }
+    }
+    /// #1588 / #430: Instant dry-run prep output from public.app_job_digest_prep.
     struct PrepResult: Identifiable, Hashable {
         struct Q: Identifiable, Hashable { let id: Int; let category: String; let question: String; let termHits: Int }
         struct G: Identifiable, Hashable { let id: Int; let story: String; let prompt: String; let termHits: Int }
@@ -42,6 +65,10 @@ final class JobsModel: ObservableObject {
         let url: String
         let track: String
         let fit: Double?
+        let payText: String?
+        let commuteLabel: String?
+        let workMode: String?
+        let seniority: String?
         let matched: [String]
         let bank: [String]
         let gaps: [String]
@@ -58,6 +85,7 @@ final class JobsModel: ObservableObject {
     @Published var answered: [Question] = []
     @Published var postings: [Posting] = []
     @Published var digest: [DigestPosting] = []
+    @Published var digestSummary: DigestSummary?
     @Published var boards: [Board] = []
     @Published var preppingId: String?
     @Published var error: String?
@@ -123,8 +151,23 @@ final class JobsModel: ObservableObject {
         do {
             let d = try await API(creds: creds).rpc("app_job_digest", json: ["p_limit": 15])
             let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            if let s = o["summary"] as? [String: Any], let tot = Self.num(s["total_matched"]), tot > 0 {
+                digestSummary = DigestSummary(
+                    totalMatched: tot,
+                    withPay: Self.num(s["with_pay"]) ?? 0,
+                    medianPayMid: Self.dbl(s["median_pay_mid"]),
+                    remote: Self.num(s["remote"]) ?? 0,
+                    bostonLocal: Self.num(s["boston_local"]) ?? 0
+                )
+            } else {
+                digestSummary = nil
+            }
             digest = (o["postings"] as? [[String: Any]] ?? []).compactMap { p in
                 guard let title = p["title"] as? String, let url = p["url"] as? String else { return nil }
+                let pay = (p["pay_text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let comm = (p["commute_label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let mode = (p["work_mode"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let sen = (p["seniority"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 return DigestPosting(
                     marketId: Self.num(p["id"]),
                     company: p["company"] as? String ?? "",
@@ -135,7 +178,11 @@ final class JobsModel: ObservableObject {
                     fit: Self.dbl(p["fit"]) ?? 0,
                     terms: Self.num(p["terms"]) ?? 0,
                     gaps: p["gaps"] as? [String] ?? [],
-                    isNew: p["new"] as? Bool ?? false
+                    isNew: p["new"] as? Bool ?? false,
+                    payText: pay,
+                    commuteLabel: comm,
+                    workMode: mode,
+                    seniority: sen
                 )
             }
         } catch {
@@ -173,6 +220,10 @@ final class JobsModel: ObservableObject {
                     url: o["url"] as? String ?? p.url,
                     track: o["track"] as? String ?? p.track,
                     fit: Self.dbl(o["fit"]),
+                    payText: (o["pay_text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? p.payText,
+                    commuteLabel: (o["commute_label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? p.commuteLabel,
+                    workMode: (o["work_mode"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? p.workMode,
+                    seniority: (o["seniority"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? p.seniority,
                     matched: o["matched"] as? [String] ?? [],
                     bank: o["bank"] as? [String] ?? [],
                     gaps: o["gaps"] as? [String] ?? [],
@@ -252,6 +303,10 @@ struct JobsView: View {
                                         .background(Color.blue.opacity(0.15)).foregroundStyle(.blue).clipShape(Capsule())
                                 }
                             }
+                            if p.payText != nil || p.commuteLabel != nil || p.seniority != nil {
+                                JobMetaPills(payText: p.payText, commuteLabel: p.commuteLabel,
+                                             workMode: p.workMode, seniority: p.seniority)
+                            }
                             if !p.location.isEmpty {
                                 Text(p.location).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
@@ -290,7 +345,8 @@ struct JobsView: View {
                 } header: {
                     Text("Top matching postings (\(model.digest.count))")
                 } footer: {
-                    Text("Boston & US-Remote roles scored against your resume tracks. Prep creates a dry-run draft and never submits.")
+                    Text((model.digestSummary.map { $0.line + ". " } ?? "Boston & US-Remote roles scored against your resume tracks. ")
+                         + "Prep creates a dry-run draft and never submits.")
                 }
             }
             if !model.postings.isEmpty {
@@ -445,6 +501,10 @@ struct JobDigestPrepPage: View {
                     Text("\(result.company.capitalized) · \(result.track) track"
                          + (result.fit.map { " · \(Int(($0 * 100).rounded()))% fit" } ?? ""))
                         .font(.caption).foregroundStyle(.secondary)
+                    if result.payText != nil || result.commuteLabel != nil || result.seniority != nil {
+                        JobMetaPills(payText: result.payText, commuteLabel: result.commuteLabel,
+                                     workMode: result.workMode, seniority: result.seniority)
+                    }
                     if !result.location.isEmpty {
                         Text(result.location).font(.caption2).foregroundStyle(.secondary)
                     }
@@ -502,5 +562,37 @@ struct JobDigestPrepPage: View {
         .navigationTitle("Dry-run prep")
         .navigationBarTitleDisplayMode(.inline)
         .trackScreen("Job digest prep")
+    }
+}
+
+/// #430: Compact pay range, MBTA commute / Remote, and seniority pills on Job Digest & Prep cards.
+private struct JobMetaPills: View {
+    let payText: String?
+    let commuteLabel: String?
+    let workMode: String?
+    let seniority: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let pay = payText {
+                pill(pay, color: .green)
+            }
+            if let commute = commuteLabel {
+                pill(commute, color: workMode == "remote" || commute.hasPrefix("Remote") ? .teal : .indigo)
+            }
+            if let sen = seniority {
+                pill(sen.capitalized, color: .purple)
+            }
+        }
+    }
+
+    private func pill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
+            .foregroundStyle(color)
     }
 }
