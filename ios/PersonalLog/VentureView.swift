@@ -251,6 +251,7 @@ struct VentureLineView: View {
                     if let r = line["fork_reason"] as? String { Text(r).font(.caption).foregroundStyle(.secondary) }
                 }
             }
+            VentureMediaSection(items: d["media"] as? [[String: Any]] ?? [], stage: line["stage"] as? String ?? "idea")
             Section("The idea") {
                 ForEach(Ven.docOrder.filter { doc[$0] != nil }, id: \.self) { k in
                     DisclosureGroup {
