@@ -106,13 +106,14 @@ struct SettingsView: View {
     }
 }
 
-/// Per-calendar include list for routine.busy / planned-trip calendar sync (#445).
+/// Per-calendar include list for routine.busy / planned-trip calendar sync (#445, #1951, #1952).
 struct CalendarSyncView: View {
     @State private var eventStore = EKEventStore()
     @State private var authStatus = EKEventStore.authorizationStatus(for: .event)
     @State private var excluded: Set<String> = Chores.CalendarSyncPrefs.excludedIds
     @State private var syncing = false
     @State private var note: String?
+    @State private var noteIsError = false
 
     private struct Group: Identifiable {
         let source: String
@@ -120,9 +121,14 @@ struct CalendarSyncView: View {
         var id: String { source }
     }
 
+    private var allCalendars: [EKCalendar] { eventStore.calendars(for: .event) }
+
+    private var allCalendarsOff: Bool {
+        !allCalendars.isEmpty && allCalendars.allSatisfy { excluded.contains($0.calendarIdentifier) }
+    }
+
     private var groups: [Group] {
-        let all = eventStore.calendars(for: .event)
-        let bySource = Dictionary(grouping: all) { $0.source?.title ?? "Other" }
+        let bySource = Dictionary(grouping: allCalendars) { $0.source?.title ?? "Other" }
         return bySource.keys.sorted().map { src in
             Group(source: src, calendars: (bySource[src] ?? []).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending })
         }
@@ -134,17 +140,25 @@ struct CalendarSyncView: View {
                 Section {
                     if authStatus == .notDetermined {
                         Button("Allow Calendar access") {
-                            Task {
-                                _ = try? await eventStore.requestFullAccessToEvents()
-                                authStatus = EKEventStore.authorizationStatus(for: .event)
-                            }
+                            Task { await requestAccess() }
                         }
                     } else {
                         Text("Calendar access isn't enabled. Turn on Full Access in iOS Settings > Privacy & Security > Calendars.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    if let note {
+                        Text(note).font(.footnote).foregroundStyle(noteIsError ? Color.orange : Color.secondary)
+                    }
                 }
             } else {
+                if allCalendarsOff {
+                    Section {
+                        Label("All calendars are off. Syncing clears calendar busy times and planned away days on the server.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(Color.orange)
+                    }
+                }
                 ForEach(groups) { g in
                     Section(g.source) {
                         ForEach(g.calendars, id: \.calendarIdentifier) { cal in
@@ -172,7 +186,9 @@ struct CalendarSyncView: View {
                         Task { await resync() }
                     }
                     .disabled(syncing)
-                    if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                    if let note {
+                        Text(note).font(.footnote).foregroundStyle(noteIsError ? Color.orange : Color.secondary)
+                    }
                 } footer: {
                     Text("All calendars are included by default. Turning off a shared or partner calendar keeps its events from blocking your chore windows.")
                 }
@@ -183,17 +199,54 @@ struct CalendarSyncView: View {
         .trackScreen("Calendar sync")
         .task {
             if authStatus == .notDetermined {
-                _ = try? await eventStore.requestFullAccessToEvents()
+                await requestAccess()
+            } else {
+                authStatus = EKEventStore.authorizationStatus(for: .event)
             }
-            authStatus = EKEventStore.authorizationStatus(for: .event)
             excluded = Chores.CalendarSyncPrefs.excludedIds
+        }
+    }
+
+    private func requestAccess() async {
+        do {
+            let granted = try await eventStore.requestFullAccessToEvents()
+            authStatus = EKEventStore.authorizationStatus(for: .event)
+            if !granted && authStatus != .fullAccess {
+                noteIsError = true
+                note = "Calendar access wasn't granted."
+            } else {
+                note = nil
+                noteIsError = false
+            }
+        } catch {
+            authStatus = EKEventStore.authorizationStatus(for: .event)
+            noteIsError = true
+            note = "Calendar access failed: \(error.localizedDescription)"
         }
     }
 
     private func resync() async {
         syncing = true
         defer { syncing = false }
-        await Chores.shared.syncCalendarNow()
-        note = "Synced at \(Date().formatted(date: .omitted, time: .shortened))."
+        let result = await Chores.shared.syncCalendarNow()
+        authStatus = EKEventStore.authorizationStatus(for: .event)
+        let t = Date().formatted(date: .omitted, time: .shortened)
+        switch result {
+        case .synced(let n):
+            noteIsError = false
+            note = "Synced \(n) calendar \(n == 1 ? "event" : "events") at \(t)."
+        case .cleared:
+            noteIsError = false
+            note = "Cleared server calendar events at \(t) (all calendars off)."
+        case .denied:
+            noteIsError = true
+            note = "Calendar access isn't enabled. Turn on Full Access in iOS Settings."
+        case .notConfigured:
+            noteIsError = true
+            note = "Server connection isn't configured."
+        case .failed(let msg):
+            noteIsError = true
+            note = "Sync failed: \(msg)"
+        }
     }
 }

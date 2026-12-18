@@ -588,25 +588,44 @@ final class Chores: ObservableObject {
         }
     }
 
-    func syncCalendarNow() async { await syncCalendar() }
+    enum CalendarSyncResult: Equatable {
+        case synced(Int)
+        case cleared
+        case denied
+        case notConfigured
+        case failed(String)
+    }
+
+    @discardableResult
+    func syncCalendarNow() async -> CalendarSyncResult { await syncCalendar() }
 
     /// The next 8 days' busy events from included calendars on the phone (not ones marked free), plus the next 30 days'
     /// all-day events (trips, days off; often marked free) with all_day true: the server keeps them out of chore
-    /// planning and reads them as planned away days (#445).
-    private func syncCalendar() async {
+    /// planning and reads them as planned away days (#445). When every calendar is excluded, sending an empty list to
+    /// app_busy intentionally clears server-side source='calendar' busy/away rows so previously synced excluded events
+    /// do not linger (#1951).
+    @discardableResult
+    private func syncCalendar() async -> CalendarSyncResult {
         if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
-            _ = try? await calendar.requestFullAccessToEvents()
+            do {
+                _ = try await calendar.requestFullAccessToEvents()
+            } catch {
+                return .failed(error.localizedDescription)
+            }
         }
-        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess, Store.shared.creds.isComplete else { return }
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return .denied }
+        guard Store.shared.creds.isComplete else { return .notConfigured }
         let from = Calendar.current.startOfDay(for: Date())
         let timedTo = from.addingTimeInterval(8 * 86400)
         let to = from.addingTimeInterval(30 * 86400)
         let excluded = CalendarSyncPrefs.excludedIds
         let events: [EKEvent]
+        var allExcluded = false
         if excluded.isEmpty {
             events = calendar.events(matching: calendar.predicateForEvents(withStart: from, end: to, calendars: nil))
         } else {
             let cals = CalendarSyncPrefs.includedCalendars(in: calendar)
+            allExcluded = cals.isEmpty
             events = cals.isEmpty ? [] : calendar.events(matching: calendar.predicateForEvents(withStart: from, end: to, calendars: cals))
         }
         let blocks: [[String: Any]] = events
@@ -615,7 +634,12 @@ final class Chores: ObservableObject {
                 ["start": Fmt.iso(e.startDate), "end": Fmt.iso(e.endDate), "title": e.title ?? "",
                  "location": e.location ?? "", "key": e.calendarItemIdentifier, "all_day": e.isAllDay]
             }
-        _ = try? await api.rpc("app_busy", json: ["p_from": Fmt.iso(from), "p_to": Fmt.iso(to), "p_blocks": blocks])
+        do {
+            _ = try await api.rpc("app_busy", json: ["p_from": Fmt.iso(from), "p_to": Fmt.iso(to), "p_blocks": blocks])
+            return allExcluded ? .cleared : .synced(blocks.count)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     // MARK: the shared Reminders list
