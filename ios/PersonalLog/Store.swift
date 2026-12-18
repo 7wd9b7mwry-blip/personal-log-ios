@@ -339,11 +339,7 @@ final class Store: ObservableObject {
     }
 
     private static func message(_ error: Error) -> String {
-        if case let APIError.http(code, text) = error {
-            let msg = ((try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any])?["error"] as? String
-            return "\(code): \(msg ?? text)"
-        }
-        return APIError.describe(error)
+        APIError.describe(error)
     }
 
     /// The AI's take on a report page (the app-insight Edge Function). `cachedOnly`: the stored answer, or a status

@@ -31,12 +31,28 @@ struct QuotaTimeline {
         let gaps: [(Date, Date)]
         var id: String { name }
     }
+    /// Counterfactual "drop a plan" capacity simulator (#1584, quota_timeline.drop_plan): replays dropping Max #2,
+    /// Google AI Ultra or Claude API while separating the pinned same_model Claude floor.
+    struct DropScenario: Identifiable {
+        let id: String
+        let label: String
+        let savesUsdMo: Int
+        let fits: Bool
+        let claudeStallHours: Double
+        let pinnedUtilPct: Double?
+        let throttles: [String]
+    }
+    struct DropPlan {
+        let summary: String
+        let scenarios: [DropScenario]
+    }
     let plans: [Plan]
     let stalls: [(Date, Date)]
     let verdictOK: Bool?
     let headline: String
     let streams: [Stream]
     let summary: String
+    let dropPlan: DropPlan?
     let start: Date
     let end: Date
 
@@ -71,6 +87,29 @@ struct QuotaTimeline {
                        return (a, b)
                    })
         }
+        if let dp = o["drop_plan"] as? [String: Any] {
+            let scs: [DropScenario] = (dp["scenarios"] as? [[String: Any]] ?? []).compactMap { sc in
+                guard let key = sc["scenario"] as? String else { return nil }
+                let th = (sc["top3_throttles"] as? [[String: Any]] ?? []).compactMap { t -> String? in
+                    guard let task = t["task"] as? String else { return nil }
+                    let pct = DevRequest.num(t["saved_main_pct_week"]).map { String(format: " (-%.1f%%/wk)", $0) } ?? ""
+                    return "\(task)\(pct)"
+                }
+                return DropScenario(
+                    id: key,
+                    label: sc["label"] as? String ?? key,
+                    savesUsdMo: (sc["saves_usd_mo"] as? NSNumber)?.intValue ?? 0,
+                    fits: sc["fits"] as? Bool ?? false,
+                    claudeStallHours: DevRequest.num(sc["claude_stall_hours"]) ?? 0,
+                    pinnedUtilPct: DevRequest.num(sc["pinned_claude_util_pct"]),
+                    throttles: th
+                )
+            }
+            let sum = dp["summary"] as? String ?? ""
+            dropPlan = (!sum.isEmpty || !scs.isEmpty) ? DropPlan(summary: sum, scenarios: scs) : nil
+        } else {
+            dropPlan = nil
+        }
         if plans.isEmpty { return nil }
     }
 
@@ -93,6 +132,7 @@ struct QuotaTimelineChart: View {
     let tl: QuotaTimeline
     @State private var picked: Date?
     @State private var showChart = false
+    @State private var showDropPlan = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -102,6 +142,43 @@ struct QuotaTimelineChart: View {
                     .font(.subheadline)
             } else {
                 detail
+            }
+            if let dp = tl.dropPlan {
+                DisclosureGroup("What if you drop a plan?", isExpanded: $showDropPlan) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !dp.summary.isEmpty {
+                            Text(dp.summary).font(.caption).foregroundStyle(Theme.sub)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        ForEach(dp.scenarios) { sc in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(sc.label).font(.caption.weight(.semibold))
+                                    if sc.savesUsdMo > 0 {
+                                        Pill(text: "-$\(sc.savesUsdMo)/mo", kind: .good)
+                                    }
+                                    Spacer()
+                                    Text(sc.fits && sc.claudeStallHours == 0
+                                         ? "0 h Claude stall"
+                                         : String(format: "%.0f h Claude stall", sc.claudeStallHours))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(sc.claudeStallHours == 0 ? Theme.good : .orange)
+                                }
+                                if let p = sc.pinnedUtilPct {
+                                    Text("Pinned scorers: \(Int(p.rounded()))% of remaining Claude capacity")
+                                        .font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
+                                }
+                                if !sc.throttles.isEmpty {
+                                    Text("Top throttles: " + sc.throttles.joined(separator: ", "))
+                                        .font(.caption2).foregroundStyle(Theme.muted)
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.subheadline)
             }
         }
         .padding(.vertical, 4)

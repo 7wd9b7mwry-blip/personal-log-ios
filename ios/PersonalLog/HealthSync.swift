@@ -266,9 +266,10 @@ final class HealthSync {
                 + " · " + Date().formatted(date: .omitted, time: .shortened)
             await report(creds, "phone_health_result", ["ok": true, "result": lastResult ?? ""])
         } catch {
-            lastResult = "failed: \(APIError.describe(error)) · " + Date().formatted(date: .omitted, time: .shortened)
+            let msg = APIError.describe(error)
+            lastResult = "failed: \(msg) · " + Date().formatted(date: .omitted, time: .shortened)
             await report(creds, "phone_health_result", ["ok": false, "stage": stage ?? "", "bg_expired": hold.expired,
-                                                        "error": String(APIError.describe(error).prefix(300))])
+                                                        "error": String(msg.prefix(300))])
         }
         stage = nil
     }

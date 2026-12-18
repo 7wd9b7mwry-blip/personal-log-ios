@@ -39,6 +39,10 @@ struct IntegrationsView: View {
                     NavigationLink { CoverageView(sources: coverage) } label: {
                         Label(coverageLabel, systemImage: "waveform.path.ecg.rectangle")
                     }
+                    // auto-detector recall & false fires from your taps, undos and buttons (#450)
+                    NavigationLink { DetectorScorecardView() } label: {
+                        Label("Detectors", systemImage: "checkmark.seal")
+                    }
                     NavigationLink { AddPSNView(reload: load) } label: { Label("Add a PlayStation account", systemImage: "plus.circle") }
                     // the PC's AI jobs: Claude subscription / Claude API (monthly cap) / ChatGPT (LLMBudgetView.swift)
                     NavigationLink { LLMBudgetView() } label: { Label("AI budget", systemImage: "creditcard") }
@@ -291,5 +295,179 @@ enum PSNSignIn {
             throw Failed(errorDescription: "PlayStation didn't accept the npsso (expired? sign in to playstation.com again and copy a fresh one)")
         }
         return code
+    }
+}
+
+/// Auto-detector scorecard (#450, public.app_detector_scorecard): misses and false fires per detector measured from
+/// manual taps, undos and bathroom buttons. Flagged detectors (< 70 % recall with >= 4 events, or >= 2 false fires)
+/// sort to the top; tap any row with misses / false fires to inspect its recent examples.
+struct DetectorScorecardView: View {
+    @EnvironmentObject var store: Store
+    @State private var days = 30
+    @State private var detectors: [Row] = []
+    @State private var flaggedNames: [String] = []
+    @State private var loading = false
+    @State private var error: String?
+
+    struct Example: Decodable, Hashable {
+        let at: String?
+        let kind: String?
+        let detail: String?
+    }
+
+    struct Row: Decodable, Identifiable, Hashable {
+        let detector: String
+        let label: String
+        let kind: String?
+        let window_days: Int?
+        let auto_hits: Int
+        let misses: Int
+        let false_fires: Int
+        let recall: Double?
+        let precision: Double?
+        let flag: Bool?
+        let examples: [Example]?
+        var id: String { detector }
+        var isFlagged: Bool { flag == true }
+    }
+
+    private struct Payload: Decodable {
+        let days: Int?
+        let detectors: [Row]?
+        let flagged: [String]?
+    }
+
+    private var flaggedRows: [Row] { detectors.filter(\.isFlagged) }
+    private var healthyRows: [Row] {
+        detectors.filter { !$0.isFlagged }.sorted { a, b in
+            if a.misses + a.false_fires != b.misses + b.false_fires {
+                return a.misses + a.false_fires > b.misses + b.false_fires
+            }
+            return a.label < b.label
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Picker("Window", selection: $days) {
+                    Text("14 d").tag(14)
+                    Text("30 d").tag(30)
+                    Text("90 d").tag(90)
+                }
+                .pickerStyle(.segmented)
+                if !detectors.isEmpty {
+                    let ok = flaggedRows.isEmpty
+                    Label(ok
+                          ? "\(detectors.count) detectors checked (\(days) d): all ≥ 70% recall and < 2 false fires"
+                          : "\(flaggedRows.count) of \(detectors.count) flagged in \(days) d",
+                          systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(ok ? .green : .orange)
+                }
+            }
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(.red)
+            }
+            if !flaggedRows.isEmpty {
+                Section("Needs attention") {
+                    ForEach(flaggedRows) { detectorRow($0) }
+                }
+            }
+            if !healthyRows.isEmpty {
+                Section(flaggedRows.isEmpty ? "Detectors" : "Passing") {
+                    ForEach(healthyRows) { detectorRow($0) }
+                }
+            } else if !loading && detectors.isEmpty && error == nil {
+                Text("No detector activity in the last \(days) days.").foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Detectors")
+        .navigationBarTitleDisplayMode(.inline)
+        .trackScreen("Detectors")
+        .refreshable { await load() }
+        .task(id: days) { await load() }
+        .overlay { if loading && detectors.isEmpty { ProgressView() } }
+    }
+
+    @ViewBuilder private func detectorRow(_ r: Row) -> some View {
+        let exs = r.examples ?? []
+        if exs.isEmpty {
+            detectorLabel(r)
+        } else {
+            DisclosureGroup {
+                ForEach(Array(exs.enumerated()), id: \.offset) { _, ex in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Pill(text: ex.kind == "false_fire" ? "false fire" : "miss",
+                             kind: ex.kind == "false_fire" ? .warn : .info)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ex.detail ?? (ex.kind ?? "")).font(.caption)
+                            if let ts = Self.formatTime(ex.at) {
+                                Text(ts).font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                detectorLabel(r)
+            }
+        }
+    }
+
+    private func detectorLabel(_ r: Row) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: r.isFlagged ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(r.isFlagged ? .orange : .green)
+                Text(r.label).font(.callout.weight(.medium))
+                Spacer(minLength: 4)
+                if let k = r.kind, !k.isEmpty {
+                    Text(k).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 10) {
+                Text("Recall " + Self.pct(r.recall))
+                    .foregroundStyle((r.recall ?? 1) < 0.70 && (r.auto_hits + r.misses) >= 4 ? .orange : .primary)
+                Text("Precision " + Self.pct(r.precision))
+                    .foregroundStyle((r.precision ?? 1) < 0.80 && r.false_fires > 0 ? .orange : .primary)
+            }
+            .font(.caption.monospacedDigit())
+            Text("\(r.auto_hits) auto · \(r.misses) missed · \(r.false_fires) false")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private static func pct(_ v: Double?) -> String {
+        guard let v else { return "–" }
+        return "\(Int((v * 100).rounded()))%"
+    }
+
+    private static let isoFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain = ISO8601DateFormatter()
+
+    private static func formatTime(_ raw: String?) -> String? {
+        guard let raw, let dt = isoFrac.date(from: raw) ?? isoPlain.date(from: raw) else { return raw }
+        return dt.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let d = try await API(creds: store.creds).rpc("app_detector_scorecard", json: ["p_days": days])
+            let p = try JSONDecoder().decode(Payload.self, from: d)
+            detectors = p.detectors ?? []
+            flaggedNames = p.flagged ?? []
+            error = nil
+        } catch {
+            self.error = APIError.describe(error)
+        }
     }
 }

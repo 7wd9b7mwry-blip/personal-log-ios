@@ -371,6 +371,7 @@ struct ResumeView: View {
                         row("Your notes", "note.text", "\(notes.count)")
                     }
                 }
+                NavigationLink { ResumeMarketFitPage() } label: { Label("Market fit & skill ROI", systemImage: "scope") }
                 NavigationLink { JobsView() } label: { Label("Job applications (dry run)", systemImage: "briefcase") }
                 NavigationLink { InterviewView() } label: { Label("Interview answers", systemImage: "person.wave.2") }
             }
@@ -1795,5 +1796,194 @@ struct BankNodeView: View {
         }
         .navigationTitle(node.title ?? "Bank entry")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// More > Resume > Market fit & skill ROI (#1588, public.app_market_fit): coverage against real target-company
+/// postings per specialty track, plus the marginal Market-ROI ranker (skills already in your bank to surface first,
+/// and the highest-ROI missing gaps).
+struct ResumeMarketFitPage: View {
+    @EnvironmentObject var store: Store
+    @State private var data: Payload?
+    @State private var loading = false
+    @State private var error: String?
+
+    struct TrackTerm: Decodable, Hashable {
+        var term: String?
+        var n: Int?
+        var share: Double?
+        var status: String?
+    }
+    struct TrackFit: Decodable, Identifiable, Hashable {
+        var track: String
+        var name: String?
+        var postings: Int?
+        var coverage: Double?
+        var prev_coverage: Double?
+        var terms: [TrackTerm]?
+        var id: String { track }
+    }
+    struct CoverageSnapshot: Decodable, Hashable {
+        var postings: Int?
+        var avg_coverage: Double?
+        var ge75: Int?
+        var ge80: Int?
+    }
+    struct ROITerm: Decodable, Hashable {
+        var term: String
+        var share: Double?
+        var postings: Int?
+        var technical: Bool?
+        var delta_ge75: Int?
+        var delta_ge80: Int?
+        var avg_lift_pp: Double?
+    }
+    struct ROI: Decodable, Hashable {
+        var computed_at: String?
+        var baseline: CoverageSnapshot?
+        var combined_top5_bank_top4_gap: CoverageSnapshot?
+        var bank_terms: [ROITerm]?
+        var gap_terms: [ROITerm]?
+    }
+    struct Payload: Decodable {
+        var tracks: [TrackFit]?
+        var roi: ROI?
+    }
+
+    var body: some View {
+        List {
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            if let roi = data?.roi {
+                if let base = roi.baseline {
+                    Section {
+                        LabeledContent("Current resumes") {
+                            Text(Self.snapText(base)).font(.callout.monospacedDigit())
+                        }
+                        if let comb = roi.combined_top5_bank_top4_gap {
+                            LabeledContent("Top 5 bank + top 4 gaps") {
+                                Text(Self.snapText(comb)).font(.callout.monospacedDigit()).foregroundStyle(.green)
+                            }
+                        }
+                    } header: {
+                        Text("Market ROI (\(base.postings ?? 0) postings)")
+                    } footer: {
+                        Text("Counterfactual coverage across deduplicated target postings with ≥ 3 technical terms.")
+                    }
+                }
+                if let bank = roi.bank_terms, !bank.isEmpty {
+                    Section {
+                        ForEach(Array(bank.prefix(8).enumerated()), id: \.offset) { _, t in roiTermRow(t, inBank: true) }
+                    } header: {
+                        Text("Already in your bank — surface first")
+                    } footer: {
+                        Text("Skills evidenced in your knowledge bank that aren't emphasized on your current resumes.")
+                    }
+                }
+                if let gaps = roi.gap_terms, !gaps.isEmpty {
+                    Section {
+                        ForEach(Array(gaps.prefix(10).enumerated()), id: \.offset) { _, t in roiTermRow(t, inBank: false) }
+                    } header: {
+                        Text("Highest-ROI missing gaps")
+                    }
+                }
+            }
+            if let tracks = data?.tracks, !tracks.isEmpty {
+                Section("Coverage by specialty track") {
+                    ForEach(tracks) { tr in
+                        DisclosureGroup {
+                            ForEach(Array((tr.terms ?? []).prefix(12).enumerated()), id: \.offset) { _, tm in
+                                HStack(spacing: 6) {
+                                    Text(tm.term ?? "").font(.caption)
+                                    Spacer()
+                                    if let st = tm.status {
+                                        Pill(text: st, kind: st == "resume" ? .good : st == "bank" ? .info : .warn)
+                                    }
+                                    if let sh = tm.share {
+                                        Text("\(Int((sh * 100).rounded()))%")
+                                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(tr.name ?? tr.track).font(.callout)
+                                    if let n = tr.postings {
+                                        Text("\(n) postings").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if let cov = tr.coverage {
+                                    Text(Self.coverageText(cov, prev: tr.prev_coverage))
+                                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if !loading && error == nil {
+                Text("No market fit data yet.").foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Market fit & ROI")
+        .navigationBarTitleDisplayMode(.inline)
+        .trackScreen("Resume market fit")
+        .refreshable { await load() }
+        .task { await load() }
+        .overlay { if loading && data == nil { ProgressView() } }
+    }
+
+    private func roiTermRow(_ t: ROITerm, inBank: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(t.term).font(.callout.weight(.medium))
+                if t.technical == true { Pill(text: "tech", kind: inBank ? .good : .info) }
+                Spacer()
+                if let lift = t.avg_lift_pp {
+                    Text(String(format: "+%.2f pp", lift))
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(inBank ? .green : .accentColor)
+                }
+            }
+            Text(Self.roiSubline(t)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private static func snapText(_ s: CoverageSnapshot) -> String {
+        let avg = s.avg_coverage.map { String(format: "%.1f%% avg", $0 * 100) } ?? "–"
+        let g75 = s.ge75 ?? 0
+        let g80 = s.ge80 ?? 0
+        return "\(avg) · \(g75) ≥75% · \(g80) ≥80%"
+    }
+
+    private static func coverageText(_ cov: Double, prev: Double?) -> String {
+        let base = String(format: "%.1f%%", cov * 100)
+        guard let prev else { return base }
+        let d = (cov - prev) * 100
+        return abs(d) >= 0.1 ? base + String(format: " (%+.1f)", d) : base
+    }
+
+    private static func roiSubline(_ t: ROITerm) -> String {
+        var bits: [String] = []
+        if let n = t.postings {
+            let pct = t.share.map { " (\(Int(($0 * 100).rounded()))%)" } ?? ""
+            bits.append("\(n) postings\(pct)")
+        }
+        if let d75 = t.delta_ge75, d75 > 0 { bits.append("+\(d75) ≥75% match") }
+        if let d80 = t.delta_ge80, d80 > 0 { bits.append("+\(d80) ≥80%") }
+        return bits.joined(separator: " · ")
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let raw = try await API(creds: store.creds).rpc("app_market_fit")
+            data = try JSONDecoder().decode(Payload.self, from: raw)
+            error = nil
+        } catch {
+            self.error = APIError.describe(error)
+        }
     }
 }

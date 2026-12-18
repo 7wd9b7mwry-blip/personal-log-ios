@@ -138,12 +138,16 @@ struct WorkDigestView: View {
     @State private var d: [String: Any] = [:]
     @State private var error: String?
     @State private var steer: [Int: Int] = [:]
+    @State private var serviceDecision: [String: String] = [:]
+    @State private var busyService: String?
 
     private var shipped: [[String: Any]] { d["shipped"] as? [[String: Any]] ?? [] }
     private var sunset: [[String: Any]] { d["sunset"] as? [[String: Any]] ?? [] }
     private var ideas: [[String: Any]] { d["ideas"] as? [[String: Any]] ?? [] }
     private var spend: [[String: Any]] { d["spend"] as? [[String: Any]] ?? [] }
     private var quota: [AIQuota] { (d["quota"] as? [[String: Any]] ?? []).compactMap { AIQuota($0) } }
+    private var paidSummary: [String: Any]? { d["paid_services"] as? [String: Any] }
+    private var paidServices: [[String: Any]] { paidSummary?["services"] as? [[String: Any]] ?? [] }
 
     var body: some View {
         List {
@@ -184,6 +188,9 @@ struct WorkDigestView: View {
                 ForEach(ideas.indices, id: \.self) { i in ideaRow(ideas[i]) }
             } header: { Text("New ideas worth a look") } footer: {
                 Text("👍 puts an idea ahead in the build shifts; 👎 keeps them off it.")
+            }
+            if !paidServices.isEmpty {
+                paidServicesSection
             }
             Section("Spend this week") {
                 ForEach(spend.indices, id: \.self) { i in
@@ -267,5 +274,119 @@ struct WorkDigestView: View {
             _ = try await API(creds: store.creds).rpc("app_sunset_decide", json: ["p_id": id, "p_decision": decision])
             await load()
         } catch { self.error = APIError.describe(error) }
+    }
+
+    @ViewBuilder private var paidServicesSection: some View {
+        let total = DevRequest.num(paidSummary?["monthly_est_total"]) ?? 0
+        let reviewN = num(paidSummary?["review_count"])
+        let flagged = paidServices.filter { ($0["flag"] as? String ?? "") != "active_ok" }
+        let okList = paidServices.filter { ($0["flag"] as? String ?? "") == "active_ok" }
+        Section {
+            LabeledContent("Tracked subscriptions") {
+                Text(reviewN > 0
+                     ? String(format: "$%.2f/mo · %d to review", total, reviewN)
+                     : String(format: "$%.2f/mo · all active", total))
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(reviewN > 0 ? .orange : .secondary)
+            }
+            ForEach(flagged.indices, id: \.self) { i in paidServiceRow(flagged[i]) }
+            if !okList.isEmpty {
+                DisclosureGroup("Other tracked services (\(okList.count))") {
+                    ForEach(okList.indices, id: \.self) { i in paidServiceRow(okList[i]) }
+                }
+            }
+        } header: {
+            Text("Paid services vs use")
+        } footer: {
+            Text("Charges over the last \(num(paidSummary?["window_days"]) == 0 ? 180 : num(paidSummary?["window_days"])) days matched to your own usage telemetry. Keep snoozes a service for 90 days; Cancel flags it for cancellation.")
+        }
+    }
+
+    @ViewBuilder private func paidServiceRow(_ s: [String: Any]) -> some View {
+        let key = s["key"] as? String ?? ""
+        let label = s["label"] as? String ?? key
+        let flag = s["flag"] as? String ?? "active_ok"
+        let monthly = DevRequest.num(s["monthly_est"]) ?? 0
+        let uses30 = num(s["uses_30d"])
+        let uses90 = num(s["uses_90d"])
+        let unit = s["unit"] as? String ?? "uses"
+        let cpu = DevRequest.num(s["cost_per_use"])
+        let reason = s["reason"] as? String
+        let decision = serviceDecision[key] ?? (s["decision"] as? String)
+        let keepUntil = s["keep_until"] as? String
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(label).font(.callout.weight(.medium))
+                paidFlagPill(flag)
+                Spacer(minLength: 4)
+                Text(monthly > 0 ? String(format: "$%.2f/mo", monthly) : "no charge")
+                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if let reason, !reason.isEmpty {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(paidUsageSummary(uses30: uses30, uses90: uses90, unit: unit, cpu: cpu))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                if let decision, !decision.isEmpty {
+                    let statusText: String = decision == "keep"
+                        ? (keepUntil.map { "Kept until \($0)" } ?? "Kept (90d)")
+                        : "Marked to cancel"
+                    Text(statusText).font(.caption2)
+                        .foregroundStyle(decision == "cancel" ? .red : .green)
+                    Spacer()
+                }
+                if !key.isEmpty {
+                    Button(decision == "keep" ? "Kept" : "Keep") {
+                        Task { await decidePaidService(key, "keep") }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(decision == "keep" ? .green : nil)
+                    .disabled(busyService == key)
+                    Button(decision == "cancel" ? "Cancel ✓" : "Cancel") {
+                        Task { await decidePaidService(key, "cancel") }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.red)
+                    .disabled(busyService == key)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func paidUsageSummary(uses30: Int, uses90: Int, unit: String, cpu: Double?) -> String {
+        var bits = ["\(uses30) \(unit) (30d)", "\(uses90) (90d)"]
+        if let cpu {
+            let singular = unit.hasSuffix("s") ? String(unit.dropLast()) : unit
+            bits.append(String(format: "$%.2f/%@", cpu, singular))
+        }
+        return bits.joined(separator: " · ")
+    }
+
+    @ViewBuilder private func paidFlagPill(_ flag: String) -> some View {
+        switch flag {
+        case "review_cancel": Pill(text: "review", kind: .warn)
+        case "usage_without_charge": Pill(text: "check billing", kind: .warn)
+        case "unmapped": Pill(text: "unmapped", kind: .info)
+        default: Pill(text: "active", kind: .good)
+        }
+    }
+
+    private func decidePaidService(_ key: String, _ decision: String) async {
+        serviceDecision[key] = decision
+        busyService = key
+        defer { busyService = nil }
+        do {
+            _ = try await API(creds: store.creds).rpc("app_paid_service_decide",
+                                                      json: ["p_key": key, "p_decision": decision])
+            await load()
+        } catch {
+            serviceDecision.removeValue(forKey: key)
+            self.error = APIError.describe(error)
+        }
     }
 }

@@ -98,6 +98,7 @@ enum SupplementProducts {
 struct SupplementProductsView: View {
     @EnvironmentObject var store: Store
     @State private var data = SupplementProducts.Payload()
+    @State private var audit: SupplementStackAudit?
     @State private var loaded = false
     @State private var error: String?
     @State private var describe = false
@@ -105,6 +106,25 @@ struct SupplementProductsView: View {
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            if let audit, audit.hasFindings {
+                Section {
+                    NavigationLink { SupplementStackAuditView(audit: audit) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Label("Stack audit", systemImage: "exclamationmark.shield")
+                                    .font(.headline)
+                                if audit.issueCount > 0 {
+                                    Pill(text: "\(audit.issueCount) flagged", kind: .warn)
+                                }
+                            }
+                            if let h = audit.summary?.headline, !h.isEmpty {
+                                Text(h).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
             ForEach(groups, id: \.0) { g in
                 Section(g.0) {
                     ForEach(Array(g.1.enumerated()), id: \.offset) { _, p in
@@ -180,6 +200,10 @@ struct SupplementProductsView: View {
 
     private func load() async {
         do { data = try await SupplementProducts.load(store.creds); error = nil } catch { self.error = APIError.describe(error) }
+        if let raw = try? await API(creds: store.creds).rpc("app_supplement_stack_audit"),
+           let decoded = try? JSONDecoder().decode(SupplementStackAudit.self, from: raw) {
+            audit = decoded
+        }
         loaded = true
     }
 }
@@ -598,5 +622,233 @@ struct SupplementProductSection: View {
                 (p["ingredients"] as? [[String: Any]] ?? []).first { $0["key"] as? String == key }.map { (p, $0) }
             }
         }
+    }
+}
+
+// MARK: - Supplement stack audit (#1585, public.app_supplement_stack_audit)
+
+struct SupplementStackAudit: Decodable, Hashable {
+    struct Summary: Decodable, Hashable {
+        var headline: String?
+        var n_ul_nih: Int?
+        var n_ul_efsa: Int?
+        var n_timing_conflicts: Int?
+        var n_lab_gaps: Int?
+        var n_probiotic_products: Int?
+        var n_duplicate_ingredients: Int?
+        var active_products: Int?
+        var priced_products: Int?
+        var known_monthly_usd: Double?
+        var highlights: [String]?
+    }
+    struct SourceProduct: Decodable, Hashable {
+        var product_id: Int?
+        var product: String?
+        var amount: Double?
+        var unit: String?
+        var with_event: String?
+        var monthly_usd: Double?
+    }
+    struct ULBreach: Decodable, Hashable {
+        var nutrient: String?
+        var unit: String?
+        var severity: String?
+        var total_daily: Double?
+        var supplement_daily: Double?
+        var nih_ul: Double?
+        var efsa_ul: Double?
+        var pct_of_limit: Double?
+        var action: String?
+        var products: [SourceProduct]?
+    }
+    struct LabGap: Decodable, Hashable {
+        var lab: String?
+        var flag: String?
+        var value: Double?
+        var unit: String?
+        var ref_low: Double?
+        var ref_high: Double?
+        var product: String?
+        var with_event: String?
+        var last_logged: String?
+        var days_since_logged: Int?
+        var action: String?
+    }
+    struct TimingConflict: Decodable, Hashable {
+        var kind: String?
+        var severity: String?
+        var with_event: String?
+        var action: String?
+        var n_products: Int?
+        var products: [String]?
+    }
+    struct ProbioticOverlap: Decodable, Hashable {
+        var n_products: Int?
+        var known_monthly_usd: Double?
+        var action: String?
+        var products: [SourceProduct]?
+    }
+    struct DuplicateIngredient: Decodable, Hashable {
+        var key: String?
+        var unit: String?
+        var n_products: Int?
+        var max_day_total: Double?
+        var min_monthly_usd: Double?
+        var products: [SourceProduct]?
+    }
+
+    var computed_at: String?
+    var summary: Summary?
+    var ul_breaches: [ULBreach]?
+    var lab_gaps: [LabGap]?
+    var timing_conflicts: [TimingConflict]?
+    var probiotic_overlap: ProbioticOverlap?
+    var duplicate_ingredients: [DuplicateIngredient]?
+
+    var issueCount: Int {
+        (ul_breaches?.count ?? 0) + (lab_gaps?.count ?? 0) + (timing_conflicts?.count ?? 0)
+    }
+
+    var hasFindings: Bool {
+        summary?.headline != nil || issueCount > 0 || (probiotic_overlap?.n_products ?? 0) > 1
+    }
+}
+
+struct SupplementStackAuditView: View {
+    let audit: SupplementStackAudit
+
+    var body: some View {
+        List {
+            if let s = audit.summary {
+                Section("Summary") {
+                    if let h = s.headline, !h.isEmpty {
+                        Text(h).font(.callout)
+                    }
+                    if let usd = s.known_monthly_usd {
+                        LabeledContent("Active stack cost",
+                                       value: String(format: "$%.0f/mo (%d/%d priced)",
+                                                     usd, s.priced_products ?? 0, s.active_products ?? 0))
+                    }
+                }
+            }
+            if let uls = audit.ul_breaches, !uls.isEmpty {
+                Section("Upper-limit breaches") {
+                    ForEach(Array(uls.enumerated()), id: \.offset) { _, b in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(Self.prettyKey(b.nutrient)).font(.callout.weight(.medium))
+                                Pill(text: (b.severity ?? "ul").uppercased(), kind: .warn)
+                                Spacer()
+                                if let pct = b.pct_of_limit {
+                                    Text("\(Int(pct.rounded()))% of UL")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.orange)
+                                }
+                            }
+                            if let a = b.action, !a.isEmpty {
+                                Text(a).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let ps = b.products, !ps.isEmpty {
+                                Text(ps.map { Self.sourceLine($0, fallbackUnit: b.unit) }.joined(separator: " · "))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            if let gaps = audit.lab_gaps, !gaps.isEmpty {
+                Section("Lab adherence gaps") {
+                    ForEach(Array(gaps.enumerated()), id: \.offset) { _, g in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(g.lab ?? "Lab").font(.callout.weight(.medium))
+                                if let f = g.flag, !f.isEmpty { Pill(text: f, kind: .warn) }
+                                Spacer()
+                                if let v = g.value {
+                                    Text("\(SupplementProducts.fmt(v)) \(g.unit ?? "")")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            }
+                            if let a = g.action, !a.isEmpty {
+                                Text(a).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            if let conflicts = audit.timing_conflicts, !conflicts.isEmpty {
+                Section("Timing & absorption conflicts") {
+                    ForEach(Array(conflicts.enumerated()), id: \.offset) { _, c in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(c.with_event ?? Self.prettyKey(c.kind)).font(.callout.weight(.medium))
+                                if let sev = c.severity, !sev.isEmpty {
+                                    Pill(text: sev, kind: sev == "high" ? .warn : .info)
+                                }
+                            }
+                            if let a = c.action, !a.isEmpty {
+                                Text(a).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let ps = c.products, !ps.isEmpty {
+                                Text(ps.joined(separator: ", ")).font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            if let prob = audit.probiotic_overlap, (prob.n_products ?? 0) > 1 {
+                Section("Overlapping probiotics") {
+                    if let a = prob.action, !a.isEmpty {
+                        Text(a).font(.callout)
+                    }
+                    ForEach(Array((prob.products ?? []).enumerated()), id: \.offset) { _, p in
+                        LabeledContent(p.product ?? "") {
+                            if let m = p.monthly_usd {
+                                Text(String(format: "$%.0f/mo", m)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+            if let dups = audit.duplicate_ingredients, !dups.isEmpty {
+                Section("Duplicate ingredients (\(dups.count))") {
+                    DisclosureGroup("Show duplicates across products") {
+                        ForEach(Array(dups.enumerated()), id: \.offset) { _, d in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(Self.prettyKey(d.key)).font(.caption.weight(.medium))
+                                    Spacer()
+                                    Text("\(d.n_products ?? 0) products")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                if let ps = d.products, !ps.isEmpty {
+                                    Text(ps.compactMap(\.product).joined(separator: " · "))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Stack audit")
+        .navigationBarTitleDisplayMode(.inline)
+        .trackScreen("Supplement stack audit")
+    }
+
+    private static func prettyKey(_ raw: String?) -> String {
+        let s = (raw ?? "").replacingOccurrences(of: "supplement_", with: "").replacingOccurrences(of: "_", with: " ")
+        return s.isEmpty ? "Ingredient" : s.prefix(1).uppercased() + s.dropFirst()
+    }
+
+    private static func sourceLine(_ p: SupplementStackAudit.SourceProduct, fallbackUnit: String?) -> String {
+        let name = p.product ?? ""
+        if let amt = p.amount {
+            return "\(name) (\(SupplementProducts.fmt(amt)) \(p.unit ?? fallbackUnit ?? ""))"
+        }
+        return name
     }
 }

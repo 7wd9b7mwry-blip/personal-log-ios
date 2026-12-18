@@ -55,7 +55,7 @@ enum APIError: LocalizedError {
     /// on Tasks) said nothing useful; the code and message stay at the end for reporting.
     static func friendly(_ code: Int, _ body: String) -> String {
         let j = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
-        let msg = (j?["message"] as? String) ?? String(body.prefix(200))
+        let msg = (j?["message"] as? String) ?? (j?["error"] as? String) ?? String(body.prefix(200))
         let pg = j?["code"] as? String ?? ""
         if pg == "57014" || msg.contains("statement timeout") {
             return "The database was too slow to answer. Pull down to try again."
