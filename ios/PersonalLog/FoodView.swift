@@ -209,12 +209,15 @@ struct RecipeSheet: View {
     @Environment(\.openURL) private var openURL
     let name: String
     var startServings = 1.0
+    @State private var activeName = ""
     @State private var servings = 1.0
+
+    private var currentName: String { activeName.isEmpty ? name : activeName }
 
     var body: some View { sheetBody.undoToast() }   // a recipe deleted in here: its Undo over this sheet
 
     @ViewBuilder private var sheetBody: some View {
-        let recipe = store.recipes.recipes[name]
+        let recipe = store.recipes.recipes[currentName]
         OwnStack {
             Form {
                 Section(recipe?.prompt ?? "How many?") {
@@ -223,24 +226,28 @@ struct RecipeSheet: View {
                             .font(.title3.monospacedDigit())
                     }
                 }
+                caffeineGuardSection
                 Section { preview }
                 if let h = recipe?.health_score { FoodHealthSection(health: h, servings: servings) }
                 Section("Logs") {
                     ForEach(Array((recipe?.items ?? []).enumerated()), id: \.offset) { _, it in
                         line(it)
                     }
-                    NavigationLink("Edit recipe") { RecipeEditView(name: name) }
+                    NavigationLink("Edit recipe") { RecipeEditView(name: currentName) }
                 }
                 Section { TimeBar() }
             }
-            .navigationTitle(name)
+            .navigationTitle(currentName)
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { servings = startServings }
+            .onAppear {
+                activeName = name
+                servings = startServings
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Log") {
-                        let url = store.logRecipe(name, servings: servings)
+                        let url = store.logRecipe(currentName, servings: servings)
                         dismiss()
                         if let url { openURL(url) }
                     }
@@ -249,10 +256,56 @@ struct RecipeSheet: View {
         }
     }
 
+    /// #1720: Non-blocking evening caffeine cutoff warning + 1-tap caffeine-free swap when logging >= 15 mg after 3:30 PM.
+    @ViewBuilder
+    private var caffeineGuardSection: some View {
+        let mg = store.recipeCaffeineMg(currentName, servings: servings)
+        let at = store.backdate ?? Date()
+        let cal = Calendar.current
+        let hour = cal.component(.hour, from: at)
+        let minute = cal.component(.minute, from: at)
+        let isEvening = hour > 15 || (hour == 15 && minute >= 30) || hour < 4
+        if mg >= 15, isEvening {
+            let hToBed: Double = {
+                if hour < 4 { return 0 }
+                var comps = cal.dateComponents([.year, .month, .day], from: at)
+                comps.hour = 23; comps.minute = 30
+                let b = cal.date(from: comps) ?? at.addingTimeInterval(4 * 3600)
+                return max(0, b.timeIntervalSince(at) / 3600)
+            }()
+            let remAtBed = mg * pow(0.5, hToBed / 5.0)
+            let swap = store.caffeineFreeSwap(for: currentName)
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Evening caffeine: +\(Int(mg.rounded())) mg", systemImage: "moon.zzz.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.orange)
+                    Text("Leaves ~\(Int(remAtBed.rounded())) mg active at ~11:30 PM (5 h half-life; your sleep cutoff is 50 mg at bed).")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let swap {
+                        Button {
+                            activeName = swap
+                            servings = 1
+                        } label: {
+                            Label("Swap to \(swap) (0 mg)", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .controlSize(.small)
+                    } else if currentName.lowercased().contains("coke") {
+                        Text("Tip: swap for Caffeine-Free Coke Zero or sparkling water (0 mg).")
+                            .font(.caption).foregroundStyle(.green)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
     /// Today's calories with this log against the goal, before logging it.
     @ViewBuilder
     private var preview: some View {
-        let add = store.recipeEnergy(name, servings: servings)
+        let add = store.recipeEnergy(currentName, servings: servings)
         let now = (store.foodDay?.totals["energy"] ?? 0) + store.pendingFoodEnergy
         let after = now + add
         VStack(alignment: .leading, spacing: 6) {

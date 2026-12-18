@@ -366,8 +366,60 @@ struct MedsCurveCard: View {
                 .frame(height: big ? nil : 170)
             }
             .padding(.top, 6)
+            if let caff = d.meds.first(where: { $0.key == "caffeine" }) {
+                caffeineSwapNote(caff)
+            }
             Text(sources).font(.system(size: 11)).foregroundStyle(Theme.muted).padding(.top, 6)
         }
+    }
+
+    /// #1720: Live bedtime caffeine cutoff + evening Zero-Coke (+34 mg) what-if using the 5 h half-life curve.
+    @ViewBuilder
+    private func caffeineSwapNote(_ caff: TodayCurves.Drug) -> some View {
+        let halfLife = caff.halfLife > 0 ? caff.halfLife : 5.0
+        let cutoff = caff.threshold ?? 50.0
+        let cal = Calendar.current
+        let hour = cal.component(.hour, from: d.now)
+        let minute = cal.component(.minute, from: d.now)
+        let hoursToBed: Double = {
+            if let b = d.bed, b > d.now { return b.timeIntervalSince(d.now) / 3600 }
+            if hour < 4 { return 0 }
+            var comps = cal.dateComponents([.year, .month, .day], from: d.now)
+            comps.hour = 23; comps.minute = 30
+            let b = cal.date(from: comps) ?? d.now.addingTimeInterval(4 * 3600)
+            return max(0, b.timeIntervalSince(d.now) / 3600)
+        }()
+        let projectedAtBed = caff.atBed ?? ((caff.now ?? 0) * pow(0.5, hoursToBed / halfLife))
+        let cokeAddAtBed = 34.0 * pow(0.5, hoursToBed / halfLife)
+        let afterCoke = projectedAtBed + cokeAddAtBed
+        let pastCutoffHour = hour > 15 || (hour == 15 && minute >= 30) || hour < 4
+        let warn = projectedAtBed >= cutoff || afterCoke >= cutoff || pastCutoffHour
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: warn ? "moon.zzz.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(warn ? .orange : .green)
+                Text(projectedAtBed >= cutoff
+                     ? "Projected \(Int(projectedAtBed.rounded())) mg at bed (over \(Int(cutoff)) mg cutoff)"
+                     : "On track: ~\(Int(projectedAtBed.rounded())) mg at bed (under \(Int(cutoff)) mg cutoff)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(warn ? .orange : .green)
+            }
+            if hoursToBed <= 10 {
+                Text("Evening swap: +1 Coke Zero now (34 mg) adds ~\(Int(cokeAddAtBed.rounded())) mg at bed (→ ~\(Int(afterCoke.rounded())) mg). Caffeine-Free Coke Zero or water adds 0 mg.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.muted)
+            } else {
+                Text("Pre-cutoff window: 4:00 PM is the evening caffeine cutoff (~34 mg Coke Zero after 4 PM still carries ~12–24 mg at bedtime).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background((warn ? Color.orange : Color.green).opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .padding(.top, 8)
     }
 }
 

@@ -4,8 +4,10 @@ import SwiftUI
 /// it). Postings added by link are read from their ATS on the PC (scripts/job_apply.py), every question is matched to
 /// the application-question bank and drafted from the resume bank; questions it hasn't seen wait here for one answer,
 /// reused on every later form. A complete draft waits for one tap: Approve (frozen answers + what a submission would send,
-/// still not sent: phone request #59) or Not applying. Also the job-board assessment (captcha, account walls). RPCs:
-/// public.app_jobs, app_job_answer, app_job_add, app_job_decide.
+/// still not sent: phone request #59) or Not applying. Also shows top Boston/Remote market matches from
+/// public.app_job_digest with 1-tap dry-run prep (#1588: app_job_digest_prep when posting id is present, else
+/// app_job_add) and the job-board assessment (captcha, account walls). RPCs: public.app_jobs, app_job_digest,
+/// app_job_digest_prep, app_job_answer, app_job_add, app_job_decide.
 @MainActor
 final class JobsModel: ObservableObject {
     struct Question: Identifiable { let id: Int; let question: String; let category: String; let mode: String
@@ -14,6 +16,39 @@ final class JobsModel: ObservableObject {
     struct Posting: Identifiable { let id: Int; let company: String; let title: String; let ats: String; let status: String
                                    let note: String?; let url: String; let answers: [Answer]; let captcha: [String]
                                    let preview: Preview? }
+    /// #1588: Top Boston/US-Remote market posting from public.app_job_digest.
+    struct DigestPosting: Identifiable {
+        let marketId: Int?
+        let company: String
+        let title: String
+        let location: String
+        let url: String
+        let track: String
+        let fit: Double
+        let terms: Int
+        let gaps: [String]
+        let isNew: Bool
+        var id: String { marketId.map { "mp-\($0)" } ?? url }
+    }
+    /// #1588: Instant dry-run prep output from public.app_job_digest_prep.
+    struct PrepResult: Identifiable, Hashable {
+        struct Q: Identifiable, Hashable { let id: Int; let category: String; let question: String; let termHits: Int }
+        struct G: Identifiable, Hashable { let id: Int; let story: String; let prompt: String; let termHits: Int }
+        let jobPostingId: Int
+        let created: Bool
+        let company: String
+        let title: String
+        let location: String
+        let url: String
+        let track: String
+        let fit: Double?
+        let matched: [String]
+        let bank: [String]
+        let gaps: [String]
+        let questions: [Q]
+        let openGaps: [G]
+        var id: Int { jobPostingId }
+    }
     /// what a submission of an approved posting would send (dry run: nothing is sent)
     struct Preview { let route: String; let fields: Int; let files: [String]; let blockers: [String] }
     struct Board: Identifiable { let key: String; let name: String; let difficulty: String; let account: Bool?
@@ -22,10 +57,13 @@ final class JobsModel: ObservableObject {
     @Published var questions: [Question] = []
     @Published var answered: [Question] = []
     @Published var postings: [Posting] = []
+    @Published var digest: [DigestPosting] = []
     @Published var boards: [Board] = []
+    @Published var preppingId: String?
     @Published var error: String?
 
     private static func num(_ v: Any?) -> Int? { (v as? NSNumber)?.intValue ?? (v as? String).flatMap { Int($0) } }
+    private static func dbl(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap { Double($0) } }
 
     private static func question(_ o: [String: Any]) -> Question? {
         guard let id = num(o["id"]), let q = o["question"] as? String else { return nil }
@@ -75,9 +113,80 @@ final class JobsModel: ObservableObject {
                              notes: b["notes"] as? String ?? "", probe: Self.probeText(b["probe"] as? [String: Any]))
             }
             error = nil
+            await loadDigest(creds)
         } catch {
             self.error = APIError.describe(error)
         }
+    }
+
+    func loadDigest(_ creds: Credentials) async {
+        do {
+            let d = try await API(creds: creds).rpc("app_job_digest", json: ["p_limit": 15])
+            let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            digest = (o["postings"] as? [[String: Any]] ?? []).compactMap { p in
+                guard let title = p["title"] as? String, let url = p["url"] as? String else { return nil }
+                return DigestPosting(
+                    marketId: Self.num(p["id"]),
+                    company: p["company"] as? String ?? "",
+                    title: title,
+                    location: p["location"] as? String ?? "",
+                    url: url,
+                    track: p["track"] as? String ?? "general",
+                    fit: Self.dbl(p["fit"]) ?? 0,
+                    terms: Self.num(p["terms"]) ?? 0,
+                    gaps: p["gaps"] as? [String] ?? [],
+                    isNew: p["new"] as? Bool ?? false
+                )
+            }
+        } catch {
+            // Keep existing jobs screen usable even if digest fails to load
+        }
+    }
+
+    enum PrepOutcome { case prepped(PrepResult), queued, failed }
+
+    /// 1-tap dry-run prep (#1588): calls app_job_digest_prep when market_posting_id is present (returning instant
+    /// matched/bank/gap terms + interview prep), else queues via app_job_add(url).
+    func prep(_ p: DigestPosting, _ creds: Credentials) async -> PrepOutcome {
+        preppingId = p.id
+        defer { preppingId = nil }
+        if let mid = p.marketId {
+            do {
+                let d = try await API(creds: creds).rpc("app_job_digest_prep", json: ["p_market_posting_id": mid])
+                let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+                let qs = (o["questions"] as? [[String: Any]] ?? []).compactMap { q -> PrepResult.Q? in
+                    guard let qid = Self.num(q["id"]), let qt = q["question"] as? String else { return nil }
+                    return PrepResult.Q(id: qid, category: q["category"] as? String ?? "", question: qt,
+                                        termHits: Self.num(q["term_hits"]) ?? 0)
+                }
+                let gs = (o["open_gaps"] as? [[String: Any]] ?? []).compactMap { g -> PrepResult.G? in
+                    guard let gid = Self.num(g["id"]), let pr = g["prompt"] as? String else { return nil }
+                    return PrepResult.G(id: gid, story: g["story"] as? String ?? "Story", prompt: pr,
+                                        termHits: Self.num(g["term_hits"]) ?? 0)
+                }
+                let res = PrepResult(
+                    jobPostingId: Self.num(o["job_posting_id"]) ?? mid,
+                    created: o["created"] as? Bool ?? false,
+                    company: o["company"] as? String ?? p.company,
+                    title: o["title"] as? String ?? p.title,
+                    location: o["location"] as? String ?? p.location,
+                    url: o["url"] as? String ?? p.url,
+                    track: o["track"] as? String ?? p.track,
+                    fit: Self.dbl(o["fit"]),
+                    matched: o["matched"] as? [String] ?? [],
+                    bank: o["bank"] as? [String] ?? [],
+                    gaps: o["gaps"] as? [String] ?? [],
+                    questions: qs,
+                    openGaps: gs
+                )
+                await load(creds)
+                return .prepped(res)
+            } catch {
+                self.error = APIError.describe(error)
+                return .failed
+            }
+        }
+        return await call("app_job_add", ["url": p.url], creds) ? .queued : .failed
     }
 
     func call(_ name: String, _ p: [String: Any], _ creds: Credentials) async -> Bool {
@@ -97,6 +206,8 @@ struct JobsView: View {
     @StateObject private var model = JobsModel()
     @State private var answering: JobsModel.Question?
     @State private var addingLink = false
+    @State private var prepResult: JobsModel.PrepResult?
+    @State private var queuedUrls: Set<String> = []
 
     var body: some View {
         List {
@@ -119,6 +230,67 @@ struct JobsView: View {
                     }
                 } header: { Text("Questions to answer (\(model.questions.count))") } footer: {
                     Text("Answer once; every later form asking the same thing (any wording) reuses it. \"Write per job\" questions take guidance the AI follows for each company.")
+                }
+            }
+            if !model.digest.isEmpty {
+                Section {
+                    ForEach(model.digest) { p in
+                        let inQueue = queuedUrls.contains(p.url) || model.postings.contains { $0.url == p.url }
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(p.title).font(.subheadline.bold()).lineLimit(2)
+                                Spacer()
+                                Text("\(Int((p.fit * 100).rounded()))%")
+                                    .font(.caption.bold().monospacedDigit())
+                                    .foregroundStyle(p.fit >= 0.7 ? .green : p.fit >= 0.5 ? .orange : .secondary)
+                            }
+                            HStack(spacing: 6) {
+                                Text("\(p.company.capitalized) · \(p.track)").font(.caption).foregroundStyle(.secondary)
+                                if p.isNew {
+                                    Text("New").font(.caption2.bold())
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(Color.blue.opacity(0.15)).foregroundStyle(.blue).clipShape(Capsule())
+                                }
+                            }
+                            if !p.location.isEmpty {
+                                Text(p.location).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            if !p.gaps.isEmpty {
+                                Text("Gaps: " + p.gaps.prefix(4).joined(separator: ", "))
+                                    .font(.caption2).foregroundStyle(.orange).lineLimit(2)
+                            }
+                            HStack(spacing: 12) {
+                                Button {
+                                    queuedUrls.insert(p.url)
+                                    Task {
+                                        switch await model.prep(p, store.creds) {
+                                        case .prepped(let res): prepResult = res
+                                        case .queued: break
+                                        case .failed: queuedUrls.remove(p.url)
+                                        }
+                                    }
+                                } label: {
+                                    if model.preppingId == p.id {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Label(inQueue ? (p.marketId != nil ? "View prep" : "Queued") : "Prep dry run",
+                                              systemImage: inQueue ? "checkmark.circle" : "doc.text.magnifyingglass")
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(model.preppingId != nil || (inQueue && p.marketId == nil))
+                                if let u = URL(string: p.url) {
+                                    Link("Open", destination: u).font(.caption)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("Top matching postings (\(model.digest.count))")
+                } footer: {
+                    Text("Boston & US-Remote roles scored against your resume tracks. Prep creates a dry-run draft and never submits.")
                 }
             }
             if !model.postings.isEmpty {
@@ -174,6 +346,8 @@ struct JobsView: View {
             }
         }
         .navigationTitle("Job applications")
+        .trackScreen("Job applications")
+        .navigationDestination(item: $prepResult) { res in JobDigestPrepPage(result: res) }
         .refreshable { await model.load(store.creds) }
         .task { await model.load(store.creds) }
         .sheet(item: $answering) { q in
@@ -257,4 +431,76 @@ struct JobsView: View {
 extension JobsModel.Question: Hashable {
     static func == (a: Self, b: Self) -> Bool { a.id == b.id }
     func hash(into h: inout Hasher) { h.combine(id) }
+}
+
+/// #1588: Dry-run tailoring & interview prep breakdown returned by public.app_job_digest_prep.
+struct JobDigestPrepPage: View {
+    let result: JobsModel.PrepResult
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(result.title).font(.headline)
+                    Text("\(result.company.capitalized) · \(result.track) track"
+                         + (result.fit.map { " · \(Int(($0 * 100).rounded()))% fit" } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !result.location.isEmpty {
+                        Text(result.location).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Label(result.created ? "Dry-run draft created (nothing submitted)" : "Existing dry-run draft updated (nothing submitted)",
+                          systemImage: "lock.shield")
+                        .font(.caption).foregroundStyle(.orange)
+                        .padding(.top, 2)
+                }
+                if let u = URL(string: result.url) { Link("Open posting", destination: u).font(.caption) }
+            }
+            if !result.matched.isEmpty || !result.bank.isEmpty || !result.gaps.isEmpty {
+                Section("Skill match") {
+                    if !result.matched.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("On resume (\(result.matched.count))").font(.caption.bold()).foregroundStyle(.green)
+                            Text(result.matched.joined(separator: ", ")).font(.caption)
+                        }
+                    }
+                    if !result.bank.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("In your bank — surface first (\(result.bank.count))").font(.caption.bold()).foregroundStyle(.blue)
+                            Text(result.bank.joined(separator: ", ")).font(.caption)
+                        }
+                    }
+                    if !result.gaps.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Missing gaps (\(result.gaps.count))").font(.caption.bold()).foregroundStyle(.orange)
+                            Text(result.gaps.joined(separator: ", ")).font(.caption)
+                        }
+                    }
+                }
+            }
+            if !result.questions.isEmpty {
+                Section("Relevant interview questions (\(result.questions.count))") {
+                    ForEach(result.questions) { q in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(q.question).font(.subheadline)
+                            Text("\(q.category.capitalized)" + (q.termHits > 0 ? " · \(q.termHits) matched term\(q.termHits == 1 ? "" : "s")" : ""))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if !result.openGaps.isEmpty {
+                Section("Open interview gaps to fill (\(result.openGaps.count))") {
+                    ForEach(result.openGaps) { g in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(g.story).font(.caption.bold()).foregroundStyle(.blue)
+                            Text(g.prompt).font(.caption)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Dry-run prep")
+        .navigationBarTitleDisplayMode(.inline)
+        .trackScreen("Job digest prep")
+    }
 }

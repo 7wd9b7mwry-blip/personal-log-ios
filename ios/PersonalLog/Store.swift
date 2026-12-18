@@ -577,6 +577,33 @@ final class Store: ObservableObject {
         }
     }
 
+    /// #1720: A recipe's caffeine in mg for so many servings, from its foods (`per_g["caffeine"]`) and habit markers.
+    func recipeCaffeineMg(_ name: String, servings: Double) -> Double {
+        (recipes.recipes[name]?.items ?? []).reduce(0) { s, it in
+            if it.kind == "food", let g = it.grams, let c = it.per_g?["caffeine"], c > 0 {
+                return s + c * g * (it.count ?? 1) * servings
+            }
+            if it.kind == "habit", let p = it.prefix?.lowercased(), p.contains("caffeine"), let v = it.value, v > 0 {
+                return s + v * servings
+            }
+            return s
+        }
+    }
+
+    /// #1720: Caffeine-free recipe swap suggestion from the user's own recipe catalog when logging late caffeine.
+    func caffeineFreeSwap(for name: String) -> String? {
+        let lower = name.lowercased()
+        let candidates: [String]
+        if lower.contains("preworkout") {
+            candidates = ["Preworkout (No Caffeine)", "12oz Water"]
+        } else if lower.contains("coke") || lower.contains("cola") {
+            candidates = ["Caffeine-Free Coke Zero", "Coke Zero (Caffeine Free)", "12oz Water"]
+        } else {
+            candidates = ["12oz Water"]
+        }
+        return candidates.first { $0 != name && recipes.recipes[$0] != nil && recipeCaffeineMg($0, servings: 1) < 1 }
+    }
+
     /// Sends the queued food logs, oldest first; a log the server refuses (a recipe gone) is dropped with a message.
     func flushFood() async {
         guard !foodFlushing, !foodLogs.isEmpty, creds.isComplete else { return }
