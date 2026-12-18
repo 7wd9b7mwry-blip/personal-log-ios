@@ -157,6 +157,7 @@ struct LabResultsView: View {
     @State private var error: String?
     @State private var search = ""
     @State private var adding = false
+    @State private var askingAI = false   // add a whole lab report PDF / photo via AI (#1355 part 2)
     @State private var missing: [MissingDraw] = []   // lab bills with no newer draw in the app (#1355 part 3)
 
     /// A Quest / Labcorp charge after the newest draw we have: the report is probably missing (app_labs_missing_draw).
@@ -173,11 +174,11 @@ struct LabResultsView: View {
             if !missing.isEmpty {
                 Section {
                     ForEach(missing) { m in
-                        Button { adding = true } label: {
+                        Button { askingAI = true } label: {
                             Label(m.text, systemImage: "doc.badge.plus").foregroundStyle(Color.primary)
                         }
                     }
-                } footer: { Text("A lab bill with no draw after it in the app. Tap to add the report.") }
+                } footer: { Text("A lab bill with no draw after it in the app. Tap to attach the report PDF or photo.") }
             }
             if let d = data {
                 let q = search.trimmingCharacters(in: .whitespaces).lowercased()
@@ -227,9 +228,17 @@ struct LabResultsView: View {
         .searchable(text: $search, prompt: "Test or panel (eGFR, lipids…)")
         .navigationTitle("Lab results")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button { adding = true } label: { Image(systemName: "plus") } }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { askingAI = true } label: { Image(systemName: "sparkles") }
+                Button { adding = true } label: { Image(systemName: "plus") }
+            }
+        }
         .refreshable { await load() }
         .task { await load() }
+        .sheet(isPresented: $askingAI) {
+            AskAIView(kind: "labs") { await load() }
+        }
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) {
             LabResultEditView(point: nil, test: nil, all: data)
         }

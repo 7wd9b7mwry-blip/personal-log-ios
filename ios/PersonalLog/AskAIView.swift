@@ -35,7 +35,7 @@ struct AITask: Identifiable, Hashable {
 struct AskAIView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    let kind: String   // food | chore | event | workout | search | supplement
+    let kind: String   // food | chore | event | workout | search | supplement | labs
     var onDone: () async -> Void = {}
     @State private var text = ""
     @State private var tasks: [AITask] = []
@@ -55,6 +55,7 @@ struct AskAIView: View {
         case "workout": return "e.g. Same as last Tuesday but chest press 5 lb heavier, skipped pull ups"
         case "search": return "e.g. A standing desk under $500, sturdy at full height, quiet motor"
         case "supplement": return "e.g. Switched to Thorne magnesium, 2 caps at night; stopped the fish oil; vitamin D now 2 a day"
+        case "labs": return "e.g. Blood panel report (attach PDF or photo)"
         default: return "e.g. Laundry every Sunday afternoon, shower only after garbage"
         }
     }
@@ -65,13 +66,14 @@ struct AskAIView: View {
         case "workout": return "Claude reads your past Hevy workouts and drafts this one with Hevy's exercises (\"same as last Tuesday's but bench 5 lb heavier and skipped dips\", \"ran 3 miles this morning in 27 min\"). The draft opens for you to check what it guessed; nothing goes to Hevy until you send it."
         case "search": return "Claude sets up a search from what you describe: the brief, where to look, the budget and the criteria it ranks by (AI-scored rubrics, numbers like price, T + walking time), weighted by what you stress, looking up online what matters for that kind of thing. It changes a search you name too (\"Apartment: add a criterion for a gym in the building\"). Its first run starts within ~10 minutes."
         case "supplement": return "Describe what changed in the supplements you take, as many products as you like: new ones (name, brand, link, how many a day, morning or night), switches (\"switched the magnesium to Pure Encapsulations\": the old one stops that day), ones you stopped or started again, and new amounts (\"vitamin D 2 a day from Monday\"). New labels are read online (or from a photo) on the PC. The Log tab's AI takes these too."
+        case "labs": return "Attach a lab report PDF or photo: Claude reads every test on the report, matches existing test names, skips duplicates, and sends any unit mismatch or unclear row for review."
         case "event": return "Claude logs what you tell it with the Log tab's buttons: things taken, amounts, symptoms, the kind of day, and sessions (\"TV 8 to 10pm\", \"started work at 9\", \"stopped gaming\"). It fixes ones logged wrong too (\"the vitamin D was at 8, not 9\", \"I didn't have creatine today\"). Food and drink go to the food log (\"oatmeal at 8, a Chipotle bowl for lunch\"), new foods looked up online; a photo of a food or its label works too. Supplement product changes (\"switched to Thorne magnesium, 2 a day\") go to My supplement products."
         default: return "Claude adds or changes chores, with when, where, how long and what goes first. It checks chores off too (\"took out the garbage at 3pm\") and takes back ones checked off by mistake."
         }
     }
 
     /// the kinds a photo goes with (app_ai_ask); a file goes with every kind
-    private var photos: Bool { kind == "food" || kind == "event" || kind == "supplement" }
+    private var photos: Bool { kind == "food" || kind == "event" || kind == "supplement" || kind == "labs" }
 
     var body: some View {
         OwnStack {
@@ -87,7 +89,7 @@ struct AskAIView: View {
                             Spacer()
                             PhotosPicker(selection: $pick, matching: .images) { Label("Photo", systemImage: "photo") }
                                 .buttonStyle(.borderless)
-                            if BarcodeScanner.available {
+                            if BarcodeScanner.available && kind != "labs" {
                                 Spacer()
                                 Button { scanning = true } label: { Label("Barcode", systemImage: "barcode.viewfinder") }
                                     .buttonStyle(.borderless)
@@ -139,7 +141,8 @@ struct AskAIView: View {
                 }
             }
             .navigationTitle(kind == "food" ? "Foods" : kind == "event" ? "Log with AI" : kind == "workout" ? "Describe a workout"
-                             : kind == "search" ? "Search with AI" : kind == "supplement" ? "Supplements with AI" : "Tasks")
+                             : kind == "search" ? "Search with AI" : kind == "supplement" ? "Supplements with AI"
+                             : kind == "labs" ? "Add lab report" : "Tasks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .task { await poll() }
