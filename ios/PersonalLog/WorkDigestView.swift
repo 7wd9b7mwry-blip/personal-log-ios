@@ -140,6 +140,7 @@ struct WorkDigestView: View {
     @State private var steer: [Int: Int] = [:]
     @State private var serviceDecision: [String: String] = [:]
     @State private var busyService: String?
+    @State private var payoff: [String: Any] = [:]
 
     private var shipped: [[String: Any]] { d["shipped"] as? [[String: Any]] ?? [] }
     private var sunset: [[String: Any]] { d["sunset"] as? [[String: Any]] ?? [] }
@@ -148,6 +149,7 @@ struct WorkDigestView: View {
     private var quota: [AIQuota] { (d["quota"] as? [[String: Any]] ?? []).compactMap { AIQuota($0) } }
     private var paidSummary: [String: Any]? { d["paid_services"] as? [String: Any] }
     private var paidServices: [[String: Any]] { paidSummary?["services"] as? [[String: Any]] ?? [] }
+    private var purchases: [[String: Any]] { payoff["purchases"] as? [[String: Any]] ?? [] }
 
     var body: some View {
         List {
@@ -191,6 +193,9 @@ struct WorkDigestView: View {
             }
             if !paidServices.isEmpty {
                 paidServicesSection
+            }
+            if !purchases.isEmpty {
+                purchasePayoffSection
             }
             Section("Spend this week") {
                 ForEach(spend.indices, id: \.self) { i in
@@ -261,6 +266,10 @@ struct WorkDigestView: View {
             d = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             error = nil
         } catch { self.error = APIError.describe(error) }
+        if let raw = try? await API(creds: store.creds).rpc("app_purchase_payoff"),
+           let j = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
+            payoff = j
+        }
     }
 
     private func vote(_ id: Int, _ v: Int) async {
@@ -387,6 +396,89 @@ struct WorkDigestView: View {
         } catch {
             serviceDecision.removeValue(forKey: key)
             self.error = APIError.describe(error)
+        }
+    }
+
+    @ViewBuilder private var purchasePayoffSection: some View {
+        Section {
+            ForEach(purchases.indices, id: \.self) { i in purchasePayoffRow(purchases[i]) }
+        } header: {
+            Text("Major purchases vs outcomes")
+        } footer: {
+            Text("Common-slope interrupted time series with 7-day block permutation and Holm correction on independent sensor outcomes (sick and away days excluded).")
+        }
+    }
+
+    @ViewBuilder private func purchasePayoffRow(_ p: [String: Any]) -> some View {
+        let label = p["label"] as? String ?? (p["key"] as? String ?? "")
+        let start = p["start_day"] as? String ?? ""
+        let note = p["confound_note"] as? String
+        let res = p["result"] as? [String: Any] ?? [:]
+        let overall = res["overall"] as? String ?? "unclear"
+        let spend = DevRequest.num(res["net_spend"]) ?? 0
+        let metrics = res["metrics"] as? [String: [String: Any]] ?? [:]
+        let keys = metrics.keys.sorted()
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(label).font(.callout.weight(.medium))
+                payoffPill(overall)
+                Spacer(minLength: 4)
+                Text(String(format: "$%.0f", spend)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if !start.isEmpty {
+                Text("Started \(start)").font(.caption2).foregroundStyle(.secondary)
+            }
+            ForEach(keys, id: \.self) { k in
+                if let m = metrics[k] {
+                    purchaseMetricLine(m)
+                }
+            }
+            if let note, !note.isEmpty {
+                Text(note).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func purchaseMetricDetail(_ m: [String: Any]) -> String {
+        let b = DevRequest.num(m["mean_before"]), a = DevRequest.num(m["mean_after"])
+        let dVal = DevRequest.num(m["delta"]), sd = DevRequest.num(m["delta_sd"])
+        let nAfter = num(m["n_after"])
+        let status = m["status"] as? String ?? ""
+        let its = DevRequest.num(m["its_level_shift"]), ph = DevRequest.num(m["p_holm"])
+        let unit = (m["unit"] as? String).flatMap { $0 == "score" ? nil : $0 }
+        let suffix = unit.map { " \($0)" } ?? ""
+        var summary = ""
+        if let b, let a, let dVal {
+            summary = String(format: "%.1f → %.1f (%+.1f", b, a, dVal) + suffix + ")"
+        }
+        var extra: [String] = []
+        if status == "evaluated", let its, let ph {
+            extra.append(String(format: "ITS %+.1f, p_holm %.2f", its, ph))
+        } else if let sd {
+            extra.append(String(format: "%+.2f SD", sd))
+        }
+        if nAfter > 0 { extra.append("n=\(nAfter)") }
+        return summary + (extra.isEmpty ? "" : " · " + extra.joined(separator: ", "))
+    }
+
+    @ViewBuilder private func purchaseMetricLine(_ m: [String: Any]) -> some View {
+        let name = m["name"] as? String ?? ""
+        HStack(alignment: .firstTextBaseline) {
+            Text(name).font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 6)
+            Text(purchaseMetricDetail(m))
+                .font(.caption.monospacedDigit()).foregroundStyle(.primary)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    @ViewBuilder private func payoffPill(_ overall: String) -> some View {
+        switch overall {
+        case "helped": Pill(text: "helped", kind: .good)
+        case "hurt": Pill(text: "hurt", kind: .warn)
+        case "too_early": Pill(text: "too early", kind: .info)
+        default: Pill(text: "unclear", kind: .info)
         }
     }
 }

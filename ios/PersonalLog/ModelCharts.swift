@@ -138,6 +138,8 @@ struct TodayCurves {
     var dlmo: Date?
     var cbtmin: Date?
     var dimFrom: Date?
+    var clockNote: String?
+    var clockGated = false
 
     init?(_ j: [String: Any]) {
         guard let s = ModelChart.instant(j["start"]) else { return nil }
@@ -161,6 +163,8 @@ struct TodayCurves {
         dlmo = ModelChart.instant(c["dlmo"])
         cbtmin = ModelChart.instant(c["cbtmin"])
         dimFrom = ModelChart.instant(c["dim_from"])
+        clockNote = c["note"] as? String
+        clockGated = (c["gated"] as? Bool) ?? false
     }
 
     var end: Date { time(max(count - 1, 0)) }
@@ -458,7 +462,11 @@ struct SleepPressureCard: View {
         guard let m = d.dlmo else { return nil }
         var s = "Melatonin onset ~" + ModelChart.time(m)
         if let c = d.cbtmin { s += ", body-temperature low ~" + ModelChart.time(c) }
-        s += " (light model from last night)."
+        if let note = d.clockNote, !note.isEmpty {
+            s += " (\(note))."
+        } else {
+            s += " (light model from last night)."
+        }
         if let f = d.dimFrom { s += " Dim to 10 lux or less from " + ModelChart.time(f) + ", 3 h before bed (Brown et al. 2022)." }
         return s
     }
@@ -476,7 +484,7 @@ struct SleepPressureCard: View {
         let gateY = d.gate.flatMap { d.value(d.pressureAwake, at: $0) }
         let hitT = snap(sel)
         Card(title: "Sleep pressure",
-             intro: "Sleep pressure (two-process model) builds while you're awake and drains while you sleep, from your Oura sleep and tonight's planned bed. The orange dashes are the body clock's sleep threshold: where pressure crosses it, sleep comes easiest. Faint dots: staying up.") {
+             intro: "Sleep pressure (two-process model) builds while you're awake and drains while you sleep, from your sleep and tonight's planned bed. The orange dashes are the body clock's sleep threshold: where pressure crosses it, sleep comes easiest. Faint dots: staying up.") {
             Text(headline).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
             ChartBox("Sleep pressure") { big in
                 Chart {
@@ -829,6 +837,9 @@ struct BodyClockCard: View {
             let n = (skill["next_mid_n"] as? NSNumber)?.intValue ?? 0
             out.append("Next night's sleep midpoint: " + ModelChart.pct(s) + " better than your last week's average (90 % CI "
                        + ModelChart.pct(lo) + " to " + ModelChart.pct(hi) + ", \(n) nights).")
+            if lo <= 0 {
+                out.append("Sleep pressure uses your 7-night sleep midpoint average until the light model beats it.")
+            }
         }
         if let since = skill["since_measured"] as? String {
             out.append("Room light measured since " + (ModelChart.day(since)?.formatted(.dateTime.month(.abbreviated).day()) ?? since)

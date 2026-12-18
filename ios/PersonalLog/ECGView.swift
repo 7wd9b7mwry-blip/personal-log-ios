@@ -152,13 +152,15 @@ struct ECGListView: View {
     @State private var error: String?
     @State private var loaded = false
     @State private var analysis: [AnalysisLinksSection.Item]?
+    @State private var reload = 0
 
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             // AI first (the user: "Let's start with AI summaries at top")
             if let id = analysis?.first?.id { EntityAskSection(id: id) }
-            ECGTrendSection()   // Body Scan heart rate vs time of day and the morning dose (request 138)
+            CVScorecardSection().id(reload)   // QTcI, orthostatic standing HR, PWV bridge, handle-scan coverage (#1717)
+            ECGTrendSection().id(reload)   // Body Scan heart rate vs time of day and the morning dose (request 138)
             // the ECG metrics' report views (each links back here)
             AnalysisLinksSection(items: analysis, none: "No ECG metric has days in the analysis yet.", title: "ECG in the analysis")
                 .task {
@@ -195,7 +197,7 @@ struct ECGListView: View {
         }
         .navigationTitle("ECG")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load() }
+        .refreshable { reload += 1; await load() }
         .task { await load() }
     }
 
@@ -769,5 +771,208 @@ struct ECGTrendSection: View {
         guard let d = try? await API(creds: store.creds).rpc("app_ecg_trend"),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
         data = j
+    }
+}
+
+/// Cardiovascular & autonomic load scorecard (#1717, public.app_cv_scorecard): Malik QTcI personal shift,
+/// awake-baseline orthostatic standing HR, Withings PWV blood-pressure bridge, and handle-scan coverage.
+struct CVScorecardSection: View {
+    @EnvironmentObject var store: Store
+    @State private var data: [String: Any] = [:]
+    @State private var error: String?
+
+    private func num(_ x: Any?) -> Double? { (x as? NSNumber)?.doubleValue }
+    private func iv(_ x: Any?) -> Int? { (x as? NSNumber)?.intValue }
+
+    var body: some View {
+        Section {
+            if let error, data.isEmpty {
+                Text(error).font(.footnote).foregroundStyle(.red)
+            }
+            if let hs = data["handle_scan"] as? [String: Any] {
+                handleScanRow(hs)
+            }
+            if let ecg = data["ecg"] as? [String: Any] {
+                ecgRow(ecg)
+            }
+            if let ortho = data["orthostatic"] as? [String: Any] {
+                orthoRow(ortho)
+            }
+            if let bp = data["bp_bridge"] as? [String: Any] {
+                bpBridgeRow(bp)
+            }
+        } header: {
+            if !data.isEmpty || error != nil { Text("Cardiovascular & autonomic load") }
+        }
+        .task { await load() }
+    }
+
+    private func ecgMainLine(_ e: [String: Any]) -> String {
+        var bits: [String] = []
+        if let delta = num(e["latest_qtci_delta_ms"]), let z = num(e["latest_qtci_z"]), let med = num(e["median_qtci_ms"]) {
+            bits.append(String(format: "%+.0f ms (%+.1f SD) vs %.0f ms median", delta, z, med))
+        }
+        let nShifted = iv(e["n_qtci_shifted"]) ?? 0, nAll = iv(e["n_qtci"]) ?? 0
+        if nAll > 0 {
+            bits.append(String(format: "shifted: %d/%d (%.1f %%)", nShifted, nAll, num(e["pct_qtci_shifted"]) ?? 0))
+        }
+        return bits.joined(separator: " · ")
+    }
+
+    private func ecgSubLine(_ e: [String: Any]) -> String {
+        var sub: [String] = []
+        if let jt = num(e["latest_jt_ms"]), let jtMed = num(e["median_jt_ms"]) {
+            sub.append(String(format: "JT %.0f ms (med %.0f)", jt, jtMed))
+        }
+        if let r = num(e["rmssd_hr_adj_latest"]), let r30 = num(e["rmssd_hr_adj_30d_avg"]) {
+            sub.append(String(format: "HR-adj RMSSD %.1f ms (30 d %.1f)", r, r30))
+        }
+        return sub.joined(separator: " · ")
+    }
+
+    private func orthoDetailLine(_ o: [String: Any]) -> String {
+        let nPre = iv(o["n_pre_awake"]) ?? 0, nGe30 = iv(o["n_delta_vs_pre_awake_ge_30"]) ?? 0
+        let nadir = num(o["mean_sleep_nadir_delta"]), nAll = iv(o["n"]) ?? 0
+        let fasted = o["standard_fasted"] as? [String: Any] ?? [:]
+        let late = o["non_standard_late_or_fed"] as? [String: Any] ?? [:]
+        var lines: [String] = []
+        if nPre > 0 {
+            lines.append("Awake pre-weigh-in (-20..-2 min): \(nGe30)/\(nPre) >= 30 bpm")
+        }
+        if let fh = num(fasted["mean_standing_hr"]), let fd = num(fasted["mean_delta_vs_pre_awake"]), let fn = iv(fasted["n"]) {
+            lines.append(String(format: "Fasted morning: %.0f bpm (%+.0f awake, n=%d)", fh, fd, fn))
+        }
+        if let lh = num(late["mean_standing_hr"]), let ld = num(late["mean_delta_vs_pre_awake"]), let ln = iv(late["n"]), ln > 0 {
+            lines.append(String(format: "Late/fed: %.0f bpm (%+.0f awake, n=%d)", lh, ld, ln))
+        }
+        if let nadir, nAll > 0 {
+            lines.append(String(format: "vs overnight lowest: %+.0f bpm (n=%d)", nadir, nAll))
+        }
+        return lines.joined(separator: " · ")
+    }
+
+    private func bpMetaLine(_ b: [String: Any]) -> String {
+        var parts: [String] = []
+        if let pwv30 = num(b["pwv_30d_avg"]), let pwv90 = num(b["pwv_90d_avg"]) {
+            parts.append(String(format: "30 d %.2f · 90 d %.2f m/s", pwv30, pwv90))
+        }
+        if let va = num(b["latest_vascular_age"]) {
+            parts.append(String(format: "Vascular age %.0f", va))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func bpProjLine(_ b: [String: Any]) -> String? {
+        guard let proj = num(b["projected_sbp_from_latest_pwv"]) else { return nil }
+        var bpTxt = String(format: "PWV-projected SBP ~%.0f mmHg", proj)
+        if let rSbp = num(b["pwv_r_vs_oura_sbp"]), let ovN = iv(b["oura_overlap_n"]), ovN > 0 {
+            bpTxt += String(format: " (r = %.2f over %d overlap days", rSbp, ovN)
+            if let slope = num(b["pwv_slope_mmhg_per_ms"]) { bpTxt += String(format: ", %+.1f mmHg per m/s", slope) }
+            bpTxt += ")"
+        }
+        return bpTxt
+    }
+
+    @ViewBuilder private func handleScanRow(_ hs: [String: Any]) -> some View {
+        let s14 = iv(hs["scans_14d"]) ?? 0, w14 = iv(hs["weighins_14d"]) ?? 0
+        let pct14 = num(hs["coverage_14d_pct"]) ?? 0
+        let s30 = iv(hs["scans_30d"]) ?? 0, w30 = iv(hs["weighins_30d"]) ?? 0
+        let pct30 = num(hs["coverage_30d_pct"]) ?? 0
+        let gap = iv(hs["gap_days"])
+        let needs = (hs["needs_handle_scan"] as? Bool) ?? false
+        let lastTxt = (hs["last_scan_day"] as? String).map { d in
+            gap.map { "Last scan \(d) (\($0) d ago)" } ?? "Last scan \(d)"
+        } ?? "No handle scans yet"
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text("Handle scans (14 d)").font(.subheadline.weight(.medium))
+                if needs { Pill(text: "due", kind: .warn) }
+                Spacer()
+                Text("\(s14)/\(w14) (\(Int(pct14.rounded())) %)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(needs ? .orange : .secondary)
+            }
+            Text("\(lastTxt) · 30 d: \(s30)/\(w30) (\(Int(pct30.rounded())) %)")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func ecgRow(_ e: [String: Any]) -> some View {
+        let latest = num(e["latest_qtci_ms"])
+        let delta = num(e["latest_qtci_delta_ms"]), z = num(e["latest_qtci_z"])
+        let barMs = num(e["qtci_shift_bar_ms"]) ?? 20, barSd = num(e["qtci_shift_bar_sd"]) ?? 2.0
+        let isShifted = (delta ?? 0) >= barMs || (z ?? 0) >= barSd
+        let mainLine = ecgMainLine(e)
+        let subLine = ecgSubLine(e)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("Malik QTcI").font(.subheadline.weight(.medium))
+                Pill(text: isShifted ? "shifted" : "in range", kind: isShifted ? .warn : .good)
+                Spacer()
+                if let latest {
+                    Text("\(Int(latest.rounded())) ms").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            if !mainLine.isEmpty {
+                Text(mainLine).font(.caption).foregroundStyle(.secondary)
+            }
+            if !subLine.isEmpty {
+                Text(subLine).font(.caption).foregroundStyle(.secondary)
+            }
+            if let raw = e["raw_dwt_qtc_trend"] as? [String: Any], let rl = num(raw["latest_ms"]), let rm = num(raw["mean_ms"]) {
+                Text(String(format: "Single-lead DWT QTc trend: %.0f ms (mean %.0f; HR-confounded, trend only)", rl, rm))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func orthoRow(_ o: [String: Any]) -> some View {
+        let dAwake = num(o["mean_delta_vs_pre_awake"]), pct30 = num(o["pct_delta_ge_30"])
+        let detail = orthoDetailLine(o)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("Standing HR vs awake").font(.subheadline.weight(.medium))
+                if let pct30 {
+                    Pill(text: "\(Int(pct30.rounded())) % >= 30", kind: pct30 >= 50 ? .warn : .info)
+                }
+                Spacer()
+                if let dAwake {
+                    Text(String(format: "%+.1f bpm", dAwake)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            if !detail.isEmpty {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func bpBridgeRow(_ b: [String: Any]) -> some View {
+        let pwv = num(b["latest_pwv"])
+        let meta = bpMetaLine(b)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text("Pulse wave velocity").font(.subheadline.weight(.medium))
+                Spacer()
+                if let pwv {
+                    Text(String(format: "%.2f m/s", pwv)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            if !meta.isEmpty {
+                Text(meta).font(.caption).foregroundStyle(.secondary)
+            }
+            if let projTxt = bpProjLine(b) {
+                Text(projTxt).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func load() async {
+        do {
+            let d = try await API(creds: store.creds).rpc("app_cv_scorecard")
+            data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
+            error = nil
+        } catch {
+            self.error = "Cardiovascular scorecard: \(APIError.describe(error))"
+        }
     }
 }
