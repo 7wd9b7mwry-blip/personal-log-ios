@@ -571,7 +571,7 @@ struct SilentDevicesView: View {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: d.retired ? "eye.slash" : "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(d.retired ? .secondary : .orange)
+                    .foregroundStyle(d.retired ? Color.secondary : Color.orange)
                     .padding(.top, 3)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(d.device).font(.callout.weight(.semibold))
