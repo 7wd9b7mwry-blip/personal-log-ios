@@ -59,6 +59,7 @@ enum Hunt {
         case "apartment": return "building.2"
         case "product": return "shippingbox"
         case "decision": return "arrow.triangle.branch"
+        case "venture": return "lightbulb"
         default: return "scope"
         }
     }
@@ -172,7 +173,9 @@ struct SearchesView: View {
 
     private var shownCategories: [[String: Any]] { categories.filter { $0["kind"] as? String != "decision" } }
     private var kinds: [String] { shownCategories.compactMap { $0["kind"] as? String } }
-    private var others: [[String: Any]] { items.filter { !kinds.contains($0["kind"] as? String ?? "") } }
+    // the venture search (#1689) has its own row and page (VentureView.swift)
+    private var others: [[String: Any]] { items.filter { !(kinds + ["venture"]).contains($0["kind"] as? String ?? "") } }
+    private var venture: [String: Any]? { items.first { $0["kind"] as? String == "venture" } }
 
     var body: some View {
         List {
@@ -186,11 +189,26 @@ struct SearchesView: View {
                 }
                 if !others.isEmpty {
                     NavigationLink {
-                        HuntCategoryView(kind: nil, label: shownCategories.isEmpty ? "Searches" : "Other searches", exclude: kinds)
+                        HuntCategoryView(kind: nil, label: shownCategories.isEmpty ? "Searches" : "Other searches", exclude: kinds + ["venture"])
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Label(shownCategories.isEmpty ? "Searches" : "Other searches", systemImage: Hunt.icon("other")).font(.headline)
                             Text("\(others.count) search\(others.count == 1 ? "" : "es")").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let v = venture {
+                    NavigationLink { VentureView() } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Label(v["name"] as? String ?? "Venture ideas", systemImage: Hunt.icon("venture")).font(.headline)
+                            Text("Business ideas where AI agents give an edge, scored; MVP and go-to-market shifts")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if let t = (v["top"] as? [String: Any])?["title"] as? String {
+                                HStack(spacing: 6) {
+                                    HuntChip(v: Hunt.num((v["top"] as? [String: Any])?["total"]))
+                                    Text(t).font(.caption).lineLimit(1)
+                                }
+                            }
                         }
                     }
                 }
