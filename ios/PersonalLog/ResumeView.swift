@@ -90,6 +90,7 @@ final class ResumeModel: ObservableObject {
     @Published var facts: [Fact] = []
     @Published var history: [Version] = []
     @Published var ideas: [Idea] = []
+    @Published var ideaCounts: [String: Int] = [:]   // exact per status from app_resume (12-18: the board stuck at 1000)
     @Published var tracks: [Track] = []
     @Published var error: String?
     @Published var loaded = false
@@ -212,6 +213,7 @@ final class ResumeModel: ObservableObject {
                              currentID: Self.num(c?["id"]).map { Int($0) }, review: Self.num(c?["review_total"]),
                              fit: Self.num(c?["fit"]), ats: Self.num(c?["ats_score"]))
             }
+            ideaCounts = (o["idea_counts"] as? [String: Any] ?? [:]).compactMapValues { Self.num($0).map { Int($0) } }
             ideas = (o["ideas"] as? [[String: Any]] ?? []).compactMap {
                 guard let id = Self.num($0["id"]), let t = $0["title"] as? String else { return nil }
                 return Idea(id: Int(id), kind: $0["kind"] as? String ?? "idea", title: t, body: $0["body"] as? String,
@@ -330,7 +332,7 @@ struct ResumeView: View {
                 }
                 if !model.ideas.isEmpty {
                     NavigationLink { ResumeIdeasPage(model: model) } label: {
-                        row("Ideas board", "lightbulb", "\(model.ideas.filter { $0.status == "open" }.count) open")
+                        row("Ideas board", "lightbulb", "\(model.ideaCounts["open"] ?? model.ideas.filter { $0.status == "open" }.count) open")
                     }
                 }
                 let nodes = model.facts.filter { $0.kind == "bank" }
