@@ -690,7 +690,7 @@ final class HealthSync {
 
 /// iOS background time for one run (UIApplication.beginBackgroundTask): ended once, by the run or by iOS's expiry
 @MainActor
-private final class BackgroundHold {
+final class BackgroundHold {
     private var id: UIBackgroundTaskIdentifier = .invalid
     private(set) var expired = false
     init(_ name: String) {

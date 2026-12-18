@@ -119,9 +119,19 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
         sending = true
         let batch = Array(queue.prefix(500))
         Task {
-            defer { sending = false }
+            let bg = BackgroundHold("PersonalLog.LocationFlush")
+            defer {
+                bg.end()
+                sending = false
+            }
             do {
-                _ = try await API(creds: creds).rpc("ingest_location", json: ["p_body": ["locations": batch], "p_token": creds.token])
+                _ = try await API(creds: creds).rpc(
+                    "ingest_location",
+                    json: ["p_body": ["locations": batch], "p_token": creds.token],
+                    timeout: 10,
+                    screen: "Location",
+                    ignoreTransientTimeout: true
+                )
                 queue.removeFirst(min(batch.count, queue.count))
                 save()
                 lastSent = Date()

@@ -91,8 +91,10 @@ enum APIError: LocalizedError {
 struct API {
     let creds: Credentials
 
-    func rpc(_ name: String, json: Any = [String: Any]()) async throws -> Data {
-        try await post("/rest/v1/rpc/" + name, json: json, timeout: 20)
+    func rpc(_ name: String, json: Any = [String: Any](), timeout: TimeInterval = 20,
+             screen: String? = nil, ignoreTransientTimeout: Bool = false) async throws -> Data {
+        try await post("/rest/v1/rpc/" + name, json: json, timeout: timeout,
+                       screen: screen, ignoreTransientTimeout: ignoreTransientTimeout)
     }
 
     /// An Edge Function (/functions/v1/<name>) with the same headers; the AI one can take a minute.
@@ -100,7 +102,8 @@ struct API {
         try await post("/functions/v1/" + name, json: json, timeout: timeout)
     }
 
-    func post(_ path: String, json: Any, timeout: TimeInterval) async throws -> Data {
+    func post(_ path: String, json: Any, timeout: TimeInterval,
+              screen: String? = nil, ignoreTransientTimeout: Bool = false) async throws -> Data {
         var base = creds.url.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         guard creds.isComplete, let url = URL(string: base + path) else { throw APIError.notConfigured }
@@ -117,7 +120,8 @@ struct API {
             guard (200..<300).contains(code) else { throw APIError.http(code, String(data: data, encoding: .utf8) ?? "") }
             return data
         } catch {
-            AppErrors.shared.request(error, rpc: path.components(separatedBy: "/").last ?? path)   // #1062
+            AppErrors.shared.request(error, rpc: path.components(separatedBy: "/").last ?? path,
+                                     screenOverride: screen, ignoreTransientTimeout: ignoreTransientTimeout)   // #1062, #1605
             throw error
         }
     }

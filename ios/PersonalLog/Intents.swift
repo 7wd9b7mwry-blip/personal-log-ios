@@ -35,7 +35,7 @@ struct OfficeFoodIntent: AppIntent {
         let store = Store.shared
         await store.refresh()   // holidays and recipes, when online
         let input = store.officeFood()
-        await store.flush()
+        await store.flush(fromIntent: true)
         return .result(value: input)
     }
 }
@@ -91,9 +91,8 @@ struct LogEventIntent: AppIntent {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { return .result() }
         let store = Store.shared
-        store.enqueue(OutEvent(name: n, kind: kind.rawValue, at: Date()))
-        await store.flush()
-        await Chores.shared.refreshIfStale()   // keeps the shared Chores list current (every 15 min at most)
+        store.enqueue(OutEvent(name: n, kind: kind.rawValue, at: Date()), autoFlush: false)
+        await store.flush(fromIntent: true)   // #1603 part 3 & #1605: no background app_chores refresh; guarded 8 s Intent flush
         return .result()
     }
 }
@@ -180,8 +179,8 @@ enum AppSessionLog {
         let n = app.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !n.isEmpty else { return }
         let store = Store.shared
-        store.enqueue(OutEvent(name: n, kind: kind, at: Date()))
-        await store.flush()
+        store.enqueue(OutEvent(name: n, kind: kind, at: Date()), autoFlush: false)
+        await store.flush(fromIntent: true)
     }
 }
 

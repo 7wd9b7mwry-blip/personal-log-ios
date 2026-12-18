@@ -95,14 +95,16 @@ final class Store: ObservableObject {
         enqueue(OutEvent(name: b.name, kind: "val", at: takeTime(), val: amount, unit: b.unit))
     }
 
-    func enqueue(_ e: OutEvent) {
+    func enqueue(_ e: OutEvent, autoFlush: Bool = true) {
         queue.append(e)
         recent.insert(e, at: 0)
         if recent.count > 40 { recent.removeLast(recent.count - 40) }
         applyQueue()
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         save()
-        Task { await flush() }
+        if autoFlush {
+            Task { await flush() }
+        }
     }
 
     /// Takes back a tap that hasn't been sent yet.
@@ -173,13 +175,22 @@ final class Store: ObservableObject {
 
     // MARK: server
 
-    func flush() async {
+    func flush(fromIntent: Bool = false) async {
         guard !flushing, !queue.isEmpty, creds.isComplete else { return }
         flushing = true
         defer { flushing = false }
+        let bg = fromIntent ? BackgroundHold("PersonalLog.IntentFlush") : nil
+        defer { bg?.end() }
         let batch = queue
+        let hasStale = batch.contains { Date().timeIntervalSince($0.at) > 1800 }
         do {
-            let data = try await API(creds: creds).rpc("ingest_event", json: ["events": batch.map(\.payload)])
+            let data = try await API(creds: creds).rpc(
+                "ingest_event",
+                json: ["events": batch.map(\.payload)],
+                timeout: fromIntent ? 8 : 20,
+                screen: fromIntent ? "Intent" : nil,
+                ignoreTransientTimeout: fromIntent && !hasStale
+            )
             let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             guard r["received"] != nil else { message = "Not accepted: \(String(data: data, encoding: .utf8) ?? "")"; return }
             let ids = Set(batch.map(\.id))
