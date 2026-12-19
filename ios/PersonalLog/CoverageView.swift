@@ -10,6 +10,7 @@ struct CoverageSource: Identifiable, Hashable {
     let gapMin: Int
     let expectedMin: Int
     let coveredMin: Int
+    let since: String
     let days: [CoverageDay]
     let gaps: [CoverageGap]
 
@@ -20,6 +21,7 @@ struct CoverageSource: Identifiable, Hashable {
         gapMin = (x["gap_min"] as? NSNumber)?.intValue ?? 0
         expectedMin = (x["expected_min"] as? NSNumber)?.intValue ?? 0
         coveredMin = (x["covered_min"] as? NSNumber)?.intValue ?? 0
+        since = x["since"] as? String ?? ""
         days = (x["by_day"] as? [[String: Any]] ?? []).map(CoverageDay.init)
         gaps = (x["gaps"] as? [[String: Any]] ?? []).map(CoverageGap.init)
     }
@@ -67,7 +69,8 @@ struct CoverageGap: Hashable {
 }
 
 /// The Report tab's "Data gaps yesterday" (public.app_coverage): shown only when a wearable / sensor was silent 30+
-/// min while expected yesterday. Always has a 1-pt child so its fetch runs (an empty container never does).
+/// min while expected yesterday, or an alert source stopped for good in the last 14 days (#2269). Always has a 1-pt
+/// child so its fetch runs (an empty container never does).
 struct CoverageReportCard: View {
     @EnvironmentObject var store: Store
     @State private var sources: [CoverageSource] = []
@@ -97,7 +100,8 @@ struct CoverageReportRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("\(source.name): \(CoverageSource.hm(source.gapMin))")
+            Text(source.status == "silent" ? "\(source.name): stopped, no data since \(source.since)"
+                                           : "\(source.name): \(CoverageSource.hm(source.gapMin))")
                 .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
             ForEach(source.gaps, id: \.self) { g in
                 Text("\(g.from)-\(g.to)\(g.cause.isEmpty ? "" : ": " + g.cause)")
