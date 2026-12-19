@@ -91,8 +91,13 @@ struct VentureBlockerRow: View {
                     .foregroundStyle(VenBlocker.color(b))
             }
             if showLine, let id = Hunt.int(b["line_id"]) {
-                NavigationLink { VentureLineView(id: id) } label: {
-                    Text(b["line_title"] as? String ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 6) {
+                    if let st = b["line_stage"] as? String {
+                        Text(Ven.stageLabel(st)).font(.caption2.bold()).foregroundStyle(Ven.stageColor(st))
+                    }
+                    NavigationLink { VentureLineView(id: id) } label: {
+                        Text(b["line_title"] as? String ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
             }
             Text(b["need"] as? String ?? "").font(.callout).textSelection(.enabled)

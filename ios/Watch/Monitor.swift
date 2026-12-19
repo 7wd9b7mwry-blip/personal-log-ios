@@ -57,6 +57,9 @@ final class Monitor: NSObject, ObservableObject {
     /// Labs 'habit_buzz_trial' option 'mrt' (#165): this episode's draw (id, p, buzz / silent / unavailable), logged
     /// on its start, end and alerts so analysis/habit_mrt.py can pair them offline
     private var mrt: (id: String, p: Double, arm: String, why: String?)?
+    /// Labs 'habit_cap_mrt' (#2149): this episode's draw at its first alert past the bout cap (buzz / silent), logged
+    /// on that alert and the episode's end; nil until the episode hits the cap
+    private var capMrt: (id: String, p: Double, arm: String)?
     private var lastEpisodeEndMs = Int.min / 2
     /// Labs 'habit_raw_windows' (#170): the open bout (episodes under a minute apart), whose raw motion goes up when it
     /// closes (75 s after its last episode, past the 60 s an It was / Not a habit tap can take)
@@ -405,6 +408,7 @@ final class Monitor: NSObject, ObservableObject {
                 if let w = lastWindow { f["features"] = w }
                 if buzzesPaused { f["paused"] = true }   // buzzes paused by hand: no buzz, not a trial's silent arm
                 mrt = drawMrt()
+                capMrt = nil
                 if let m = mrt {
                     f["mrt"] = m.id; f["mrt_p"] = m.p; f["mrt_arm"] = m.arm; f["mrt_avail"] = m.arm == "unavailable" ? 0 : 1
                     if let w = m.why { f["mrt_why"] = w }   // why no draw (#165 round 2: availability by reason)
@@ -423,6 +427,7 @@ final class Monitor: NSObject, ObservableObject {
                 habitBout?.last = Date()
                 var f: [String: Any] = ["region": ep.region.name, "ms": ep.durationMs, "conf": ep.confidence]
                 if let m = mrt { f["mrt"] = m.id }
+                if let c = capMrt { f["cap_mrt"] = c.id; f["cap_mrt_p"] = c.p; f["cap_mrt_arm"] = c.arm }
                 record("episode_end", f)
             default: break
             }
@@ -454,6 +459,14 @@ final class Monitor: NSObject, ObservableObject {
     /// week blocks: one Lab value picks one design, and a week arm still held offline wins.
     private var mrtP: Double {
         guard buzzArm == nil, let p = Double(Uploader.shared.labs["habit_mrt_p"] ?? ""), p > 0, p < 1 else { return 0 }
+        return p
+    }
+
+    /// Labs 'habit_cap_mrt' (#2149): the poll's buzz probability at an episode's first past-cap alert (0: off). Never
+    /// with the per-episode MRT or a week arm, so each decision has one design.
+    private var capMrtP: Double {
+        guard buzzArm == nil, mrtP == 0, let p = Double(Uploader.shared.labs["habit_cap_mrt_p"] ?? ""), p > 0, p < 1
+        else { return 0 }
         return p
     }
 
@@ -498,15 +511,27 @@ final class Monitor: NSObject, ObservableObject {
             return
         }
         let bouts = Uploader.shared.labs["habit_bouts"] == "on"
+        var capBuzz = false
         if bouts && boutBuzzes >= boutMaxBuzzes {
-            lastAlertRegion = region
-            record("alert_quiet", ["level": level, "region": region.name, "why": "bout_cap"])
-            return
+            // #2149: the episode's first capped alert draws buzz / silent (silent = today's behaviour); later capped
+            // alerts in the same episode stay quiet whatever the draw
+            let capP = capMrtP
+            if capMrt == nil && capP > 0 {
+                capMrt = (String(Int(Date().timeIntervalSince1970 * 1000)), capP, Double.random(in: 0..<1) < capP ? "buzz" : "silent")
+                capBuzz = capMrt?.arm == "buzz"
+            }
+            if !capBuzz {
+                lastAlertRegion = region
+                var f: [String: Any] = ["level": level, "region": region.name, "why": "bout_cap"]
+                if let c = capMrt { f["cap_mrt"] = c.id; f["cap_mrt_arm"] = c.arm }
+                record("alert_quiet", f)
+                return
+            }
         }
         // one tap, then two, then three as the episode escalates (Strong: the old rising / retry / notification)
         let dev = WKInterfaceDevice.current()
-        let n = bouts ? boutBuzzes + 1 : min(max(level, 1), 3)
-        if bouts { boutBuzzes += 1 }
+        let n = capBuzz ? boutMaxBuzzes : bouts ? boutBuzzes + 1 : min(max(level, 1), 3)
+        if bouts && !capBuzz { boutBuzzes += 1 }
         let strength = boutStrength ?? buzzStrength
         let p = strength.pattern(level: n)
         for (k, h) in p.enumerated() {
@@ -519,10 +544,11 @@ final class Monitor: NSObject, ObservableObject {
         lastAlertRegion = region
         buzzTimes.append(Date())
         var f: [String: Any] = ["level": level, "region": region.name, "strength": strength.rawValue]
-        if bouts { f["bout_buzz"] = n }
+        if bouts && !capBuzz { f["bout_buzz"] = n }
         if boutStrength != nil { f["trial"] = 1 }
         if let arm { f["arm"] = arm }
         if let m = mrt { f["mrt"] = m.id }
+        if capBuzz, let c = capMrt { f["cap_mrt"] = c.id; f["cap_mrt_arm"] = c.arm }
         record("alert", f)
         if arm == "buzz_cr" && n == 1 {   // the bout's first buzz: the competing response, once
             let text = Uploader.shared.labs["habit_buzz_cr"] ?? "Clench your fists for 1 min"

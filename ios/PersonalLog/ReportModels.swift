@@ -603,6 +603,18 @@ struct DayValue: Identifiable, Hashable {
     var id: Date { day }
 }
 
+/// A measurement break on a metric's series (analysis.metric_break, #2158): a device or definition switch on `day`.
+/// keepAfter: only the days from it on compare; otherwise the series ended there and only the days before it count.
+struct SeriesBreak: Hashable {
+    let day: Date
+    let keepAfter: Bool
+
+    /// The comparable span under a series' breaks: days >= from and < until (nil: open on that side).
+    static func span(_ breaks: [SeriesBreak]) -> (from: Date?, until: Date?) {
+        (breaks.filter(\.keepAfter).map(\.day).max(), breaks.filter { !$0.keepAfter }.map(\.day).min())
+    }
+}
+
 /// app_weigh_ins: a scale metric's weigh-ins with their context (withings.reading_context).
 struct WeighIns {
     var definition: String?

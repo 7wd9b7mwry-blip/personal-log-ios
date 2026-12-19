@@ -770,9 +770,22 @@ struct VentureApprovalRow: View {
                 Text("→ " + (a["target"] as? String ?? "")).font(.subheadline).lineLimit(2)
                 Spacer()
                 Text(status).font(.caption.bold())
-                    .foregroundStyle(status == "pending" ? .orange : status == "approved" ? .green : status == "done" ? .blue : .red)
+                    .foregroundStyle(status == "pending" ? .orange : status == "approved" ? .green : status == "done" ? .blue : status == "withdrawn" ? Color.secondary : .red)
             }
-            if showLine, let t = a["line_title"] as? String { Text(t).font(.caption).foregroundStyle(.secondary) }
+            if showLine, let t = a["line_title"] as? String {
+                HStack(spacing: 6) {
+                    if let st = a["line_stage"] as? String {
+                        Text(Ven.stageLabel(st)).font(.caption2.bold()).foregroundStyle(Ven.stageColor(st))
+                    }
+                    if let id = Hunt.int(a["line_id"]) {
+                        NavigationLink { VentureLineView(id: id) } label: {
+                            Text(t).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    } else {
+                        Text(t).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }
             Text(a["draft"] as? String ?? "").font(.callout).textSelection(.enabled)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))

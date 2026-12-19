@@ -8,6 +8,7 @@ struct MetricView: View {
     let r: ReportData
     let id: Int
     @State private var days: [DayValue] = []
+    @State private var breaks: [SeriesBreak] = []   // measurement breaks (#2158): stats and trend use the kept side
     @State private var error: String?
     @State private var range = 90
     @State private var allDrivers = false
@@ -109,6 +110,7 @@ struct MetricView: View {
         .task {
             store.prefetch(oneTapAway())
             do { days = try await store.metricSeries(id) } catch { self.error = APIError.describe(error) }
+            breaks = store.metricBreaks(id)
             loaded = true
             if (r.metric(id)?.domain ?? "body") == "body" { weighIns = try? await store.weighIns(id) }
             if r.metric(id)?.key == "day_distance_usual" { strip = try? await store.dayStrip() }
@@ -223,22 +225,30 @@ struct MetricView: View {
     private func chart(_ m: RMetric?) -> some View {
         let cutoff = Calendar.current.date(byAdding: .day, value: -range, to: Date()) ?? Date()
         let shown = days.filter { $0.day >= cutoff }
+        let span = SeriesBreak.span(breaks)
+        let kept = days.filter { isKept($0.day, span) }
         let (f, label) = Units.axis(m?.unit, values: shown.isEmpty ? [0] : shown.map(\.value), weightUnit: r.weightUnit)
         VStack(alignment: .leading, spacing: 10) {
-            if let last = days.last {
+            if let last = kept.last ?? days.last {
                 HStack(alignment: .firstTextBaseline) {
                     Text(Units.format(last.value, m?.unit, weightUnit: r.weightUnit)).font(.system(size: 24, weight: .semibold)).foregroundStyle(Theme.text)
                     Muted(text: last.day.formatted(.dateTime.month(.abbreviated).day()))
                 }
                 HStack(spacing: 18) {
-                    // the same spans as the range picker: only those the data reaches into
-                    ForEach(RangePicker.options(oldest: days.first?.day), id: \.self) { d in
-                        // the last d calendar days, today included: the report's 7-day mean (avg_7d) is the same
-                        // days. Day values are UTC-midnight dates, so "now minus d x 24 h" dropped a day after 7 PM ET.
-                        let since = DayParse.lastDays(d)
-                        stat(d == 365 ? "Year" : "\(d) days", mean(days.filter { $0.day >= since }[...]), m)
+                    // the same spans as the range picker: only those the data reaches into, on the kept side of a
+                    // measurement break: a span reaching back past an 'after' break folds into one "Since" stat
+                    let windows = RangePicker.options(oldest: days.first?.day).filter { d in
+                        span.from.map { windowStart(d, span) >= $0 } ?? true
+                    }
+                    ForEach(windows, id: \.self) { d in
+                        let since = windowStart(d, span)
+                        stat(d == 365 ? "Year" : "\(d) days", mean(kept.filter { $0.day >= since }[...]), m)
+                    }
+                    if let from = span.from, windows.count < RangePicker.options(oldest: days.first?.day).count {
+                        stat("Since " + utcShort(from), mean(kept[...]), m)
                     }
                 }
+                if let note = breakNote(span) { Muted(text: note) }
             } else if let error {
                 Muted(text: error)
             } else if loaded {
@@ -251,8 +261,9 @@ struct MetricView: View {
             // a finger on the chart shows the nearest day's value and date
             let hit = touched.flatMap { t in shown.min { abs($0.day.timeIntervalSince(t)) < abs($1.day.timeIntervalSince(t)) } }
             // the trend over the shown days (measured ones only), x in days since the first
-            let origin = shown.first?.day ?? Date()
-            let trend = TrendFit.fit(shown.filter { !$0.filled }.map { ($0.day.timeIntervalSince(origin) / 86400, $0.value) })
+            let keptShown = shown.filter { isKept($0.day, span) }
+            let origin = keptShown.first?.day ?? Date()
+            let trend = TrendFit.fit(keptShown.filter { !$0.filled }.map { ($0.day.timeIntervalSince(origin) / 86400, $0.value) })
             ChartBox(m?.name ?? "Metric") { big in
                 Chart {
                     ForEach(shown) { d in
@@ -260,8 +271,16 @@ struct MetricView: View {
                             .interpolationMethod(.monotone).foregroundStyle(Theme.accent)
                         if range <= 90 {
                             PointMark(x: .value("Day", d.day), y: .value(label, d.value * f)).symbolSize(12)
-                                .foregroundStyle(d.filled ? Color.gray : Theme.accent)
+                                .foregroundStyle(d.filled || !isKept(d.day, span) ? Color.gray : Theme.accent)
                         }
+                    }
+                    // a device / definition switch: the step at it isn't a change in me
+                    ForEach(breaks.filter { $0.day >= cutoff }, id: \.self) { b in
+                        RuleMark(x: .value("Day", b.day))
+                            .foregroundStyle(Theme.muted).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .annotation(position: .top, alignment: .leading) {
+                                Text("Measurement change").font(.system(size: 9)).foregroundStyle(Theme.muted)
+                            }
                     }
                     if let trend {
                         ForEach(Array(trend.points.enumerated()), id: \.offset) { _, p in
@@ -307,6 +326,37 @@ struct MetricView: View {
             Text(title).font(.system(size: 11)).foregroundStyle(Theme.muted)
             Text(Units.format(v, m?.unit, weightUnit: r.weightUnit)).font(.system(size: 13, weight: .medium).monospacedDigit()).foregroundStyle(Theme.text)
         }
+    }
+
+    /// A day on the comparable side of the metric's measurement breaks (#2158).
+    private func isKept(_ day: Date, _ span: (from: Date?, until: Date?)) -> Bool {
+        (span.from.map { day >= $0 } ?? true) && (span.until.map { day < $0 } ?? true)
+    }
+
+    /// The first day of a d-day stat: the last d calendar days, today included (the report's avg_7d is the same days;
+    /// day values are UTC-midnight dates, so "now minus d x 24 h" dropped a day after 7 PM ET), or the d days before a
+    /// series' 'before' break, where it ended.
+    private func windowStart(_ d: Int, _ span: (from: Date?, until: Date?)) -> Date {
+        span.until.map { $0.addingTimeInterval(-Double(d) * 86400) } ?? DayParse.lastDays(d)
+    }
+
+    /// Says which days the stats count when a measurement break cuts the series.
+    private func breakNote(_ span: (from: Date?, until: Date?)) -> String? {
+        if let until = span.until {
+            let last = until.addingTimeInterval(-86400)
+            return "Stats run to \(utcShort(last)): the series changed measurement on \(utcShort(until)), later days don't compare."
+        }
+        if let from = span.from, (days.first?.day ?? from) < from {
+            return "Stats count from \(utcShort(from)): measurement change that day, earlier days don't compare."
+        }
+        return nil
+    }
+
+    /// "Dec 5" for a UTC-midnight day value (local formatting shows the day before in the US).
+    private func utcShort(_ d: Date) -> String {
+        var f = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        f.timeZone = TimeZone(identifier: "UTC") ?? .current
+        return d.formatted(f)
     }
 
     private func mean(_ s: ArraySlice<DayValue>) -> Double? {

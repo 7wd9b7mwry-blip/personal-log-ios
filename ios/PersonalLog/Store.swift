@@ -37,6 +37,7 @@ final class Store: ObservableObject {
     private var catalogAt: Date?   // when app_catalog was last loaded (loadCatalog)
     private var reportFetching = false
     private var series: [Int: [DayValue]] = [:]      // app_metric, this session
+    private var seriesBreaks: [Int: [SeriesBreak]] = [:]   // app_metric's measurement breaks (#2158)
     @Published var catalog: [CatalogGroup] = []      // app_catalog, this session
     private var prefetched = Set<InsightPage>()       // AI answers asked for ahead, this session
 
@@ -52,7 +53,12 @@ final class Store: ObservableObject {
     init() {
         config = read("config.json") ?? AppConfig()
         recipes = read("recipes.json") ?? RecipeBook()
-        queue = read("queue.json") ?? []
+        // (#2127) taps saved by builds before queuedAt existed wait from now, not from `at` (a past-day tap's time)
+        queue = ((read("queue.json") as [OutEvent]?) ?? []).map {
+            var e = $0
+            if e.queuedAt == nil { e.queuedAt = Date() }
+            return e
+        }
         foodLogs = read("food_logs.json") ?? []
         foodDay = read("food_day.json")
         recent = read("recent.json") ?? []
@@ -179,12 +185,28 @@ final class Store: ObservableObject {
                 // the file name starts with the time it was taken
                 let taken = Double(f.lastPathComponent.prefix { $0 != "-" }).map { Date(timeIntervalSince1970: $0) }
                 if let taken, Date().timeIntervalSince(taken) > 7200 {
-                    AppErrors.shared.record("queue_stuck", rpc: "ingest_event",
-                                            message: "\(files.count - i) photos queued, oldest \(Int(Date().timeIntervalSince(taken) / 3600)) h: \(APIError.describe(error))")
+                    reportStuckOnce("photos", oldest: f.lastPathComponent) {
+                        AppErrors.shared.record("queue_stuck", rpc: "ingest_event",
+                                                message: "\(files.count - i) photos queued, oldest \(Int(Date().timeIntervalSince(taken) / 3600)) h: \(APIError.describe(error))")
+                    }
                 }
                 return
             }
         }
+        clearStuck("photos")
+    }
+
+    /// (#2125) a stuck queue is recorded once per oldest item, not on every retry while it stays stuck; the mark is
+    /// cleared once that queue drains, so a later stuck spell is recorded again.
+    private func reportStuckOnce(_ queueName: String, oldest: String, _ record: () -> Void) {
+        let key = "queueStuckReported." + queueName
+        guard UserDefaults.standard.string(forKey: key) != oldest else { return }
+        UserDefaults.standard.set(oldest, forKey: key)
+        record()
+    }
+
+    private func clearStuck(_ queueName: String) {
+        UserDefaults.standard.removeObject(forKey: "queueStuckReported." + queueName)
     }
 
     // MARK: server
@@ -212,6 +234,7 @@ final class Store: ObservableObject {
             let ids = Set(batch.map(\.id))
             queue.removeAll { ids.contains($0.id) }
             for i in recent.indices where ids.contains(recent[i].id) { recent[i].sent = true }
+            clearStuck("taps")
             if let rejected = r["rejected"] as? [[String: Any]], !rejected.isEmpty {
                 message = "Rejected: " + rejected.map { "\($0["name"] ?? "?"): \($0["error"] ?? "")" }.joined(separator: "; ")
             } else {
@@ -220,10 +243,12 @@ final class Store: ObservableObject {
             save()
         } catch {
             message = "Queued (\(queue.count)): \(APIError.describe(error))"
-            if waited > 7200 {
-                AppErrors.shared.record("queue_stuck", rpc: "ingest_event",
-                                        message: "\(queue.count) taps queued, oldest \(Int(waited / 3600)) h: \(APIError.describe(error))",
-                                        screenOverride: fromIntent ? "Intent" : nil)
+            if waited > 7200, let oldest = batch.min(by: { ($0.queuedAt ?? $0.at) < ($1.queuedAt ?? $1.at) }) {
+                reportStuckOnce("taps", oldest: oldest.id) {
+                    AppErrors.shared.record("queue_stuck", rpc: "ingest_event",
+                                            message: "\(queue.count) taps queued, oldest \(Int(waited / 3600)) h: \(APIError.describe(error))",
+                                            screenOverride: fromIntent ? "Intent" : nil)
+                }
             }
         }
     }
@@ -466,8 +491,14 @@ final class Store: ObservableObject {
             return DayValue(day: d, value: v, filled: (row.count > 2 ? row[2] as? Bool : nil) ?? false)
         }
         series[id] = s
+        seriesBreaks[id] = ((r["breaks"] as? [[String: Any]]) ?? []).compactMap { x in
+            DayParse.day(x["day"]).map { SeriesBreak(day: $0, keepAfter: (x["keep"] as? String) != "before") }
+        }
         return s
     }
+
+    /// The measurement breaks app_metric returned with a metric's series (empty until metricSeries loaded it).
+    func metricBreaks(_ id: Int) -> [SeriesBreak] { seriesBreaks[id] ?? [] }
 
     /// A scale metric's weigh-ins with their context (app_weigh_ins); empty for other metrics.
     func weighIns(_ id: Int) async throws -> WeighIns {
