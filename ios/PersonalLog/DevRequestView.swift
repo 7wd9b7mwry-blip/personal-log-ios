@@ -428,6 +428,7 @@ struct DevRequestsView: View {
                     Label("Needs you · one list", systemImage: "person.fill.questionmark")
                 }
                 NavigationLink { WorkDigestView() } label: { Label("Weekly digest", systemImage: "newspaper") }
+                NavigationLink { MuseInboxView() } label: { Label("Muse inbox", systemImage: "tray") }
                 NavigationLink { ShiftScheduleView() } label: { Label("Schedule · next 7 days", systemImage: "calendar.badge.clock") }
             } header: { Text("Health") } footer: {
                 Text("Ready backlog: ideas the build shifts may take (yours, or value ≥ medium with the decision and payoff stated). Fix-of-a-fix: agent commits repairing what an agent changed in the week before; over 20 % pauses new features. Every session's commits get a code review by a second Claude model.")
