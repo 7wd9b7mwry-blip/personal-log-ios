@@ -14,7 +14,7 @@ import AVFoundation
 /// Reached from Sleep / EEG > EEG headband > More from the headband, and the 'lucid_cue' lab's page in Labs.
 /// The voice: by default the "Natural" recordings (the user, 2026-12-13: the iPhone's Premium voices sound robotic;
 /// Siri's aren't open to apps): LucidVoice/*.wav, every line read once by a neural voice on the PC
-/// (tools/m5_clas/lucid_voice.py, Kokoro), played on a third player node; lucid_voice_lines.json maps the text to the file, and a
+/// (tools/m5_clas/lucid_voice_11.py, ElevenLabs since 2026-12-19; Kokoro before), played on a third player node; lucid_voice_lines.json maps the text to the file, and a
 /// line without one falls back to the iPhone voice. The iPhone voices stay in the picker.
 struct LucidTrainingView: View {
     @EnvironmentObject var store: Store
@@ -172,7 +172,7 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
               let d = try? Data(contentsOf: url),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let lines = o["lines"] as? [String: String], !lines.isEmpty else { return nil }
-        return ((o["voice"] as? String) ?? "kokoro", lines)
+        return ((o["voice"] as? String) ?? "recorded", lines)
     }()
     static let voiceFormat = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)
     private var cueBuffer: AVAudioPCMBuffer?
@@ -426,7 +426,7 @@ final class LucidTrainer: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
             // in the background: a slow network mustn't hold the training at step 0 (#1111)
             Task { await self.log(["p_started_at": Self.iso(started),
                             "p_voice_id": nat ? Self.naturalId : voice?.identifier,
-                            "p_voice_name": nat ? "Kokoro " + (Self.natural?.voice ?? "") : voice?.name,
+                            "p_voice_name": nat ? Self.natural?.voice : voice?.name,
                             "p_voice_quality": nat ? "neural" : voice.map { Self.qualityName($0.quality) },
                             "p_route": self.route, "p_steps_total": steps.count]) }
             for (i, st) in steps.enumerated() {
