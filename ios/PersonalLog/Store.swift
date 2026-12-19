@@ -67,8 +67,13 @@ final class Store: ObservableObject {
         }
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
-            Task { @MainActor [weak self] in await self?.flush(); await self?.flushFood(); await self?.flushPhotos()
-                await DoseQueue.shared.flush() }
+            Task { @MainActor [weak self] in
+                await self?.flush()
+                await self?.flushFood()
+                await self?.flushPhotos()
+                await DoseQueue.shared.flush()
+                if let creds = self?.creds { LocationSync.shared.flush(creds) }
+            }
         }
         monitor.start(queue: DispatchQueue(label: "net"))
     }
@@ -96,6 +101,8 @@ final class Store: ObservableObject {
     }
 
     func enqueue(_ e: OutEvent, autoFlush: Bool = true) {
+        var e = e
+        e.queuedAt = Date()
         queue.append(e)
         recent.insert(e, at: 0)
         if recent.count > 40 { recent.removeLast(recent.count - 40) }
@@ -159,7 +166,8 @@ final class Store: ObservableObject {
                 continue
             }
             do {
-                let r = try await API(creds: creds).rpc("ingest_event", json: ["events": [ev]])
+                let r = try await API(creds: creds).rpc("ingest_event", json: ["events": [ev]],
+                                                        ignoreTransientTimeout: true)   // #2116: kept and retried
                 let j = (try? JSONSerialization.jsonObject(with: r)) as? [String: Any] ?? [:]
                 guard j["received"] != nil else { message = "Photo not accepted: \(String(data: r, encoding: .utf8) ?? "")"; return }
                 if let rejected = j["rejected"] as? [[String: Any]], !rejected.isEmpty {   // sending again won't help
@@ -168,6 +176,12 @@ final class Store: ObservableObject {
                 try? FileManager.default.removeItem(at: f)
             } catch {
                 message = "Photos queued (\(files.count - i)): \(APIError.describe(error))"
+                // the file name starts with the time it was taken
+                let taken = Double(f.lastPathComponent.prefix { $0 != "-" }).map { Date(timeIntervalSince1970: $0) }
+                if let taken, Date().timeIntervalSince(taken) > 7200 {
+                    AppErrors.shared.record("queue_stuck", rpc: "ingest_event",
+                                            message: "\(files.count - i) photos queued, oldest \(Int(Date().timeIntervalSince(taken) / 3600)) h: \(APIError.describe(error))")
+                }
                 return
             }
         }
@@ -182,14 +196,16 @@ final class Store: ObservableObject {
         let bg = fromIntent ? BackgroundHold("PersonalLog.IntentFlush") : nil
         defer { bg?.end() }
         let batch = queue
-        let hasStale = batch.contains { Date().timeIntervalSince($0.at) > 1800 }
+        // (#2116) a dropped connection or timeout isn't an app error: the queue is saved and retried (foreground,
+        // network back, next tap), and every such send has arrived later. Only a queue stuck for 2 h is recorded.
+        let waited = batch.map { Date().timeIntervalSince($0.queuedAt ?? $0.at) }.max() ?? 0
         do {
             let data = try await API(creds: creds).rpc(
                 "ingest_event",
                 json: ["events": batch.map(\.payload)],
                 timeout: fromIntent ? 8 : 20,
                 screen: fromIntent ? "Intent" : nil,
-                ignoreTransientTimeout: fromIntent && !hasStale
+                ignoreTransientTimeout: true
             )
             let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             guard r["received"] != nil else { message = "Not accepted: \(String(data: data, encoding: .utf8) ?? "")"; return }
@@ -204,6 +220,11 @@ final class Store: ObservableObject {
             save()
         } catch {
             message = "Queued (\(queue.count)): \(APIError.describe(error))"
+            if waited > 7200 {
+                AppErrors.shared.record("queue_stuck", rpc: "ingest_event",
+                                        message: "\(queue.count) taps queued, oldest \(Int(waited / 3600)) h: \(APIError.describe(error))",
+                                        screenOverride: fromIntent ? "Intent" : nil)
+            }
         }
     }
 

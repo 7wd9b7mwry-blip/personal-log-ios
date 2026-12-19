@@ -37,7 +37,8 @@ final class AppErrors {
         UserDefaults.standard.set(Array(buf.suffix(200)), forKey: key)
     }
 
-    /// A failed request: cancelled ones (pull-to-refresh races, leaving a screen) aren't errors.
+    /// A failed request: cancelled ones (pull-to-refresh races, leaving a screen) aren't errors. `ignoreTransientTimeout`
+    /// (queued sends that are retried) also skips timeouts and dropped connections (#1605, #2116).
     func request(_ error: Error, rpc: String, screenOverride: String? = nil, ignoreTransientTimeout: Bool = false) {
         if error is CancellationError { return }
         if let u = error as? URLError {
@@ -47,6 +48,7 @@ final class AppErrors {
                 if ignoreTransientTimeout { return }
                 record("timeout", rpc: rpc, message: u.localizedDescription, screenOverride: screenOverride)
             case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                if ignoreTransientTimeout { return }
                 record("offline", rpc: rpc, message: u.localizedDescription, screenOverride: screenOverride)
             default:
                 record("network", rpc: rpc, code: u.code.rawValue, message: u.localizedDescription, screenOverride: screenOverride)

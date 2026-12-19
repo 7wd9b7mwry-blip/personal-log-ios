@@ -67,6 +67,7 @@ struct WatchedView: View {
         let seen: Bool        // in theaters: rated or watched already
         let platforms: [String]   // games: where it plays ("PS5", "Switch", "PC"), when the catalog has it (optional)
         let searchGroup: String?  // a search hit: ranked (in the list) / below (past the top 200) / rated
+        let batch: Bool           // a Labs 'media_active_rate' Rate-a-few slot: rated with p_source 'active_rate' (#2037)
 
         init(_ j: [String: Any]) {
             id = j["imdb"] as? String ?? UUID().uuidString
@@ -92,6 +93,7 @@ struct WatchedView: View {
             parts = (j["parts"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.intValue }
             hours = (j["hours"] as? NSNumber)?.doubleValue
             hoursNote = j["hours_note"] as? String
+            batch = j["batch"] as? Bool ?? false
             reviews = (j["reviews"] as? NSNumber)?.intValue
             modelNote = j["model_note"] as? String
             progress = (j["progress"] as? NSNumber)?.doubleValue
@@ -697,6 +699,7 @@ struct RateSheet: View {
         var args: [String: Any] = ["p_imdb": title.id, "p_name": title.name, "p_kind": title.kind]
         if let y = title.year { args["p_year"] = y }
         if skip { args["p_dismiss"] = true } else { args["p_score"] = Int(score) }
+        if title.batch { args["p_source"] = "active_rate" }   // only the batch slot's rating is a blind re-rate (#2037)
         do {
             _ = try await API(creds: store.creds).rpc("app_rate", json: args)
             dismiss()

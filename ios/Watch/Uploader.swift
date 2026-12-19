@@ -40,6 +40,11 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     private var widgetSig = ""
     private var polling = false
     private var sending = false
+    /// Counts of items from the currently in-flight batch still at the front of each queue.
+    /// Decremented if cap-trimming drops from the front while a request is in flight (#2006).
+    private var inFlightRecords = 0
+    private var inFlightMinutes = 0
+    private var inFlightFoods = 0
     private let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("queue.json")
 
@@ -86,8 +91,16 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
 
     private func save(now: Bool = false) {
         // a day offline at most: the oldest go first
-        if records.count > 5000 { records.removeFirst(records.count - 5000) }
-        if minutes.count > 2000 { minutes.removeFirst(minutes.count - 2000) }
+        if records.count > 5000 {
+            let drop = records.count - 5000
+            records.removeFirst(drop)
+            inFlightRecords = max(0, inFlightRecords - drop)
+        }
+        if minutes.count > 2000 {
+            let drop = minutes.count - 2000
+            minutes.removeFirst(drop)
+            inFlightMinutes = max(0, inFlightMinutes - drop)
+        }
         pending = records.count + minutes.count + foodLogs.count
         if now { write(); return }
         guard !saveScheduled else { return }
@@ -116,25 +129,43 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     func flush() {
         guard !sending, !(records.isEmpty && minutes.isEmpty && foodLogs.isEmpty), Self.creds() != nil else { return }
         sending = true
-        let r = Array(records.prefix(500)), m = Array(minutes.prefix(500)), f = Array(foodLogs.prefix(50))
         Task {
-            defer { sending = false }
-            do {
-                let data = try await rpc("app_applewatch_log", ["p": ["records": r, "minutes": m, "foods": f, "app": Self.app]])
-                records.removeFirst(min(r.count, records.count))
-                minutes.removeFirst(min(m.count, minutes.count))
-                foodLogs.removeFirst(min(f.count, foodLogs.count))   // refused ones too (a recipe gone): not retried
-                save()
-                if let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let bad = j["refused"] as? [[String: Any]], let e = bad.first?["error"] as? String {
+            defer {
+                inFlightRecords = 0
+                inFlightMinutes = 0
+                inFlightFoods = 0
+                sending = false
+            }
+            var batches = 0
+            var refusedError: String?
+            while !(records.isEmpty && minutes.isEmpty && foodLogs.isEmpty) && batches < 5 {
+                let r = Array(records.prefix(500)), m = Array(minutes.prefix(500)), f = Array(foodLogs.prefix(50))
+                inFlightRecords = r.count
+                inFlightMinutes = m.count
+                inFlightFoods = f.count
+                do {
+                    let data = try await rpc("app_applewatch_log", ["p": ["records": r, "minutes": m, "foods": f, "app": Self.app]])
+                    let rr = min(inFlightRecords, records.count)
+                    if rr > 0 { records.removeFirst(rr) }
+                    let rm = min(inFlightMinutes, minutes.count)
+                    if rm > 0 { minutes.removeFirst(rm) }
+                    let rf = min(inFlightFoods, foodLogs.count)
+                    if rf > 0 { foodLogs.removeFirst(rf) }   // refused ones too (a recipe gone): not retried
+                    inFlightRecords = 0
+                    inFlightMinutes = 0
+                    inFlightFoods = 0
+                    save(now: true)
                     lastSent = Date()
-                    lastError = "Food refused: \(e)"
-                    return
+                    batches += 1
+                    if let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let bad = j["refused"] as? [[String: Any]], let e = bad.first?["error"] as? String {
+                        refusedError = "Food refused: \(e)"
+                    }
+                    lastError = refusedError
+                } catch {
+                    lastError = failed("app_applewatch_log", error)
+                    break
                 }
-                lastSent = Date()
-                lastError = nil
-            } catch {
-                lastError = failed("app_applewatch_log", error)
             }
         }
     }

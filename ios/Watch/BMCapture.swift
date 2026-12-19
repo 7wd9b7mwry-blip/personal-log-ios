@@ -145,6 +145,8 @@ final class BMSession: ObservableObject {
     private var polling = false
     private var sendingOps = false
     private var uploading = false
+    /// when each control skip reason was last logged (bm_control_skip, at most hourly per reason)
+    private var controlSkipLogged: [String: Date] = [:]
     /// session / press keys already taken (or seen during another), so none is captured twice
     private var handled: [String: Date]
     private var lastCaptureEnd: Date
@@ -400,6 +402,8 @@ final class BMSession: ObservableObject {
                 } else if j["controls"] as? String == "on" {
                     await maybeControl()
                 }
+            } else if j["controls"] as? String == "on" {
+                controlSkip("not_running")
             }
         }
     }
@@ -559,12 +563,14 @@ final class BMSession: ObservableObject {
         let day = Calendar.current.startOfDay(for: Date())
         var n = defaults.integer(forKey: "bmControlCount")
         if (defaults.object(forKey: "bmControlDay") as? Date) != day { n = 0 }
-        guard Double(n) < perDay, Double.random(in: 0..<1) < perDay / (16 * 60),
-              Date().timeIntervalSince(lastCaptureEnd) > 3600 else { return }
+        guard Double(n) < perDay, Double.random(in: 0..<1) < perDay / (16 * 60) else { return }
+        guard Date().timeIntervalSince(lastCaptureEnd) > 3600 else { return controlSkip("recent_bm") }
         let st = WKInterfaceDevice.current().batteryState
-        guard st != .charging, st != .full else { return }
+        guard st != .charging, st != .full else { return controlSkip("charging") }
         let to = Date(), from = to.addingTimeInterval(-minutes * 60)
-        guard let oldest = MotionRing.shared.oldest, oldest <= from.timeIntervalSince1970 else { return }
+        guard let oldest = MotionRing.shared.oldest, oldest <= from.timeIntervalSince1970 else {
+            return controlSkip("ring_short", ["ring_s": MotionRing.shared.oldest.map { Int(to.timeIntervalSince1970 - $0) } ?? -1])
+        }
         var steps = -1
         if CMPedometer.isStepCountingAvailable() {
             let qp = queryPedometer
@@ -573,12 +579,21 @@ final class BMSession: ObservableObject {
                     cont.resume(returning: d?.numberOfSteps.intValue ?? -1)
                 }
             }
-            guard steps >= 0, Double(steps) <= num("control_max_steps", 40) else { return }
+            guard steps >= 0, Double(steps) <= num("control_max_steps", 40) else {
+                return controlSkip("steps", ["steps": steps])
+            }
         }
         defaults.set(day, forKey: "bmControlDay")
         defaults.set(n + 1, forKey: "bmControlCount")
         capture(key: "control:" + UUID().uuidString, label: "control", source: "control", from: from, to: to,
                 session: nil, endBy: nil, meta: ["steps": steps])
+    }
+
+    /// Why a control window wasn't taken (none since 2026-12-13 on build 438), logged at most hourly per reason.
+    private func controlSkip(_ reason: String, _ fields: [String: Any] = [:]) {
+        if let t = controlSkipLogged[reason], Date().timeIntervalSince(t) < 3600 { return }
+        controlSkipLogged[reason] = Date()
+        Monitor.shared.log("bm_control_skip", fields.merging(["reason": reason]) { a, _ in a })
     }
 }
 

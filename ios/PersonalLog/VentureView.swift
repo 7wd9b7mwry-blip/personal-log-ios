@@ -545,8 +545,23 @@ struct VentureForumView: View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             if posts.isEmpty { Text("No posts yet.").foregroundStyle(.secondary) }
-            ForEach(Array(posts.enumerated()), id: \.offset) { _, p in
-                NavigationLink { VenturePostView(post: p) { await load() } } label: { postRow(p) }
+            // closed posts stay, discussion and all (the user, 12-19: picked ideas "should remain / just be marked
+            // closed. There could be helpful discussion or other ideas within the posts"): their own section
+            let isOpen: ([String: Any]) -> Bool = { ["open", "doing"].contains($0["status"] as? String ?? "") }
+            let open = posts.filter(isOpen), closed = posts.filter { !isOpen($0) }
+            if !open.isEmpty {
+                Section("Open (\(open.count))") {
+                    ForEach(Array(open.enumerated()), id: \.offset) { _, p in
+                        NavigationLink { VenturePostView(post: p) { await load() } } label: { postRow(p) }
+                    }
+                }
+            }
+            if !closed.isEmpty {
+                Section("Closed (\(closed.count)): picked, done or declined") {
+                    ForEach(Array(closed.enumerated()), id: \.offset) { _, p in
+                        NavigationLink { VenturePostView(post: p) { await load() } } label: { postRow(p) }
+                    }
+                }
             }
         }
         .navigationTitle(title)
@@ -566,7 +581,8 @@ struct VentureForumView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(Hunt.cap(p["kind"] as? String ?? "")).font(.caption2.bold()).foregroundStyle(.secondary)
-                Text(p["status"] as? String ?? "").font(.caption2)
+                let st = p["status"] as? String ?? ""
+                Text(st == "done" && (p["kind"] as? String) == "idea" ? "picked" : st).font(.caption2)
                     .foregroundStyle(["open", "doing"].contains(p["status"] as? String ?? "") ? .blue : .secondary)
                 Spacer()
                 Text((p["author"] as? String) == "user" ? "you" : (p["shift_label"] as? String ?? "agent"))

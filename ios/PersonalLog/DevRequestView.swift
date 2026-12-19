@@ -113,9 +113,17 @@ struct DevRequest: Identifiable, Hashable {
         review = CodeReview(j["review"])
     }
 
-    /// The kind the answer / note RPCs take: "request" or the session's kind.
+    /// The kind the answer / note / detail RPCs take: "request" or the session's kind.
     var apiKind: String { isRequest ? "request" : kind }
     var unanswered: [Int] { needsYou.indices.filter { answers[$0] == nil } }
+
+    /// Parses a detail key ("request-497", "shift-392", "fix_issues-12") into (apiKind, rid).
+    static func parseKey(_ key: String) -> (kind: String, id: Int)? {
+        guard let dash = key.lastIndex(of: "-"),
+              let id = Int(key[key.index(after: dash)...]) else { return nil }
+        let k = String(key[..<dash])
+        return k.isEmpty ? nil : (k, id)
+    }
 
     var active: Bool { ["queued", "running", "waiting"].contains(status) }
     var cancellable: Bool { isRequest && (status == "queued" || status == "waiting") }
@@ -228,7 +236,10 @@ struct DevRequest: Identifiable, Hashable {
 /// The work list (phone requests + the other sessions) + the API budget left (public.app_dev_requests), shared by the
 /// screens below.
 @MainActor final class DevRequests: ObservableObject {
-    @Published var requests: [DevRequest] = []   // phone requests and sessions
+    @Published var requests: [DevRequest] = []   // slim list rows (phone requests and sessions)
+    @Published var details: [String: DevRequest] = [:]   // full rows fetched lazily on open (public.app_dev_request_detail)
+    @Published var loadingDetail: Set<String> = []
+    @Published var detailErrors: [String: String] = [:]
     /// Finished sessions' pc_services restart not done yet: the PC does one restart for all of them in a gap between
     /// sessions (within ~30 min, or as soon as the queue is empty); the queue never waits for it.
     var restartNote: String? {
@@ -270,6 +281,7 @@ struct DevRequest: Identifiable, Hashable {
             let d = try await API(creds: creds).rpc("app_session_answer", json: ["p": p])
             let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             await load(creds)
+            if details[r.id] != nil { await loadDetail(key: r.id, creds) }
             return (o["followup_id"] as? NSNumber)?.intValue
         } catch {
             self.error = APIError.describe(error)
@@ -287,6 +299,7 @@ struct DevRequest: Identifiable, Hashable {
             let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
             await load(creds)
+            if details[r.id] != nil { await loadDetail(key: r.id, creds) }
             return (o["delivery"] as? String ?? "prompt", (o["followup_id"] as? NSNumber)?.intValue)
         } catch {
             self.error = APIError.describe(error)
@@ -323,10 +336,39 @@ struct DevRequest: Identifiable, Hashable {
         }
     }
 
+    /// Lazily loads one session's or request's full record (full summary, done/left, commit messages, code review
+    /// findings, notes, log_tail) from public.app_dev_request_detail so list polls stay small (#2004).
+    func loadDetail(key: String, _ creds: Credentials) async {
+        guard let parsed = DevRequest.parseKey(key) else { return }
+        loadingDetail.insert(key)
+        defer { loadingDetail.remove(key) }
+        do {
+            let d = try await API(creds: creds).rpc(
+                "app_dev_request_detail",
+                json: ["p_kind": parsed.kind, "p_id": parsed.id],
+                screen: "Work sessions"
+            )
+            if let o = try JSONSerialization.jsonObject(with: d) as? [String: Any],
+               var item = DevRequest(o, kind: parsed.kind == "request" ? "request" : "subagent") {
+                item.pcOffline = (o["pc_offline"] as? Bool) ?? pcOffline
+                if details.count >= 20, details[key] == nil, let drop = details.keys.first { details.removeValue(forKey: drop) }
+                details[key] = item
+                detailErrors.removeValue(forKey: key)
+            } else {
+                detailErrors[key] = "Session not found."
+            }
+        } catch {
+            guard !Task.isCancelled, (error as? URLError)?.code != .cancelled else { return }
+            detailErrors[key] = APIError.describe(error)
+        }
+    }
+
     func cancel(_ id: Int, _ creds: Credentials) async {
         do {
             _ = try await API(creds: creds).rpc("app_dev_request_cancel", json: ["p_id": id])
             await load(creds)
+            let k = "request-\(id)"
+            if details[k] != nil { await loadDetail(key: k, creds) }
         } catch {
             self.error = APIError.describe(error)
         }
@@ -337,6 +379,8 @@ struct DevRequest: Identifiable, Hashable {
         do {
             _ = try await API(creds: creds).rpc("app_dev_request_run_next", json: ["p_id": id])
             await load(creds)
+            let k = "request-\(id)"
+            if details[k] != nil { await loadDetail(key: k, creds) }
         } catch {
             self.error = APIError.describe(error)
         }
@@ -555,9 +599,21 @@ struct DevRequestDetail: View {
     @State private var showLog = false
 
     var body: some View {
-        let found = model.requests.first(where: { $0.id == key })
+        let detail = model.details[key]
+        let found = detail ?? model.requests.first(where: { $0.id == key })
+        let detailErr = model.detailErrors[key]
         List {
             if let r = found {
+                if let detailErr {
+                    Section { Text(detailErr).font(.footnote).foregroundStyle(.red) }
+                } else if detail == nil && model.loadingDetail.contains(key) {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading full details…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section {
                     WorkKindBadge(kind: r.kind)
                     Text(r.title).font(.body)
@@ -670,13 +726,27 @@ struct DevRequestDetail: View {
                         }
                     }
                 }
+            } else if let detailErr {
+                Text(detailErr).font(.footnote).foregroundStyle(.red)
+                Button("Retry") { Task { await model.loadDetail(key: key, store.creds) } }
             } else {
                 ProgressView()
             }
         }
         .navigationTitle(found.map { $0.isRequest && $0.kind == "request" ? "Request #\($0.rid)" : DevRequest.kindTitle($0.kind) } ?? "Work session")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await model.load(store.creds) }
+        .refreshable {
+            await model.load(store.creds)
+            await model.loadDetail(key: key, store.creds)
+        }
+        .task(id: key) {
+            while !Task.isCancelled {
+                await model.loadDetail(key: key, store.creds)
+                guard (model.details[key] ?? model.requests.first(where: { $0.id == key }))?.active == true else { break }
+                let s: UInt64 = key.hasPrefix("request-") ? 4 : 15
+                try? await Task.sleep(nanoseconds: s * 1_000_000_000)
+            }
+        }
     }
 }
 
@@ -748,7 +818,14 @@ struct ClaudeDoView: View {
             } message: {
                 Text("It commits and pushes its changes, and publishes the app if it changes it.")
             }
-            .task { await model.poll(store.creds) }
+            .task(id: sentID) {
+                guard let id = sentID else {
+                    await model.load(store.creds)
+                    return
+                }
+                if model.request(id) != nil { try? await Task.sleep(nanoseconds: 4_000_000_000) }
+                await model.poll(store.creds)
+            }
         }
     }
 
@@ -764,9 +841,10 @@ struct ClaudeDoView: View {
         do {
             let d = try await API(creds: store.creds).rpc("app_dev_request_create", json: ["p": p])
             let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
-            sentID = (o["id"] as? NSNumber)?.intValue
+            let createdID = (o["id"] as? NSNumber)?.intValue
             error = nil
             await model.load(store.creds)
+            sentID = createdID
         } catch {
             self.error = APIError.describe(error)
         }

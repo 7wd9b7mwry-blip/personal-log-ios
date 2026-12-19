@@ -163,6 +163,8 @@ struct OutEvent: Codable, Hashable, Identifiable {
     var val: Double = 0
     var unit: String?
     var sent = false
+    /// When the tap was queued (`at` can be an earlier time picked for a past day): how long it has waited to send.
+    var queuedAt: Date?
 
     var payload: [String: Any] {
         var p: [String: Any] = ["id": "app-" + id, "name": name, "kind": kind, "time": Fmt.iso(at), "val": val]

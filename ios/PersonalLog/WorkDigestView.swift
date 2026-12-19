@@ -59,7 +59,7 @@ struct CodeReviewSection: View {
         Section {
             Label(review.headline, systemImage: review.icon).foregroundStyle(review.color)
             if let s = review.summary, !s.isEmpty, review.status == "done" { Text(s).font(.callout) }
-            ForEach(review.findings, id: \.self) { f in
+            ForEach(review.findings.filter { !$0.title.isEmpty }, id: \.self) { f in
                 DisclosureGroup {
                     if let e = f.evidence, !e.isEmpty { Text(e).font(.caption).textSelection(.enabled) }
                     if let x = f.fix, !x.isEmpty { Text("Fix: " + x).font(.caption).foregroundStyle(.secondary) }

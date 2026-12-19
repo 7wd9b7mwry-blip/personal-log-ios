@@ -962,7 +962,7 @@ struct BedroomCard: View {
 
     private var lastNight: String? {
         guard let last = rows.last, let r = ModelChart.num(last["research"]) else { return nil }
-        var s = "Last night the room cost ~" + String(format: "%.1f", r) + " points of sleep efficiency"
+        var s = "Last night's bedroom estimate: ~" + String(format: "%.1f", r) + " sleep-efficiency points"
         if let f = ModelChart.num(last["fitted"]) { s += " (" + String(format: "%.1f", f) + " with weights fitted to your nights)" }
         var parts: [(String, Double)] = []
         for (k, v) in last["parts"] as? [String: Any] ?? [:] {
@@ -992,14 +992,18 @@ struct BedroomCard: View {
     }
 
     private var skillText: String? {
+        var parts: [String] = []
+        if let note = skill["skill_note"] as? String, !note.isEmpty { parts.append(note) }
         let f = skill["efficiency"] as? [String: Any] ?? [:]
         let r = skill["efficiency_research"] as? [String: Any] ?? [:]
-        guard let s = ModelChart.num(f["skill"]), let lo = ModelChart.num(f["lo"]), let hi = ModelChart.num(f["hi"]) else { return nil }
-        let n = (skill["n"] as? NSNumber)?.intValue ?? 0
-        var t = "Held out over \(n) nights, the fitted weights predicted sleep efficiency " + ModelChart.pct(s)
-            + " better than the trend alone (90 % CI " + ModelChart.pct(lo) + " to " + ModelChart.pct(hi) + ")"
-        if let rs = ModelChart.num(r["skill"]) { t += "; the research weights alone " + ModelChart.pct(rs) }
-        return t + "."
+        if let s = ModelChart.num(f["skill"]), let lo = ModelChart.num(f["lo"]), let hi = ModelChart.num(f["hi"]) {
+            let n = (skill["n"] as? NSNumber)?.intValue ?? 0
+            var t = "Held out over \(n) nights, the fitted weights predicted sleep efficiency " + ModelChart.pct(s)
+                + " better than the trend alone (90 % CI " + ModelChart.pct(lo) + " to " + ModelChart.pct(hi) + ")"
+            if let rs = ModelChart.num(r["skill"]) { t += "; the research weights alone " + ModelChart.pct(rs) }
+            parts.append(t + ".")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     var body: some View {
@@ -1008,7 +1012,7 @@ struct BedroomCard: View {
         let opts = ChartSpan.options(research.map(\.t))
         let hit = Scrub.nearest(research, at: sel, by: { $0.t })
         Card(title: "Bedroom",
-             intro: "What the bedroom cost each night in points of sleep efficiency, from temperature, humidity, CO2, light, noise and particles with research dose-response weights (bars); the line uses weights moved by your own nights.") {
+             intro: "Expert-weight estimate of how much the bedroom affected sleep each night (temperature, humidity, CO2, light, noise and particles; bars = research dose-response weights, line = weights fitted to your nights).") {
             if research.isEmpty {
                 Muted(text: loaded ? "No bedroom nights yet." : "Loading…")
             } else {

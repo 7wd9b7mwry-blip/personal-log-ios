@@ -17,6 +17,9 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var manager: CLLocationManager?
     private var queue: [[String: Any]] = []
     private var sending = false
+    /// Count of items from the currently in-flight batch that are still at the front of `queue`.
+    /// Decremented if cap-trimming drops from the front while a request is in flight (#2006).
+    private var inFlightCount = 0
     private let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("location_queue.json")
     private static let device = "log-app"
@@ -54,10 +57,19 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
         flush(creds)
     }
 
+    private func activeStatus() -> String {
+        guard let m = manager else { return "on" }
+        switch m.authorizationStatus {
+        case .authorizedAlways: return "on"
+        case .authorizedWhenInUse: return "on while the app is open (allow Always)"
+        default: return "not allowed (Settings > Log > Location: Always)"
+        }
+    }
+
     private func start(_ m: CLLocationManager) {
         m.startMonitoringSignificantLocationChanges()
         m.startMonitoringVisits()
-        status = m.authorizationStatus == .authorizedAlways ? "on" : "on while the app is open (allow Always)"
+        status = activeStatus()
     }
 
     private func refreshRegions(_ creds: Credentials) async {
@@ -105,7 +117,11 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
 
     private func add(_ feats: [[String: Any]]) {
         queue.append(contentsOf: feats)
-        if queue.count > 5000 { queue.removeFirst(queue.count - 5000) }
+        if queue.count > 5000 {
+            let drop = queue.count - 5000
+            queue.removeFirst(drop)
+            inFlightCount = max(0, inFlightCount - drop)
+        }
         save()
         flush(Credentials.load())
     }
@@ -125,33 +141,42 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
     func flush(_ creds: Credentials) {
         guard !sending, !queue.isEmpty, creds.isComplete else { return }
         sending = true
-        let batch = Array(queue.prefix(500))
-        let hasStale = batch.contains { feat in
-            guard let props = feat["properties"] as? [String: Any],
-                  let ts = props["timestamp"] as? String,
-                  let d = Self.parseISO(ts) else { return false }
-            return Date().timeIntervalSince(d) > 1800
-        }
         Task {
             let bg = BackgroundHold("PersonalLog.LocationFlush")
             defer {
                 bg.end()
+                inFlightCount = 0
                 sending = false
             }
-            do {
-                _ = try await API(creds: creds).rpc(
-                    "ingest_location",
-                    json: ["p_body": ["locations": batch], "p_token": creds.token],
-                    timeout: 10,
-                    screen: "Location",
-                    ignoreTransientTimeout: !hasStale
-                )
-                queue.removeFirst(min(batch.count, queue.count))
-                save()
-                lastSent = Date()
-                if !queue.isEmpty { flush(creds) }
-            } catch {
-                status = "send failed: \(APIError.describe(error))"
+            var batches = 0
+            while !queue.isEmpty && batches < 12 {
+                let batch = Array(queue.prefix(500))
+                inFlightCount = batch.count
+                let hasStale = batch.contains { feat in
+                    guard let props = feat["properties"] as? [String: Any],
+                          let ts = props["timestamp"] as? String,
+                          let d = Self.parseISO(ts) else { return false }
+                    return Date().timeIntervalSince(d) > 1800
+                }
+                do {
+                    _ = try await API(creds: creds).rpc(
+                        "ingest_location",
+                        json: ["p_body": ["locations": batch], "p_token": creds.token],
+                        timeout: 10,
+                        screen: "Location",
+                        ignoreTransientTimeout: !hasStale
+                    )
+                    let remove = min(inFlightCount, queue.count)
+                    if remove > 0 { queue.removeFirst(remove) }
+                    inFlightCount = 0
+                    save()
+                    lastSent = Date()
+                    status = activeStatus()
+                    batches += 1
+                } catch {
+                    status = "send failed: \(APIError.describe(error))"
+                    break
+                }
             }
         }
     }
