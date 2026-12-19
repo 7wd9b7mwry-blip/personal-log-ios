@@ -162,6 +162,10 @@ struct ReportHome: View {
                 }
                 if !r.tries.isEmpty {
                     Card(title: "Try this", intro: "From effect estimates that hold other factors equal. Ideas to test, not proof.") {
+                        if let ceil = r.tryPRealCeiling {
+                            Muted(text: "Every outcome here reads at most \(Int((ceil * 100).rounded()))% likely real: none beats chance yet. Leads ranked by size, not findings.")
+                                .padding(.bottom, 6)
+                        }
                         ForEach(r.tries.prefix(8)) { t in CardRow(route: .suggestion(t)) { TryRow(r: r, t: t) } }
                         if r.tries.count > 8 { Muted(text: "Strongest 8 of \(r.tries.count).").padding(.top, 6) }
                     }

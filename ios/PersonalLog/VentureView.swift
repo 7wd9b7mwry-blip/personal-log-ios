@@ -96,7 +96,12 @@ struct VentureView: View {
                     HStack {
                         Label("Outreach approvals", systemImage: "hand.raised")
                         Spacer()
+                        // counts for mvp / shortlist lines; drafts on paused / idea lines apart (#1689, 12-19)
                         let n = Hunt.int(data["pending_approvals"]) ?? 0
+                        let parked = Hunt.int(data["pending_approvals_parked"]) ?? 0
+                        if parked > 0 {
+                            Text("+\(parked) parked").font(.caption).foregroundStyle(.secondary)
+                        }
                         if n > 0 {
                             Text("\(n) waiting").font(.caption.bold()).foregroundStyle(.white)
                                 .padding(.horizontal, 7).padding(.vertical, 2).background(.orange, in: Capsule())
@@ -108,6 +113,10 @@ struct VentureView: View {
                         Label("MVP blockers", systemImage: "exclamationmark.octagon")
                         Spacer()
                         let n = Hunt.int(data["blockers_user"]) ?? 0, all = Hunt.int(data["blockers_open"]) ?? 0
+                        let parked = Hunt.int(data["blockers_user_parked"]) ?? 0
+                        if n > 0 && parked > 0 {
+                            Text("+\(parked) parked").font(.caption).foregroundStyle(.secondary)
+                        }
                         if n > 0 {
                             Text("\(n) need you").font(.caption.bold()).foregroundStyle(.white)
                                 .padding(.horizontal, 7).padding(.vertical, 2).background(.orange, in: Capsule())

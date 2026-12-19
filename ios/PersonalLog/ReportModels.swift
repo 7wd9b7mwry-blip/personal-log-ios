@@ -12,10 +12,12 @@ struct ReportData: Codable {
     var ai: RAI?
     var review: RReview?
     var weightUnit = "lb"
+    /// the P(real) every Try this outcome sits at (report.try_p_real_ceiling, review #247): said once over the card
+    var tryPRealCeiling: Double?
 
     enum CodingKeys: String, CodingKey {
         case date, timing, pairs, metrics, ai, review
-        case keyMetrics = "key_metrics", tries = "try", weightUnit = "weight_unit"
+        case keyMetrics = "key_metrics", tries = "try", weightUnit = "weight_unit", tryPRealCeiling = "try_p_real_ceiling"
     }
 
     init() {}
@@ -32,6 +34,7 @@ struct ReportData: Codable {
         ai = c.lossyOptional(RAI.self, forKey: .ai)
         review = c.lossyOptional(RReview.self, forKey: .review)
         weightUnit = c.lossyOptional(String.self, forKey: .weightUnit) ?? "lb"
+        tryPRealCeiling = c.lossyOptional(Double.self, forKey: .tryPRealCeiling)
     }
 
     /// Without the metrics of hidden domains (the app setting's hidden_domains) and every finding naming one.
