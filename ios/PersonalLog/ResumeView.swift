@@ -92,7 +92,8 @@ final class ResumeModel: ObservableObject {
     @Published var versionItems: [Int: [String: Double]] = [:]   // #1234: loaded lazily via app_resume_version_items
     @Published var loadingVersionItems = false
     private var versionItemsLoaded = false
-    @Published var ideas: [Idea] = []
+    @Published var ideas: [Idea] = []   // the Ideas board's, loaded when it opens (loadIdeas, #2323)
+    private var ideasLoaded = false
     @Published var ideaCounts: [String: Int] = [:]   // exact per status from app_resume (12-18: the board stuck at 1000)
     @Published var tracks: [Track] = []
     @Published var error: String?
@@ -184,7 +185,7 @@ final class ResumeModel: ObservableObject {
 
     func load(_ creds: Credentials) async {
         do {
-            let d = try await API(creds: creds).rpc("app_resume")
+            let d = try await API(creds: creds).rpc("app_resume_core")   // app_resume without the ideas (#2323)
             let o = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             let cur = o["current"] as? [String: Any]
             markdown = cur?["markdown"] as? String
@@ -238,31 +239,41 @@ final class ResumeModel: ObservableObject {
                              fit: Self.num(c?["fit"]), ats: Self.num(c?["ats_score"]))
             }
             ideaCounts = (o["idea_counts"] as? [String: Any] ?? [:]).compactMapValues { Self.num($0).map { Int($0) } }
-            ideas = (o["ideas"] as? [[String: Any]] ?? []).compactMap {
-                guard let id = Self.num($0["id"]), let t = $0["title"] as? String else { return nil }
-                return Idea(id: Int(id), kind: $0["kind"] as? String ?? "idea", title: t, body: $0["body"] as? String,
-                            example: $0["example"] as? String, author: $0["author"] as? String ?? "",
-                            status: $0["status"] as? String ?? "open", statusNote: $0["status_note"] as? String,
-                            tried: Int(Self.num($0["tried"]) ?? 0), at: Self.date($0["at"]),
-                            comments: ($0["comments"] as? [[String: Any]] ?? []).compactMap { c in
-                                guard let cid = Self.num(c["id"]), let b = c["body"] as? String else { return nil }
-                                return IdeaComment(id: Int(cid), author: c["author"] as? String ?? "", stance: c["stance"] as? String ?? "note",
-                                                   body: b, example: c["example"] as? String, at: Self.date(c["at"]),
-                                                   versionID: Self.num(c["version_id"]).map { Int($0) },
-                                                   accepted: (c["data"] as? [String: Any])?["accepted"] as? Bool,
-                                                   review: Self.num((c["data"] as? [String: Any])?["review"]),
-                                                   currentReview: Self.num((c["data"] as? [String: Any])?["current_review"]),
-                                                   tracks: c["tracks"] as? [String] ?? [], items: c["items"] as? [String] ?? [])
-                            }, versionID: Self.num($0["version_id"]).map { Int($0) }, track: $0["track"] as? String ?? "general",
-                            tracks: $0["tracks"] as? [String] ?? [], items: $0["items"] as? [String] ?? [],
-                            updated: Self.date($0["updated_at"]), change: $0["change"] as? String ?? "other",
-                            reason: $0["reason"] as? String)
-            }
             error = nil
         } catch {
             self.error = APIError.describe(error)
         }
         loaded = true
+        if ideasLoaded { await loadIdeas(creds) }   // the board was opened: keep it fresh after an action
+    }
+
+    /// The Ideas board's ideas with their comments (app_resume_ideas, ~2.3 MB): only when the board opens, not on every
+    /// Resume open (#2323); the Resume screen shows ideaCounts.
+    func loadIdeas(_ creds: Credentials) async {
+        guard creds.isComplete,
+              let d = try? await API(creds: creds).rpc("app_resume_ideas"),
+              let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
+        ideas = (o["ideas"] as? [[String: Any]] ?? []).compactMap {
+            guard let id = Self.num($0["id"]), let t = $0["title"] as? String else { return nil }
+            return Idea(id: Int(id), kind: $0["kind"] as? String ?? "idea", title: t, body: $0["body"] as? String,
+                        example: $0["example"] as? String, author: $0["author"] as? String ?? "",
+                        status: $0["status"] as? String ?? "open", statusNote: $0["status_note"] as? String,
+                        tried: Int(Self.num($0["tried"]) ?? 0), at: Self.date($0["at"]),
+                        comments: ($0["comments"] as? [[String: Any]] ?? []).compactMap { c in
+                            guard let cid = Self.num(c["id"]), let b = c["body"] as? String else { return nil }
+                            return IdeaComment(id: Int(cid), author: c["author"] as? String ?? "", stance: c["stance"] as? String ?? "note",
+                                               body: b, example: c["example"] as? String, at: Self.date(c["at"]),
+                                               versionID: Self.num(c["version_id"]).map { Int($0) },
+                                               accepted: (c["data"] as? [String: Any])?["accepted"] as? Bool,
+                                               review: Self.num((c["data"] as? [String: Any])?["review"]),
+                                               currentReview: Self.num((c["data"] as? [String: Any])?["current_review"]),
+                                               tracks: c["tracks"] as? [String] ?? [], items: c["items"] as? [String] ?? [])
+                        }, versionID: Self.num($0["version_id"]).map { Int($0) }, track: $0["track"] as? String ?? "general",
+                        tracks: $0["tracks"] as? [String] ?? [], items: $0["items"] as? [String] ?? [],
+                        updated: Self.date($0["updated_at"]), change: $0["change"] as? String ?? "other",
+                        reason: $0["reason"] as? String)
+        }
+        ideasLoaded = true
     }
 
     /// Uploads files one by one (app_resume_upload); the PC reads them within ~10 minutes. kind "detail": a file for
@@ -354,7 +365,7 @@ struct ResumeView: View {
                         row("Versions", "clock.arrow.circlepath", "\(model.history.count)")
                     }
                 }
-                if !model.ideas.isEmpty {
+                if model.ideaCounts.values.reduce(0, +) > 0 || !model.ideas.isEmpty {
                     NavigationLink { ResumeIdeasPage(model: model) } label: {
                         row("Ideas board", "lightbulb", "\(model.ideaCounts["open"] ?? model.ideas.filter { $0.status == "open" }.count) open")
                     }
@@ -739,6 +750,7 @@ struct ResumeVersionsPage: View {
 /// subsection, add / remove / replace content, other; resume.idea.change, phone requests #385, #395), filterable by
 /// that, by the score or criterion they aim at (resume.idea.reason, #395) and by the resume section they touch.
 struct ResumeIdeasPage: View {
+    @EnvironmentObject var store: Store
     @ObservedObject var model: ResumeModel
     @State private var mode = "ideas"
     @State private var sort = "board"
@@ -891,6 +903,8 @@ struct ResumeIdeasPage: View {
         .searchable(text: $search, prompt: mode == "ideas" ? "Words in ideas and comments" : "Words in comments")
         .navigationTitle("Ideas board")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await model.loadIdeas(store.creds) }
+        .refreshable { await model.loadIdeas(store.creds) }
     }
 
     private func commentRow(_ i: ResumeModel.Idea, _ c: ResumeModel.IdeaComment) -> some View {
