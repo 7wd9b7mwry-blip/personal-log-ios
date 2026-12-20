@@ -16,7 +16,7 @@ struct IssuesView: View {
     private func reload() async {
         async let b = store.fetchBacklog()
         async let f = store.fetchFeatures()
-        (backlog, features) = await (b, f)
+        (backlog, features) = await (b, f.rows)
     }
 
     var body: some View {

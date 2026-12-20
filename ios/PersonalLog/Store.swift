@@ -797,10 +797,21 @@ final class Store: ObservableObject {
         return (try? Lenient.array(BacklogItem.self, from: data, decoder: Self.isoDecoder)) ?? []
     }
 
-    /// The ideas and feature requests (public.app_features).
-    func fetchFeatures() async -> [Feature] {
-        guard creds.isComplete, let data = try? await API(creds: creds).rpc("app_features", json: [:]) else { return [] }
-        return (try? Lenient.array(Feature.self, from: data, decoder: Self.isoDecoder)) ?? []
+    /// The ideas list (public.app_ideas_list, #2323; app_features was ~4 MB): the open ideas and the 50 most recently
+    /// done / declined ones (allClosed: every one), details cut to 240 characters (Feature.details_cut), no history;
+    /// closedTotal counts every done / declined one. The idea page loads its full row with fetchFeature.
+    func fetchFeatures(allClosed: Bool = false) async -> (rows: [Feature], closedTotal: Int) {
+        struct Page: Decodable { @LossyArray var rows: [Feature]; var closed_total: Int? }
+        guard creds.isComplete,
+              let data = try? await API(creds: creds).rpc("app_ideas_list", json: ["p": allClosed ? ["closed": "all"] : [:]]),
+              let page = try? Self.isoDecoder.decode(Page.self, from: data) else { return ([], 0) }
+        return (page.rows, page.closed_total ?? 0)
+    }
+
+    /// One idea in full: details, history (public.app_feature).
+    func fetchFeature(_ id: Int) async -> Feature? {
+        guard creds.isComplete, let data = try? await API(creds: creds).rpc("app_feature", json: ["p_id": id]) else { return nil }
+        return try? Self.isoDecoder.decode(Feature.self, from: data)
     }
 
     /// Add, change or delete an idea (public.app_feature_save); nil when saved, else the error.

@@ -1005,8 +1005,9 @@ struct MediaToRateView: View {
         .sheet(item: $rating, onDismiss: { Task { await load() } }) { t in RateSheet(title: t) }
     }
 
+    /// the to-rate titles only (app_media_to_rate, #2323: app_watched was ~422 KB for the Tasks badge)
     static func titles(_ store: Store) async -> [WatchedView.Title] {
-        guard let d = try? await API(creds: store.creds).rpc("app_watched"),
+        guard let d = try? await API(creds: store.creds).rpc("app_media_to_rate"),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
         return (j["titles"] as? [[String: Any]] ?? []).map(WatchedView.Title.init)
     }

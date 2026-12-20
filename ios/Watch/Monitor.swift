@@ -101,6 +101,9 @@ final class Monitor: NSObject, ObservableObject {
     private var mMotion = 0, mGyro = 0, mN = 0, mNear = 0
     private var mGrav = [0, 0, 0]
     private var mHr = 0, mHrN = 0
+    /// when the last heart rate came in, and when a stale battery state was last recorded (#2263)
+    private var lastHrAt: Date?
+    private var batteryStaleLogged: Date?
     private var smart: SmartVibes
 
     override init() {
@@ -352,6 +355,24 @@ final class Monitor: NSObject, ObservableObject {
     private var charging: Bool {
         let s = WKInterfaceDevice.current().batteryState
         return s == .charging || s == .full
+    }
+
+    /// On the charger the Watch reads no heart rate, so a charging / full state with heart rate in the last 2 min is
+    /// stale (#2263: 38 h of 'charging' at a frozen 100 % while worn, 12-18). Then the battery monitoring is re-armed
+    /// so watchOS refreshes the state, a 'battery_stale' record goes up at most once an hour, and it counts as worn.
+    var onCharger: Bool {
+        guard charging else { return false }
+        guard let h = lastHrAt, Date().timeIntervalSince(h) < 120 else { return true }
+        let dev = WKInterfaceDevice.current()
+        let state = dev.batteryState.rawValue, level = battery
+        dev.isBatteryMonitoringEnabled = false
+        dev.isBatteryMonitoringEnabled = true
+        if batteryStaleLogged.map({ Date().timeIntervalSince($0) > 3600 }) ?? true {
+            batteryStaleLogged = Date()
+            record("battery_stale", ["state": state, "battery": level, "after": dev.batteryState.rawValue,
+                                     "battery_after": battery])
+        }
+        return false
     }
 
     // MARK: motion
@@ -778,6 +799,7 @@ final class Monitor: NSObject, ObservableObject {
 
     private func flushMinute() {
         guard mN > 0 else { minuteStart = Date(); return }
+        let charging = onCharger
         var m: [String: Any] = ["at": Uploader.iso(minuteStart), "motion": mMotion / mN, "gyro": mGyro / mN,
                                 "gx": mGrav[0] / mN, "gy": mGrav[1] / mN, "gz": mGrav[2] / mN,
                                 "battery": battery, "charging": charging, "near_s": mNear / detector.cfg.sampleHz,
@@ -839,7 +861,7 @@ extension Monitor: HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
         guard types.contains(hrType),
               let q = b.statistics(for: hrType)?.mostRecentQuantity() else { return }
         let bpm = Int(q.doubleValue(for: HKUnit.count().unitDivided(by: .minute())).rounded())
-        Task { @MainActor in self.heartRate = bpm; self.mHr += bpm; self.mHrN += 1 }
+        Task { @MainActor in self.heartRate = bpm; self.mHr += bpm; self.mHrN += 1; self.lastHrAt = Date() }
     }
 }
 

@@ -19,6 +19,7 @@ struct Feature: Codable, Hashable, Identifiable {
     let priority: Int?       // 1-100, higher = sooner (the filing agent, the daily AI re-rank or a formula)
     let priority_reason: String?   // the AI re-rank's one line on why
     var comment_count: Int?  // analysis.item_comment (CommentsView.swift)
+    var details_cut: Bool?   // the list's details are cut to 240 characters (app_ideas_list); IdeaView loads the full row
     @LossyOptionalArray var history: [Event]? = nil   // added / status / effort changes, oldest first
 
     struct Event: Codable, Hashable { var at: String?; var change: String?; var note: String? }
@@ -68,8 +69,10 @@ struct IdeasView: View {
     @State private var adding = false
     @State private var error: String?
     @State private var ranked = false
+    @State private var closedTotal = 0
+    @State private var allClosed = false
 
-    private func reload() async { features = await store.fetchFeatures() }
+    private func reload() async { (features, closedTotal) = await store.fetchFeatures(allClosed: allClosed) }
 
     var body: some View {
         List {
@@ -91,7 +94,12 @@ struct IdeasView: View {
             }
             let closed = features.filter(\.closed)
             if !closed.isEmpty {
-                Section("Done or declined") { ForEach(closed) { row($0) } }
+                Section("Done or declined") {
+                    ForEach(closed) { row($0) }
+                    if closed.count < closedTotal {
+                        Button("Show all \(closedTotal)") { allClosed = true; Task { await reload() } }
+                    }
+                }
             }
             RecentlyDeletedSection(area: "ideas")   // deleted ideas, with Restore (UndoDelete.swift)
         }
@@ -302,12 +310,13 @@ struct IdeaView: View {
         .background(Theme.page.ignoresSafeArea())
         .navigationTitle("Idea")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Edit") { editing = true } } }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Edit") { editing = true }.disabled(f.details_cut == true) } }
         .sheet(isPresented: $editing, onDismiss: { Task { await reload() } }) { FeatureEditView(feature: feature) }
         .sheet(isPresented: $claude) {   // DevRequestView.swift
             ClaudeDoView(featureID: f.id, issueID: nil, context: f.details.isEmpty ? f.title : "\(f.title)\n\(f.details)")
         }
         .onAppear { area = feature.area ?? ""; source = feature.source }
+        .task { if feature.details_cut == true || feature.history == nil { await reload() } }   // the list's row is cut
         .refreshable { await reload() }
     }
 
@@ -336,7 +345,7 @@ struct IdeaView: View {
     }
 
     private func reload() async {
-        if let f = await store.fetchFeatures().first(where: { $0.id == feature.id }) {
+        if let f = await store.fetchFeature(feature.id) {
             feature = f
             area = f.area ?? ""
             source = f.source

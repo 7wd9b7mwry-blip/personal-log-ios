@@ -222,14 +222,11 @@ struct MoreView: View {
         .task { await loadRetired() }
     }
 
+    /// the retired screens' keys only (app_retired_screens, #2323: app_labs was ~466 KB on every More open)
     private func loadRetired() async {
-        guard let d = try? await API(creds: store.creds).rpc("app_labs"),
-              let labs = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return }
-        let prefix = "sunset.screen."
-        retired = labs.compactMap { l -> String? in
-            guard let k = l["key"] as? String, k.hasPrefix(prefix), l["value"] as? String == "off" else { return nil }
-            return String(k.dropFirst(prefix.count))
-        }.sorted().joined(separator: ",")
+        guard let d = try? await API(creds: store.creds).rpc("app_retired_screens"),
+              let keys = try? JSONSerialization.jsonObject(with: d) as? [String] else { return }
+        retired = keys.sorted().joined(separator: ",")
     }
 }
 

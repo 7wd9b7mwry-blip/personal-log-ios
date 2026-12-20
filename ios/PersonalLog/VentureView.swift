@@ -798,6 +798,9 @@ struct VentureApprovalRow: View {
             Text(a["draft"] as? String ?? "").font(.callout).textSelection(.enabled)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            if status == "pending", a["step_kind"] as? String == "setup" {
+                Text("Setup step: the line's outreach waits on this").font(.caption.bold()).foregroundStyle(.orange)
+            }
             if let w = a["why"] as? String { Text("Why: " + w).font(.caption).foregroundStyle(.secondary) }
             if let c = Hunt.num(a["cost_usd"]), c > 0 { Text("Cost: " + (Hunt.money(c) ?? "")).font(.caption.bold()) }
             if let n = a["decided_note"] as? String { Text("Your note: " + n).font(.caption) }

@@ -565,8 +565,7 @@ final class BMSession: ObservableObject {
         if (defaults.object(forKey: "bmControlDay") as? Date) != day { n = 0 }
         guard Double(n) < perDay, Double.random(in: 0..<1) < perDay / (16 * 60) else { return }
         guard Date().timeIntervalSince(lastCaptureEnd) > 3600 else { return controlSkip("recent_bm") }
-        let st = WKInterfaceDevice.current().batteryState
-        guard st != .charging, st != .full else { return controlSkip("charging") }
+        guard !Monitor.shared.onCharger else { return controlSkip("charging") }
         let to = Date(), from = to.addingTimeInterval(-minutes * 60)
         guard let oldest = MotionRing.shared.oldest, oldest <= from.timeIntervalSince1970 else {
             return controlSkip("ring_short", ["ring_s": MotionRing.shared.oldest.map { Int(to.timeIntervalSince1970 - $0) } ?? -1])
