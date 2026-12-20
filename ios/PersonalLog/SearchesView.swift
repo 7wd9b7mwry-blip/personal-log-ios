@@ -71,6 +71,19 @@ enum Hunt {
             return "a step failed"
         }.joined(separator: "; ")
     }
+    /// A deadline criterion's score ("Arrives by Christmas" on the gift searches, #2194), nil when the search has none.
+    static func arrival(_ c: [String: Any]) -> Double? {
+        let s = (c["scores"] as? [[String: Any]] ?? []).first {
+            let l = ($0["label"] as? String ?? "").lowercased()
+            return l.contains("arrives by") || l.contains("arrive by") || l.contains("delivered by")
+        }
+        return s.flatMap { num($0["score"]) }
+    }
+    /// The criterion's rubric gives 30 for 'shipping unclear'; 60+ needs a stated date, stock + US shipping or pickup.
+    static func arrivalLabel(_ v: Double) -> (String, Color) {
+        v >= 80 ? ("arrives in time", .green) : v >= 60 ? ("likely in time", .teal)
+            : v >= 30 ? ("delivery unclear", .orange) : ("likely too late", .red)
+    }
 }
 
 /// A deal badge (Great deal green, Good deal teal).
@@ -810,10 +823,16 @@ struct HuntView: View {
     /// When this page was opened before this visit (app_hunt_seen): candidates first seen after it get a "new" badge.
     @State private var seenBefore: Date?
     @State private var stamped = false
+    /// Gift searches (#2194): list only candidates whose deadline criterion reads 'likely in time' or better.
+    @State private var inTimeOnly = false
 
     private var search: [String: Any] { data["search"] as? [String: Any] ?? [:] }
     private var criteria: [[String: Any]] { data["criteria"] as? [[String: Any]] ?? [] }
-    private var candidates: [[String: Any]] { data["candidates"] as? [[String: Any]] ?? [] }
+    private var allCandidates: [[String: Any]] { data["candidates"] as? [[String: Any]] ?? [] }
+    private var hasArrival: Bool { allCandidates.contains { Hunt.arrival($0) != nil } }
+    private var candidates: [[String: Any]] {
+        inTimeOnly ? allCandidates.filter { (Hunt.arrival($0) ?? 0) >= 60 } : allCandidates
+    }
     /// A must-have not scored yet (hunt.ranked.unchecked): kept out of the ranking, likeliest to pass first.
     private var unchecked: [[String: Any]] { data["unchecked"] as? [[String: Any]] ?? [] }
     private var runs: [[String: Any]] { data["runs"] as? [[String: Any]] ?? [] }
@@ -908,6 +927,9 @@ struct HuntView: View {
                           options: [("open", "By tier"), ("quality", "Quality"), ("price", "Price"),
                                     ("cheap", "Cheapest good enough"), ("shortlist", "Shortlist"),
                                     ("dismissed", "Dismissed (\(Hunt.int(data["dismissed"]) ?? 0))")])
+                if hasArrival {
+                    Toggle("Only what arrives in time (\(allCandidates.filter { (Hunt.arrival($0) ?? 0) >= 60 }.count))", isOn: $inTimeOnly)
+                }
                 if candidates.isEmpty { Text("Nothing here yet.").foregroundStyle(.secondary) }
                 if show == "open" {
                     // one row per tier (#263): the tier, its cheapest product; tap in for the tier's products
@@ -1116,6 +1138,10 @@ struct HuntView: View {
                         Text(l).foregroundStyle(Hunt.dealColor(l))
                     }
                     if c["status"] as? String == "shortlist" { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                    if let a = Hunt.arrival(c) {
+                        let al = Hunt.arrivalLabel(a), l = al.0, col = al.1
+                        Text(l).foregroundStyle(col).lineLimit(1)
+                    }
                     if claimed { Text("Claimed").bold().foregroundStyle(.orange) }
                     if isUnchecked, let t = (attrs["_triage"] as? [String: Any])?["verdict"] as? String, t == "likely" {
                         Text("title fits")
@@ -1188,7 +1214,10 @@ struct HuntView: View {
             } else {
                 Text("No current price").font(.caption).foregroundStyle(.secondary)
             }
-            Text("\(g.members.count) product\(g.members.count == 1 ? "" : "s")").font(.caption2).foregroundStyle(.secondary)
+            let inTime = g.members.filter { (Hunt.arrival($0) ?? 0) >= 60 }.count
+            Text("\(g.members.count) product\(g.members.count == 1 ? "" : "s")"
+                 + (hasArrival && !inTimeOnly ? " · \(inTime) likely in time" : ""))
+                .font(.caption2).foregroundStyle(.secondary)
         }
     }
 
@@ -1342,6 +1371,20 @@ struct HuntCandidatePage: View {
                     Text("Marks your product in this supplement's watch: a clearly better or much cheaper one then shows as a switch, and its cost a day feeds your supplement costs.")
                 }
             }
+            if let a = Hunt.arrival(c) {
+                // gift searches (#2194): decide in one tap; the feedback is what the AI learns from
+                let al = Hunt.arrivalLabel(a), l = al.0, col = al.1
+                Section {
+                    HStack {
+                        Button("Buy this one") { Task { await quick("shortlist", "Buying this one") } }.buttonStyle(.borderedProminent)
+                        Button("Skip") { Task { await quick("dismissed", "Skip") } }.buttonStyle(.bordered)
+                        Spacer()
+                        Text(saved ? "Saved" : Hunt.cap(l)).font(.caption).foregroundStyle(saved ? .secondary : col)
+                    }
+                } footer: {
+                    Text("Buy stars it on the Shortlist, Skip dismisses it; both save a note the search learns from. Delivery is read from the product page (score under Scores).")
+                }
+            }
             if product { HuntProductSections(candidate: c) }
             Section {
                 HStack(alignment: .firstTextBaseline) {
@@ -1474,6 +1517,13 @@ struct HuntCandidatePage: View {
             saved = true
             await changed()
         } catch { self.error = APIError.describe(error) }
+    }
+
+    /// Buy / Skip (#2194): the status plus a note, keeping a note already written.
+    private func quick(_ s: String, _ n: String) async {
+        status = s
+        if note.trimmingCharacters(in: .whitespaces).isEmpty { note = n }
+        await save()
     }
 
     private func setMine(_ on: Bool) async {
