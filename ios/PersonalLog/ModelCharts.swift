@@ -140,6 +140,9 @@ struct TodayCurves {
     var dimFrom: Date?
     var clockNote: String?
     var clockGated = false
+    /// public.app_today_curves 'gate_skill': the gate's held-out check on sleep latency (#2238); false = not borne out
+    /// yet (nil on an older payload: no claim either way).
+    var gateBorneOut: Bool?
 
     init?(_ j: [String: Any]) {
         guard let s = ModelChart.instant(j["start"]) else { return nil }
@@ -165,6 +168,7 @@ struct TodayCurves {
         dimFrom = ModelChart.instant(c["dim_from"])
         clockNote = c["note"] as? String
         clockGated = (c["gated"] as? Bool) ?? false
+        gateBorneOut = (j["gate_skill"] as? [String: Any])?["borne_out"] as? Bool
     }
 
     var end: Date { time(max(count - 1, 0)) }
@@ -453,7 +457,9 @@ struct SleepPressureCard: View {
 
     private var headline: String {
         guard let g = d.gate else { return "Sleep pressure stays under the threshold through the morning" }
-        var s = "Sleep comes easiest from ~" + ModelChart.time(g)
+        var s = d.gateBorneOut == false
+            ? "Model's easiest-sleep guess ~" + ModelChart.time(g) + ", not yet borne out by your sleep latency"
+            : "Sleep comes easiest from ~" + ModelChart.time(g)
         if let bed = d.bed { s += " · planned bed " + ModelChart.time(bed) }
         return s
     }

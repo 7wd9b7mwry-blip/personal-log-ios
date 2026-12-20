@@ -11,6 +11,7 @@ struct FoodView: View {
     @State private var effects: [String: EffectInfo] = [:]   // recipe -> its effect badge (app_entity_badges 'food')
     @State private var effectOpen: EffectTarget?
     @State private var healthOpen: FoodHealthTarget?
+    @State private var loggedWeek: String?   // "Food logged 3 of the last 7 days ..." (public.app_food_logged_week, #2297)
 
     var embedded = false   // a category of the Log tab (pushed there), not a tab of its own
 
@@ -27,6 +28,24 @@ struct FoodView: View {
         .pushPage(item: $healthOpen) { .foodHealth(Carried(id: $0.id, value: $0)) }
     }
 
+    /// "Food logged 3 of the last 7 days" while a recent day's log has under the analysis's minimum (1200 kcal): those
+    /// days read as unlogged, not as intake, in the effects analysis. Nil (no line) when every day is logged.
+    private func loadLoggedWeek() async {
+        guard store.creds.isComplete,
+              let data = try? await API(creds: store.creds).rpc("app_food_logged_week"),
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let unlogged = (j["unlogged"] as? NSNumber)?.intValue
+        else { return }
+        guard unlogged > 0 else { loggedWeek = nil; return }
+        let logged = (j["logged"] as? NSNumber)?.intValue ?? 0
+        let away = (j["away"] as? NSNumber)?.intValue ?? 0
+        let minKcal = (j["min_kcal"] as? NSNumber)?.intValue ?? 1200
+        var line = "Food logged \(logged) of the last \(7 - away) days"
+        if away > 0 { line += " (\(away) away)" }
+        line += ": \(unlogged) under \(minKcal) kcal count as unlogged in the analysis, not as intake."
+        loggedWeek = line
+    }
+
     /// The food screen; inside Log (embedded) it rides Log's navigation, on its own it has its own.
     @ViewBuilder private var content: some View {
         VStack(spacing: 0) {
@@ -35,7 +54,10 @@ struct FoodView: View {
             List {
                 if search.isEmpty {
                     Section { NavigationLink(value: EntityRoute.foodToday) { FoodTodayRow() } } footer: {
-                        Text(FoodHealth.explainer)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let loggedWeek { Text(loggedWeek).foregroundStyle(.orange) }
+                            Text(FoodHealth.explainer)
+                        }
                     }
                     if store.foodSuggest.isEmpty, let left = store.foodDay?.left["energy"], left <= 0 {
                         // nothing fits what's left (feature request #60): say so rather than hide the section
@@ -77,8 +99,8 @@ struct FoodView: View {
                     }
                 }
             }
-            .refreshable { await store.refresh(); await store.flushFood(); await store.loadFoodDay() }
-            .task { await store.loadFoodDay(); effects = await EffectInfo.load(store, kind: "food") }
+            .refreshable { await store.refresh(); await store.flushFood(); await store.loadFoodDay(); await loadLoggedWeek() }
+            .task { await store.loadFoodDay(); effects = await EffectInfo.load(store, kind: "food"); await loadLoggedWeek() }
             .loadsRecentlyDeleted("recipes")
             .overlay {
                 if store.recipes.names.isEmpty {
