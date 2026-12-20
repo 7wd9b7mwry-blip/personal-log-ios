@@ -357,6 +357,7 @@ struct HuntCategoryView: View {
     @State private var adding = false
     @State private var askAI = false
     @State private var showCompleted = false
+    @State private var showEmpty = false
 
     private var shown: [[String: Any]] {
         items.filter { s in
@@ -365,7 +366,13 @@ struct HuntCategoryView: View {
             return !exclude.contains(k)
         }
     }
-    private var openSearches: [[String: Any]] { shown.filter { !($0["completed_at"] is String) } }
+    private var openAll: [[String: Any]] { shown.filter { !($0["completed_at"] is String) } }
+    /// #2194: searches that have run and still hold no candidate (the 30+ supplement searches) fold away.
+    private static func isEmpty(_ s: [String: Any]) -> Bool {
+        (Hunt.int(s["candidates"]) ?? 0) == 0 && (Hunt.int(s["proposed"]) ?? 0) == 0 && s["last_run_at"] is String
+    }
+    private var openSearches: [[String: Any]] { openAll.filter { !Self.isEmpty($0) } }
+    private var emptySearches: [[String: Any]] { openAll.filter { Self.isEmpty($0) } }
     private var completedSearches: [[String: Any]] { shown.filter { $0["completed_at"] is String } }
     private var openGroups: [[String: Any]] { groups.filter { !($0["completed_at"] is String) } }
     private var completedGroups: [[String: Any]] { groups.filter { $0["completed_at"] is String } }
@@ -382,9 +389,16 @@ struct HuntCategoryView: View {
                 } header: { Text("Buying together") }
             }
             Section {
-                if openSearches.isEmpty { Text(shown.isEmpty ? "No searches here yet." : "No open searches.").foregroundStyle(.secondary) }
+                if openSearches.isEmpty { Text(shown.isEmpty ? "No searches here yet." : "No open searches with candidates.").foregroundStyle(.secondary) }
                 ForEach(Array(openSearches.enumerated()), id: \.offset) { _, s in
                     NavigationLink { HuntView(id: Hunt.int(s["id"]) ?? 0) } label: { HuntSearchRow(s: s) }
+                }
+                if !emptySearches.isEmpty {
+                    DisclosureGroup("Nothing found yet (\(emptySearches.count))", isExpanded: $showEmpty) {
+                        ForEach(Array(emptySearches.enumerated()), id: \.offset) { _, s in
+                            NavigationLink { HuntView(id: Hunt.int(s["id"]) ?? 0) } label: { HuntSearchRow(s: s) }
+                        }
+                    }
                 }
             } footer: {
                 Text("Each search looks for new candidates on its schedule and ranks them by your criteria; a candidate is scored once per criterion.")
@@ -417,7 +431,8 @@ struct HuntCategoryView: View {
     }
 
     private var summary: String {
-        var t = "\(openSearches.count) search\(openSearches.count == 1 ? "" : "es")"
+        var t = "\(openAll.count) search\(openAll.count == 1 ? "" : "es")"
+        if !emptySearches.isEmpty { t += " (\(emptySearches.count) with nothing yet)" }
         if !completedSearches.isEmpty { t += " · \(completedSearches.count) completed" }
         if let newest = shown.compactMap({ Hunt.date($0["last_run_at"]) }).max() {
             t += " · checked " + newest.formatted(.relative(presentation: .named))
