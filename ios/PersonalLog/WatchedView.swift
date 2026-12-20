@@ -957,7 +957,7 @@ struct RatingsView: View {
 
     private func load() async {
         do {
-            let d = try await API(creds: store.creds).rpc("app_watched")
+            let d = try await API(creds: store.creds).rpc("app_ratings")   // #2323: the rated rows only (app_watched ~420 KB)
             let j = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             titles = (j["rated"] as? [[String: Any]] ?? []).map(WatchedView.Title.init)
             error = nil
