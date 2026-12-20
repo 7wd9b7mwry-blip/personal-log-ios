@@ -104,6 +104,8 @@ final class Monitor: NSObject, ObservableObject {
     /// when the last heart rate came in, and when a stale battery state was last recorded (#2263)
     private var lastHrAt: Date?
     private var batteryStaleLogged: Date?
+    /// when battery monitoring was last re-armed: at most every 10 min (#2387; the getter runs every flush and BM check)
+    private var batteryRearmedAt: Date?
     private var smart: SmartVibes
 
     override init() {
@@ -359,10 +361,13 @@ final class Monitor: NSObject, ObservableObject {
 
     /// On the charger the Watch reads no heart rate, so a charging / full state with heart rate in the last 2 min is
     /// stale (#2263: 38 h of 'charging' at a frozen 100 % while worn, 12-18). Then the battery monitoring is re-armed
-    /// so watchOS refreshes the state, a 'battery_stale' record goes up at most once an hour, and it counts as worn.
+    /// so watchOS refreshes the state (at most every 10 min, #2387), a 'battery_stale' record goes up at most once an
+    /// hour, and it counts as worn. Callers that log the level read it before this (a fresh re-arm can read -1).
     var onCharger: Bool {
         guard charging else { return false }
         guard let h = lastHrAt, Date().timeIntervalSince(h) < 120 else { return true }
+        guard batteryRearmedAt.map({ Date().timeIntervalSince($0) > 600 }) ?? true else { return false }
+        batteryRearmedAt = Date()
         let dev = WKInterfaceDevice.current()
         let state = dev.batteryState.rawValue, level = battery
         dev.isBatteryMonitoringEnabled = false
@@ -799,10 +804,11 @@ final class Monitor: NSObject, ObservableObject {
 
     private func flushMinute() {
         guard mN > 0 else { minuteStart = Date(); return }
+        let level = battery   // before onCharger: its re-arm can leave the level at -1 for a moment (#2387)
         let charging = onCharger
         var m: [String: Any] = ["at": Uploader.iso(minuteStart), "motion": mMotion / mN, "gyro": mGyro / mN,
                                 "gx": mGrav[0] / mN, "gy": mGrav[1] / mN, "gz": mGrav[2] / mN,
-                                "battery": battery, "charging": charging, "near_s": mNear / detector.cfg.sampleHz,
+                                "battery": level, "charging": charging, "near_s": mNear / detector.cfg.sampleHz,
                                 "state": running ? "watching" : "off"]
         let hr = mHrN > 0 ? Int((Double(mHr) / Double(mHrN)).rounded()) : nil
         if let hr { m["hr"] = hr }
@@ -827,7 +833,7 @@ final class Monitor: NSObject, ObservableObject {
         if running, !charging, mMotion / mN >= 10, habitBout == nil, detector.state == .idle {
             askLabel(sample: "random", region: nil)
         }
-        if running, let f = SessionKeeper.shared.minute(battery: battery, charging: charging, runningSince: runningSince) {
+        if running, let f = SessionKeeper.shared.minute(battery: level, charging: charging, runningSince: runningSince) {
             record("alive", f)   // memory / CPU every 15 min: why a session dies (SessionKeeper)
         }
         mMotion = 0; mGyro = 0; mN = 0; mNear = 0; mGrav = [0, 0, 0]; mHr = 0; mHrN = 0
