@@ -85,6 +85,8 @@ final class Monitor: NSObject, ObservableObject {
     /// recycles; still minutes neither count nor reset. At most 3 recycles a day: a real HR outage the restart
     /// doesn't fix isn't ended every 90 min (#1364).
     private var hrQuietMin = 0
+    /// the last flushed minute was on the charger: smart vibes skip that minute and the next (the flag can lag, #2387)
+    private var lastMinuteCharging = false
     private var hrQuietStops: [Date] = []
     /// how and when the last session ended (in memory)
     private(set) var lastEnd: (why: String, at: Date)?
@@ -816,7 +818,9 @@ final class Monitor: NSObject, ObservableObject {
         if !b.isEmpty { m["beacons"] = b }
         Uploader.shared.add(minute: m)
         expireBuzzPause()
-        if running { smartMinute(hr: hr, motion: mMotion / mN) }
+        // on the charger the optical HR is noise and a still Watch looks asleep: no waves, no baseline learning (#2614)
+        if running, !charging, !lastMinuteCharging { smartMinute(hr: hr, motion: mMotion / mN) }
+        lastMinuteCharging = charging
         if !running || charging || hr != nil { hrQuietMin = 0 } else if mMotion / mN >= 10 { hrQuietMin += 1 }
         if hrQuietMin >= 90 {   // after this flush, not inside it: stop() flushes the minute itself
             hrQuietMin = 0

@@ -170,6 +170,7 @@ struct DevRequest: Identifiable, Hashable {
         case "done": return "Done"
         case "needs_you": return "Needs you"
         case "failed": return "Failed"
+        case "skipped": return "Skipped: no plan free"
         case "cancelled": return "Cancelled"
         default: return status
         }
@@ -180,7 +181,7 @@ struct DevRequest: Identifiable, Hashable {
         case "done": return .green
         case "needs_you": return .orange
         case "failed": return .red
-        case "cancelled": return .secondary
+        case "cancelled", "skipped": return .secondary
         default: return .accentColor
         }
     }
@@ -191,6 +192,7 @@ struct DevRequest: Identifiable, Hashable {
         case "needs_you": return "person.crop.circle.badge.exclamationmark"
         case "failed": return "exclamationmark.triangle.fill"
         case "cancelled": return "xmark.circle"
+        case "skipped": return "forward.end"
         case "waiting": return "hourglass"
         default: return "clock"
         }
@@ -257,6 +259,7 @@ struct DevRequest: Identifiable, Hashable {
     @Published var pcOffline = false
     @Published var nextShift: Date?
     @Published var nextShiftRoles: [String] = []   // the roles the next shift's lanes take (build lane, finder lanes)
+    @Published var shiftSkips: String?   // #2628: shift slots no plan could run in 24 h, one grey line
     @Published var ideasOpen: Int?
     @Published var issuesOpen: Int?
     @Published var health: WorkHealth?   // ready backlog, fix-of-a-fix, unanswered Needs-you (analysis.work_health)
@@ -307,6 +310,15 @@ struct DevRequest: Identifiable, Hashable {
         }
     }
 
+    static func skipsLine(_ o: [String: Any]?) -> String? {
+        guard let o, let n = (o["count"] as? NSNumber)?.intValue, n > 0 else { return nil }
+        let roles = (o["lanes"] as? [String] ?? []).filter { !$0.isEmpty }
+        var s = "\(n) slot\(n == 1 ? "" : "s") skipped in 24 h (no plan free)"
+        if !roles.isEmpty { s += ": " + roles.joined(separator: ", ") }
+        if let next = o["next_room"] as? String, !next.isEmpty { s += " · next room: " + next }
+        return s
+    }
+
     func load(_ creds: Credentials) async {
         do {
             let d = try await API(creds: creds).rpc("app_dev_requests")
@@ -314,6 +326,7 @@ struct DevRequest: Identifiable, Hashable {
             pcOffline = o["pc_offline"] as? Bool ?? false
             nextShift = DevRequest.date(o["next_shift"])
             nextShiftRoles = o["next_shift_roles"] as? [String] ?? []
+            shiftSkips = Self.skipsLine(o["shift_skips"] as? [String: Any])
             ideasOpen = (o["ideas_open"] as? NSNumber)?.intValue
             issuesOpen = (o["issues_open"] as? NSNumber)?.intValue
             health = WorkHealth(o["health"])
@@ -461,7 +474,7 @@ struct DevRequestsView: View {
             if !queue.isEmpty || upcoming {
                 Section("Queue") {
                     ForEach(queue) { row($0) }
-                    if upcoming, let next = model.nextShift { NextShiftRow(at: next, roles: model.nextShiftRoles) }
+                    if upcoming, let next = model.nextShift { NextShiftRow(at: next, roles: model.nextShiftRoles, skips: model.shiftSkips) }
                 }
             }
             let earlier = shown(model.earlier)
@@ -543,6 +556,7 @@ struct WorkKindBadge: View {
 struct NextShiftRow: View {
     let at: Date
     var roles: [String] = []
+    var skips: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -554,6 +568,9 @@ struct NextShiftRow: View {
             if !roles.isEmpty {
                 Text(roles.count == 1 ? "Role: \(roles[0])" : "Roles: \(roles.joined(separator: ", ")) (side by side)")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if let skips {
+                Text(skips).font(.caption).foregroundStyle(.secondary)
             }
         }
     }

@@ -16,7 +16,8 @@ struct FindView: View {
         RootStack(embedded: embedded) {
             ZStack {
                 Theme.page.ignoresSafeArea()
-                if state.state == "ready", let url = state.url.flatMap(URL.init(string:)) {
+                if state.state == "ready", let url = state.url.flatMap(URL.init(string:)),
+                   FinderWebView.isAllowedFinderURL(url) {
                     FinderWebView(url: url, fingerprint: state.fingerprint ?? "")
                 } else {
                     ScrollView {
@@ -236,14 +237,31 @@ struct FinderState: Decodable, Equatable {
     var active: Bool { ["requested", "starting", "ready"].contains(state) }
 }
 
-/// The finder's page, with the camera allowed and the PC's self-signed certificate trusted only when it is the one
-/// the finder reported (its SHA-256 fingerprint).
+/// The finder's page, with camera-only permission on the pinned origin, non-persistent storage, strict origin
+/// navigation lock, and strict SHA-256 certificate pinning (no CA fallback on mismatch; #2871).
 struct FinderWebView: UIViewRepresentable {
     let url: URL
     let fingerprint: String
 
+    /// Require HTTPS to a local LAN (RFC1918), Tailscale (CGNAT / .ts.net), .local, or loopback host.
+    static func isAllowedFinderURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if host == "localhost" || host == "127.0.0.1" || host.hasSuffix(".local") || host.hasSuffix(".ts.net") {
+            return true
+        }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return false }
+        if parts[0] == 10 { return true }
+        if parts[0] == 192 && parts[1] == 168 { return true }
+        if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+        if parts[0] == 100 && (64...127).contains(parts[1]) { return true }   // Tailscale CGNAT
+        return false
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         let v = WKWebView(frame: .zero, configuration: cfg)
@@ -255,34 +273,65 @@ struct FinderWebView: UIViewRepresentable {
 
     func updateUIView(_ v: WKWebView, context: Context) {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(fingerprint: fingerprint.lowercased()) }
+    func makeCoordinator() -> Coordinator { Coordinator(url: url, fingerprint: fingerprint.lowercased()) }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let allowedHost: String
+        let allowedPort: Int
         let fingerprint: String
-        init(fingerprint: String) { self.fingerprint = fingerprint }
+
+        init(url: URL, fingerprint: String) {
+            self.allowedHost = (url.host ?? "").lowercased()
+            self.allowedPort = url.port ?? 443
+            self.fingerprint = fingerprint
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let reqURL = navigationAction.request.url,
+                  reqURL.scheme?.lowercased() == "https",
+                  reqURL.host?.lowercased() == allowedHost,
+                  (reqURL.port ?? 443) == allowedPort else {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
 
         func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                      completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-            guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+            guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+                return
+            }
+            guard challenge.protectionSpace.host.lowercased() == allowedHost,
+                  challenge.protectionSpace.port == allowedPort,
+                  !fingerprint.isEmpty,
                   let trust = challenge.protectionSpace.serverTrust,
                   let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else {
-                completionHandler(.performDefaultHandling, nil)
+                completionHandler(.cancelAuthenticationChallenge, nil)
                 return
             }
             let der = SecCertificateCopyData(leaf) as Data
             let hex = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
-            if !fingerprint.isEmpty && hex == fingerprint {
+            if hex == fingerprint {
                 completionHandler(.useCredential, URLCredential(trust: trust))
             } else {
-                completionHandler(.performDefaultHandling, nil)
+                completionHandler(.cancelAuthenticationChallenge, nil)
             }
         }
 
-        /// The page's camera (getUserMedia): allowed (iOS also asks once for the app's camera permission).
+        /// Camera only, main frame only, matching HTTPS origin and port (never microphone or subframes; #2871).
         func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
                      initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                      decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-            decisionHandler(.grant)
+            let portOK = origin.port == allowedPort || (origin.port == 0 && allowedPort == 443)
+            let ok = frame.isMainFrame
+                && type == .camera
+                && origin.protocol.lowercased() == "https"
+                && origin.host.lowercased() == allowedHost
+                && portOK
+            decisionHandler(ok ? .grant : .deny)
         }
     }
 }

@@ -364,7 +364,7 @@ struct VentureLineView: View {
         }
         .task { await load() }
         .refreshable { await load() }
-        .trackScreen("Venture idea")
+        .trackScreen("Venture idea:\(id)")   // which lines get read (#2519); sunset_scan folds ":<id>" back into "Venture idea"
     }
 
     private var summaryCard: some View {

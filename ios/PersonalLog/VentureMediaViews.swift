@@ -123,17 +123,70 @@ struct VentureMediaView: View {
     }
 }
 
-/// The MVP's single-file web build, run on the phone: its own non-persistent store, nothing published.
+/// The MVP's single-file web build, run on the phone: its own non-persistent store, offline-only (no outbound
+/// network requests or external navigation, #2870), nothing published.
 struct VentureWebBuild: UIViewRepresentable {
     let html: String
+
+    private static let blockExternalRules = """
+    [{"trigger":{"url-filter":"^(https?|wss?)://"},"action":{"type":"block"}}]
+    """
+
+    private static let fallbackCSP =
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline'; " +
+        "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; " +
+        "frame-src 'none';\">"
+
+    private static func sandboxedHTML(_ raw: String) -> String {
+        if raw.range(of: "Content-Security-Policy", options: .caseInsensitive) != nil {
+            return raw
+        }
+        if let r = raw.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+            var s = raw
+            s.insert(contentsOf: "\n" + fallbackCSP + "\n", at: r.upperBound)
+            return s
+        }
+        return fallbackCSP + "\n" + raw
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: config)
-        web.loadHTMLString(html, baseURL: nil)
+        web.navigationDelegate = context.coordinator
+        let safeHTML = Self.sandboxedHTML(html)
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "venture-web-block-external",
+            encodedContentRuleList: Self.blockExternalRules
+        ) { list, _ in
+            if let list {
+                web.configuration.userContentController.add(list)
+            }
+            web.loadHTMLString(safeHTML, baseURL: nil)
+        }
         return web
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.allow)
+                return
+            }
+            let scheme = url.scheme?.lowercased() ?? ""
+            if ["about", "data", "blob"].contains(scheme) {
+                decisionHandler(.allow)
+                return
+            }
+            if navigationAction.navigationType == .linkActivated && scheme == "https" {
+                UIApplication.shared.open(url)
+            }
+            decisionHandler(.cancel)
+        }
+    }
 }

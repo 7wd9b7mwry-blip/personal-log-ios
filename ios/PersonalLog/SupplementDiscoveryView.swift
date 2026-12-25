@@ -181,8 +181,11 @@ struct SupplementDiscoveryView: View {
                     }
                     let fills = x["fills_gap"] as? [String] ?? []
                     let better = x["better_form_of_name"] as? String
-                    if !fills.isEmpty || better != nil || hasInteraction(x) {
+                    // #2623: scores are all ~0.01, so the tier (>= half the top pick's score) says which are worth a look
+                    let worth = x["tier"] as? String == "worth a look"
+                    if worth || !fills.isEmpty || better != nil || hasInteraction(x) {
                         HStack(spacing: 4) {
+                            if worth { Pill(text: "worth a look", kind: .good) }
                             if !fills.isEmpty { Pill(text: "fills a gap", kind: .good) }
                             if let better { Pill(text: "better form of " + better, kind: .info) }
                             if hasInteraction(x) { Pill(text: "interaction", kind: .warn) }
@@ -252,6 +255,10 @@ struct SupplementDiscoveryView: View {
                                 if let why = x["stated_reasons"] as? String, !why.isEmpty {
                                     Text("You take it for: " + why + ((x["reason_note"] as? String).map { " — research: " + $0 } ?? ""))
                                         .font(.system(size: 12)).foregroundStyle(Theme.accent).fixedSize(horizontal: false, vertical: true)
+                                }
+                                // #2623: forms New no longer lists separately for this supplement
+                                if let other = x["other_forms"] as? [String], !other.isEmpty {
+                                    Muted(text: "Other form: " + other.joined(separator: ", "))
                                 }
                             }
                             Spacer()

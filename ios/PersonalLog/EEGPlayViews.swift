@@ -239,8 +239,19 @@ struct YouTubePlayer: UIViewRepresentable {
         web.loadHTMLString("", baseURL: nil)
     }
 
+    private static let validVideoIdChars = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+    )
+
+    static func isValidVideoId(_ id: String) -> Bool {
+        id.count == 11 && id.unicodeScalars.allSatisfy { validVideoIdChars.contains($0) }
+    }
+
     static func html(_ id: String) -> String {
-        """
+        guard isValidVideoId(id) else {
+            return "<!doctype html><html><body style=\"margin:0;background:#000\"></body></html>"
+        }
+        return """
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
         <style>html,body{margin:0;background:#000;height:100%;overflow:hidden}#p{width:100%;height:100%}</style></head>
         <body><div id="p"></div><script src="https://www.youtube.com/iframe_api"></script><script>

@@ -845,8 +845,32 @@ struct HuntView: View {
     private var criteria: [[String: Any]] { data["criteria"] as? [[String: Any]] ?? [] }
     private var allCandidates: [[String: Any]] { data["candidates"] as? [[String: Any]] ?? [] }
     private var hasArrival: Bool { allCandidates.contains { Hunt.arrival($0) != nil } }
+    /// Apartment searches (#2624): hide listings whose attrs.available date falls outside params.lease_start
+    /// ('September-October 2027'); listings without a parseable date stay.
+    @State private var leaseOnly = false
+    private var leaseWindow: (Date, Date)? {
+        guard let s = (search["params"] as? [String: Any])?["lease_start"] as? String,
+              let y = s.range(of: #"\b20\d\d\b"#, options: .regularExpression).flatMap({ Int(s[$0]) }) else { return nil }
+        let names = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        let words = s.lowercased().split { !$0.isLetter }.map { String($0.prefix(3)) }
+        let ms = words.compactMap { names.firstIndex(of: $0) }.map { $0 + 1 }
+        let cal = Calendar.current
+        guard let lo = ms.min(), let hi = ms.max(),
+              let a = cal.date(from: DateComponents(year: y, month: lo, day: 1)),
+              let b = cal.date(from: DateComponents(year: y, month: hi + 1, day: 1)) else { return nil }
+        return (a, b)
+    }
+    private func fitsLease(_ c: [String: Any]) -> Bool {
+        guard let w = leaseWindow, let v = (c["attrs"] as? [String: Any])?["available"] as? String else { return true }
+        if v.lowercased() == "now" { return false }
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
+        guard let d = f.date(from: String(v.prefix(10))) else { return true }
+        return d >= w.0 && d < w.1
+    }
     private var candidates: [[String: Any]] {
-        inTimeOnly ? allCandidates.filter { (Hunt.arrival($0) ?? 0) >= 60 } : allCandidates
+        var cs = inTimeOnly ? allCandidates.filter { (Hunt.arrival($0) ?? 0) >= 60 } : allCandidates
+        if leaseOnly { cs = cs.filter(fitsLease) }
+        return cs
     }
     /// A must-have not scored yet (hunt.ranked.unchecked): kept out of the ranking, likeliest to pass first.
     private var unchecked: [[String: Any]] { data["unchecked"] as? [[String: Any]] ?? [] }
@@ -944,6 +968,9 @@ struct HuntView: View {
                                     ("dismissed", "Dismissed (\(Hunt.int(data["dismissed"]) ?? 0))")])
                 if hasArrival {
                     Toggle("Only what arrives in time (\(allCandidates.filter { (Hunt.arrival($0) ?? 0) >= 60 }.count))", isOn: $inTimeOnly)
+                }
+                if leaseWindow != nil, let ls = (search["params"] as? [String: Any])?["lease_start"] as? String {
+                    Toggle("Hide listings free outside \(ls) (\(allCandidates.filter { !fitsLease($0) }.count))", isOn: $leaseOnly)
                 }
                 if candidates.isEmpty { Text("Nothing here yet.").foregroundStyle(.secondary) }
                 if show == "open" {
@@ -1153,6 +1180,8 @@ struct HuntView: View {
                         Text(l).foregroundStyle(Hunt.dealColor(l))
                     }
                     if c["status"] as? String == "shortlist" { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                    // not re-seen by the scraper for 3+ days (likely gone; app_hunt sorts these last, #2624)
+                    if let d = Hunt.int(c["seen_days"]), d >= 3 { Text("seen \(d) d ago").foregroundStyle(.orange) }
                     if let a = Hunt.arrival(c) {
                         let al = Hunt.arrivalLabel(a), l = al.0, col = al.1
                         Text(l).foregroundStyle(col).lineLimit(1)

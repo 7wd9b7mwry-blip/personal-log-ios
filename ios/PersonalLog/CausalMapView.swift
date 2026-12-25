@@ -86,60 +86,67 @@ struct CausalMapView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                Card(title: "Causal map", intro: "Arrows: what moves what. Solid: found by causal discovery (PCMCI+); "
-                     + "thin: effect estimates holding other factors equal. Blue raises, orange lowers. "
-                     + "Tap a metric to see its links, double-tap to add what drives it; pinch and drag to move.") {
-                    HStack {
-                        Menu {
-                            Button("Key metrics") { focus = nil }
-                            ForEach(graph?.reports ?? []) { r in Button(r.title) { focus = r.id } }
-                        } label: {
-                            Label(focusTitle, systemImage: "scope").lineLimit(1)
+        // #2625: a tap on a dot scrolls its links card into view (it sits below the 460 pt map)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 14) {
+                    Card(title: "Causal map", intro: "Arrows: what moves what. Solid: found by causal discovery (PCMCI+); "
+                         + "thin: effect estimates holding other factors equal. Blue raises, orange lowers. "
+                         + "Tap a metric to see its links, double-tap to add what drives it; pinch and drag to move.") {
+                        HStack {
+                            Menu {
+                                Button("Key metrics") { focus = nil }
+                                ForEach(graph?.reports ?? []) { r in Button(r.title) { focus = r.id } }
+                            } label: {
+                                Label(focusTitle, systemImage: "scope").lineLimit(1)
+                            }
+                            Spacer()
+                            Text("Hops").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                            Picker("Hops", selection: $depthChoice) {
+                                Text("Auto").tag(-1); Text("1").tag(1); Text("2").tag(2); Text("3").tag(3); Text("All").tag(0)
+                            }
+                            .pickerStyle(.segmented).frame(width: 200)
                         }
-                        Spacer()
-                        Picker("Links", selection: $depthChoice) {
-                            Text("Auto").tag(-1); Text("1").tag(1); Text("2").tag(2); Text("3").tag(3); Text("All").tag(0)
+                        .font(.system(size: 13))
+                        HStack {
+                            Toggle("Effects", isOn: $showEffects).toggleStyle(.button)
+                            Toggle("Discovery", isOn: $showDiscovery).toggleStyle(.button)
+                            Spacer()
+                            Button("Reset") { autoStrength = true; reset() }.font(.system(size: 13))
                         }
-                        .pickerStyle(.segmented).frame(width: 200)
+                        .font(.system(size: 13))
+                        HStack {
+                            Text("Min strength").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                            Slider(value: $minStrength, in: 0...topStrength, step: 0.05, onEditingChanged: { editing in
+                                if !editing { autoStrength = false; reset(pick: false) }
+                            })
+                            Text(String(format: "%.2f", minStrength) + (autoStrength ? " auto" : ""))
+                                .font(.system(size: 12).monospacedDigit()).frame(width: autoStrength ? 64 : 34, alignment: .trailing)
+                        }
+                        .padding(.bottom, 6)
+                        Muted(text: (depth == 0 ? "\(focusTitle) on the whole map."
+                              : "\(focusTitle) and the metrics within \(depth) link\(depth == 1 ? "" : "s") of them"
+                                + (depthChoice == -1 ? " (picked for this view)." : "."))
+                              + (focus == nil ? " Large dots: the key metrics." : " Large dots: the report's outcomes; medium: its area metrics."))
+                            .font(.system(size: 12))
+                        if let graph, !graph.edges.isEmpty {
+                            canvas.frame(height: 460).clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+                        } else if let error {
+                            Muted(text: error)
+                        } else if graph != nil {
+                            Muted(text: "No links yet.")
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                        }
                     }
-                    .font(.system(size: 13))
-                    HStack {
-                        Toggle("Effects", isOn: $showEffects).toggleStyle(.button)
-                        Toggle("Discovery", isOn: $showDiscovery).toggleStyle(.button)
-                        Spacer()
-                        Button("Reset") { autoStrength = true; reset() }.font(.system(size: 13))
-                    }
-                    .font(.system(size: 13))
-                    HStack {
-                        Text("Min strength").font(.system(size: 12)).foregroundStyle(Theme.muted)
-                        Slider(value: $minStrength, in: 0...topStrength, step: 0.05, onEditingChanged: { editing in
-                            if !editing { autoStrength = false; reset(pick: false) }
-                        })
-                        Text(String(format: "%.2f", minStrength) + (autoStrength ? " auto" : ""))
-                            .font(.system(size: 12).monospacedDigit()).frame(width: autoStrength ? 64 : 34, alignment: .trailing)
-                    }
-                    .padding(.bottom, 6)
-                    Muted(text: (depth == 0 ? "\(focusTitle) on the whole map."
-                          : "\(focusTitle) and the metrics within \(depth) link\(depth == 1 ? "" : "s") of them"
-                            + (depthChoice == -1 ? " (picked for this view)." : "."))
-                          + (focus == nil ? " Large dots: the key metrics." : " Large dots: the report's outcomes; medium: its area metrics."))
-                        .font(.system(size: 12))
-                    if let graph, !graph.edges.isEmpty {
-                        canvas.frame(height: 460).clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
-                    } else if let error {
-                        Muted(text: error)
-                    } else if graph != nil {
-                        Muted(text: "No links yet.")
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 200)
-                    }
+                    if let s = selected, let n = nodes[s] { linksCard(n).id("causal-links") }
                 }
-                if let s = selected, let n = nodes[s] { linksCard(n) }
+                .reportPage(pdf: "Causal map")
             }
-            .reportPage(pdf: "Causal map")
+            .onChange(of: selected) {
+                if selected != nil { withAnimation { proxy.scrollTo("causal-links", anchor: .top) } }
+            }
         }
         .navigationTitle("Causal map")
         .navigationBarTitleDisplayMode(.inline)
