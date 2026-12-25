@@ -309,7 +309,10 @@ struct TrainingOverloadSection: View {
                                  + (perSess.map { " ($\(Int($0.rounded()))/sess" } ?? "")
                                  + (perSet.map { String(format: " · $%.2f/set)", $0) } ?? (perSess != nil ? ")" : "")))
                                 .font(.footnote.weight(.medium))
-                            if let trPct, let soloPct {
+                            if let line = trainerROI["trainer_vs_solo_line"] as? String {
+                                // per-30-day rates with n and a 90 % CI (#2916); the totals mixed rate with span
+                                Text(line).font(.caption).foregroundStyle(.secondary)
+                            } else if let trPct, let soloPct {
                                 Text(String(format: "Trainer-only lifts %+.1f%% vs solo %+.1f%% e1RM", trPct, soloPct))
                                     .font(.caption).foregroundStyle(.secondary)
                             }

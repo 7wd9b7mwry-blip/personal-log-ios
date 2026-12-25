@@ -193,7 +193,7 @@ enum MorePage: String, CaseIterable, Hashable {
     static var listed: [MorePage] { allCases.filter { $0 != .issues && $0 != .alarms } }
 
     /// The page, counted by usage tracking under its More label (ScreenUsage).
-    var destination: some View { page.trackScreen(label.0) }
+    var destination: some View { page.trackScreen(label.0, under: "More") }   // More's clock stops meanwhile (#294)
 
     @ViewBuilder private var page: some View {
         switch self {

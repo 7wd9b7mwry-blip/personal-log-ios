@@ -18,30 +18,73 @@ final class ScreenUsage {
         set { UserDefaults.standard.set(Array(newValue.suffix(500)), forKey: key) }
     }
 
-    func appeared(_ screen: String) {
-        open[screen, default: []].append(Date())
+    /// #294: a page pushed over a screen ("More/resume" over "More") stops that screen's clock until it closes, so
+    /// a menu isn't counted for the time spent on the pages opened from it. Open children per parent, and the
+    /// parents waiting under them.
+    private var children: [String: Int] = [:]
+    private var covered: Set<String> = []
+    /// Pages named on their own that open over another screen (More's pages: "Resume" over "More").
+    private var under: [String: String] = [:]
+    private func parent(_ screen: String) -> String? {
+        under[screen] ?? screen.lastIndex(of: "/").map { String(screen[..<$0]) }
+    }
+
+    /// #294: iOS launching the app in the background (refresh, location, HealthKit) builds its screens too; nil until
+    /// the first background / foreground, then the app's own phase.
+    private var hidden: Bool?
+    private var isHidden: Bool { hidden ?? (UIApplication.shared.applicationState == .background) }
+
+    func appeared(_ screen: String, under owner: String? = nil) {
+        if let owner { under[screen] = owner }
         AppErrors.shared.showing(screen)
+        if isHidden { paused.append(screen); return }   // its clock starts when the app comes to the front
+        if let p = parent(screen) {
+            children[p, default: 0] += 1
+            if stop(p) { covered.insert(p) }
+        }
+        if children[screen, default: 0] > 0 { covered.insert(screen) } else { start(screen) }   // back under its page
     }
 
     func disappeared(_ screen: String) {
-        guard var opens = open[screen], !opens.isEmpty else { return }
+        let wasOpen = stop(screen)
+        if covered.remove(screen) == nil && !wasOpen {
+            // closed before the app came to the front: never counted, nothing to undo
+            if let i = paused.firstIndex(of: screen) { paused.remove(at: i) }
+            return
+        }
+        if let p = parent(screen), let n = children[p] {
+            children[p] = n > 1 ? n - 1 : nil
+            if n <= 1, covered.remove(p) != nil { start(p) }   // its last page closed: the parent shows again
+        }
+    }
+
+    /// One visit's clock: start / stop (records it) without the parent / page bookkeeping above.
+    private func start(_ screen: String) { open[screen, default: []].append(Date()) }
+    @discardableResult private func stop(_ screen: String) -> Bool {
+        guard var opens = open[screen], !opens.isEmpty else { return false }
         let t0 = opens.removeFirst()
         open[screen] = opens.isEmpty ? nil : opens
         let secs = Int(Date().timeIntervalSince(t0))
-        guard secs >= 1 else { return }   // passed through on the way somewhere else
+        guard secs >= 1 else { return true }   // passed through on the way somewhere else
         buffer.append(["screen": screen, "at": ISO8601DateFormatter().string(from: t0), "seconds": secs])
         if buffer.count >= 20 { Task { await flush(Credentials.load()) } }
+        return true
     }
 
     /// The app went to the background: the screens showing end there; they start again when it comes back.
     private var paused: [String] = []
     func background() {
-        paused = open.flatMap { name, opens in Array(repeating: name, count: opens.count) }
-        paused.forEach(disappeared)
+        hidden = true
+        // open ones first: closing a page restarts the parent under it, which then closes too
+        let showing = open.flatMap { name, opens in Array(repeating: name, count: opens.count) } + covered.sorted()
+        paused += showing   // += : screens built by a background launch are waiting here already
+        showing.forEach(disappeared)
     }
     func foreground(_ creds: Credentials) async {
-        paused.forEach(appeared)
+        hidden = false
+        let resume = paused
         paused = []
+        resume.forEach { appeared($0) }
         await flush(creds)
         await AppErrors.shared.flush(creds)   // the errors go with the screen views (#1062)
     }
@@ -58,9 +101,10 @@ final class ScreenUsage {
 }
 
 extension View {
-    /// Counts this screen's opens for usage tracking (name + time only). New top-level screens get one.
-    func trackScreen(_ name: String) -> some View {
-        onAppear { ScreenUsage.shared.appeared(name) }
+    /// Counts this screen's opens for usage tracking (name + time only). New top-level screens get one. `under`: the
+    /// screen it opens over when its name doesn't say so (a More page), whose clock stops meanwhile (#294).
+    func trackScreen(_ name: String, under owner: String? = nil) -> some View {
+        onAppear { ScreenUsage.shared.appeared(name, under: owner) }
             .onDisappear { ScreenUsage.shared.disappeared(name) }
     }
 }
