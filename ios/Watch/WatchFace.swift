@@ -45,6 +45,7 @@ enum SharedFace {
     private static let service = "pdb.shared"
 
     static func get(_ account: String) -> Data? {
+        _ = moved
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account, kSecReturnData as String: true,
                                 kSecMatchLimit as String: kSecMatchLimitOne]
@@ -57,13 +58,23 @@ enum SharedFace {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account]
         guard let data else { SecItemDelete(q as CFDictionary); return }
-        // readable while the watch is locked (the complications refresh then)
+        // readable while the watch is locked (the complications refresh then), never restored to another device
         let attrs: [String: Any] = [kSecValueData as String: data,
-                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
+                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         if SecItemUpdate(q as CFDictionary, attrs as CFDictionary) == errSecItemNotFound {
             SecItemAdd(q.merging(attrs) { $1 } as CFDictionary, nil)
         }
     }
+
+    /// Items saved before #2823 move to ...ThisDeviceOnly in place (the value is kept), once a run.
+    private static let moved: Void = {
+        for a in ["face", "login"] {
+            let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: a]
+            SecItemUpdate(q as CFDictionary,
+                          [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary)
+        }
+    }()
 
     static func load() -> WatchFace? {
         get("face").flatMap { try? JSONDecoder().decode(WatchFace.self, from: $0) }

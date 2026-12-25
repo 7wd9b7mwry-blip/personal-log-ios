@@ -23,6 +23,7 @@ struct Credentials: Equatable {
 
 enum Keychain {
     static func get(_ account: String) -> String? {
+        _ = moved
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account,
                                 kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var out: AnyObject?
@@ -35,9 +36,19 @@ enum Keychain {
         SecItemDelete(q as CFDictionary)
         var add = q
         add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
     }
+
+    /// Items saved before #2823 were ...AfterFirstUnlock, which travels in backups to another device: switched in
+    /// place (SecItemUpdate keeps the value, so a failure leaves the old item and the login as they were), once a run.
+    private static let moved: Void = {
+        for a in ["url", "key", "token"] {
+            let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: a]
+            SecItemUpdate(q as CFDictionary,
+                          [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary)
+        }
+    }()
 }
 
 enum APIError: LocalizedError {

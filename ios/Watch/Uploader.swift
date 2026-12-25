@@ -116,7 +116,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         let snapshot: [String: Any] = ["records": records, "minutes": minutes, "foods": foodLogs]
         let file = self.file
         Self.io.async {
-            if let d = try? JSONSerialization.data(withJSONObject: snapshot) { try? d.write(to: file, options: .atomic) }
+            if let d = try? JSONSerialization.data(withJSONObject: snapshot) { d.writeUnbacked(to: file) }
         }
     }
 
@@ -251,7 +251,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
               let b = try? JSONDecoder().decode(FoodBook.self, from: d) else { return }
         foods = b.recipes
         foodCategories = b.categories ?? []
-        try? d.write(to: foodsFile, options: .atomic)
+        d.writeUnbacked(to: foodsFile)
     }
 
     // MARK: chores
@@ -385,6 +385,7 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
 
 enum Keychain {
     static func get(_ account: String) -> String? {
+        _ = moved
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account,
                                 kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var out: AnyObject?
@@ -397,7 +398,29 @@ enum Keychain {
         SecItemDelete(q as CFDictionary)
         var add = q
         add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
+    }
+
+    /// Items saved before #2823 were ...AfterFirstUnlock, which travels in backups to another device: switched in
+    /// place (SecItemUpdate keeps the value, so a failure leaves the old item and the login as they were), once a run.
+    private static let moved: Void = {
+        for a in ["url", "key", "token"] {
+            let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: a]
+            SecItemUpdate(q as CFDictionary,
+                          [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary)
+        }
+    }()
+}
+
+extension Data {
+    /// An atomic write kept out of backups (#2823, as the phone's Store.swift): the upload queues and downloaded lists.
+    /// The flag sits on the file and an atomic write makes a new one, so it's set each time.
+    func writeUnbacked(to url: URL) {
+        guard (try? write(to: url, options: .atomic)) != nil else { return }
+        var u = url
+        var v = URLResourceValues()
+        v.isExcludedFromBackup = true
+        try? u.setResourceValues(v)
     }
 }

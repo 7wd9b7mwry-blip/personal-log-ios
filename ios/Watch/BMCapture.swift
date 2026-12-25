@@ -495,7 +495,7 @@ final class BMSession: ObservableObject {
             if let endBy { p["end_by"] = endBy }
             if let d = try? JSONSerialization.data(withJSONObject: p) {
                 let name = prefix + String(format: "%.0f", Date().timeIntervalSince1970) + "-" + UUID().uuidString + ".json"
-                try? d.write(to: dir.appendingPathComponent(name), options: .atomic)
+                d.writeUnbacked(to: dir.appendingPathComponent(name))
             }
             await MainActor.run { BMSession.shared.uploadPending() }
         }

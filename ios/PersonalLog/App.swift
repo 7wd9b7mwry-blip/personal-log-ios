@@ -14,6 +14,19 @@ struct PersonalLogApp: App {
             HealthSync.shared.observe()   // Health's new-data deliveries (sleep, HRV, workouts) need their queries at launch
             AppleWatch.shared.observeHeartRate()   // the habit watch keeper (restarts the watch session when it stopped)
         }
+        Self.sweepExports()
+    }
+
+    /// The shared PDFs / .tex / videos (Focus reports, resume versions, venture captures) are written to tmp for the
+    /// share sheet and never removed: anything there over a day old goes at launch (#2823).
+    nonisolated static func sweepExports() {
+        let fm = FileManager.default, tmp = fm.temporaryDirectory
+        let cut = Date().addingTimeInterval(-86_400)
+        for u in (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where ["pdf", "tex", "mp4"].contains(u.pathExtension.lowercased()) {
+            let m = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if m < cut { try? fm.removeItem(at: u) }
+        }
     }
 
     var body: some Scene {
