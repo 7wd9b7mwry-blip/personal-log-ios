@@ -185,7 +185,7 @@ final class HeadMotion: NSObject, ObservableObject, CMHeadphoneMotionManagerDele
     // MARK: queue
 
     private func save() {
-        if let d = try? JSONSerialization.data(withJSONObject: queue) { try? d.write(to: file, options: .atomic) }
+        if let d = try? JSONSerialization.data(withJSONObject: queue) { d.writeUnbacked(to: file) }
     }
 
     func flush(_ creds: Credentials) {

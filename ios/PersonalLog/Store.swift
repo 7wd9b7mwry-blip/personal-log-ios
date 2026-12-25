@@ -294,7 +294,7 @@ final class Store: ObservableObject {
             if let d = r["data"] as? [String: Any], let raw = try? JSONSerialization.data(withJSONObject: d) {
                 report = try JSONDecoder().decode(ReportData.self, from: raw).pruned(hidden: config.hiddenDomains)
                 reportId = id
-                try? raw.write(to: dir.appendingPathComponent("report_data.json"), options: .atomic)
+                raw.writeUnbacked(to: dir.appendingPathComponent("report_data.json"))
             } else if id != reportId {
                 report = nil   // a report from before the app data existed
                 reportId = id
@@ -398,7 +398,7 @@ final class Store: ObservableObject {
         do {
             let data = try await API(creds: creds).function("app-insight", json: body, timeout: 30)
             let i = try JSONDecoder().decode(Insight.self, from: data)
-            if i.ready { try? data.write(to: cacheFile(page.body), options: .atomic) }
+            if i.ready { data.writeUnbacked(to: cacheFile(page.body)) }
             return i
         } catch is CancellationError {
             throw CancellationError()
@@ -435,7 +435,7 @@ final class Store: ObservableObject {
         do {
             let data = try await API(creds: creds).function("app-insight", json: body, timeout: 30)
             let a = try JSONDecoder().decode(AskAnswer.self, from: data)
-            if a.ready { try? data.write(to: file, options: .atomic) }
+            if a.ready { data.writeUnbacked(to: file) }
             return a
         } catch is CancellationError {
             throw CancellationError()
@@ -1029,5 +1029,17 @@ final class Store: ObservableObject {
         if let data = try? JSONEncoder().encode(value) {
             try? data.write(to: dir.appendingPathComponent(file), options: .atomic)
         }
+    }
+}
+
+extension Data {
+    /// An atomic write kept out of iCloud / PC backups (#2823): the report and AI answer caches (downloaded again) and
+    /// the short-lived upload queues. The flag sits on the file and an atomic write makes a new one, so it's set each time.
+    func writeUnbacked(to url: URL) {
+        guard (try? write(to: url, options: .atomic)) != nil else { return }
+        var u = url
+        var v = URLResourceValues()
+        v.isExcludedFromBackup = true
+        try? u.setResourceValues(v)
     }
 }

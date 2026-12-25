@@ -127,7 +127,7 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
     }
 
     private func save() {
-        if let d = try? JSONSerialization.data(withJSONObject: queue) { try? d.write(to: file, options: .atomic) }
+        if let d = try? JSONSerialization.data(withJSONObject: queue) { d.writeUnbacked(to: file) }
     }
 
     private static func parseISO(_ s: String) -> Date? {

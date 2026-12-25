@@ -137,10 +137,14 @@ struct VentureWebBuild: UIViewRepresentable {
         "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; " +
         "frame-src 'none';\">"
 
+    private static let sandboxErrorHTML =
+        "<!doctype html><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+        "<body style=\"font-family:-apple-system;padding:24px;color:#555\">" +
+        "<p>Could not initialize the offline sandbox for this preview.</p></body>"
+
     private static func sandboxedHTML(_ raw: String) -> String {
-        if raw.range(of: "Content-Security-Policy", options: .caseInsensitive) != nil {
-            return raw
-        }
+        // Always inject the strict fallback CSP (#2870): multiple CSPs intersect, so an MVP's own
+        // permissive policy or comment containing "Content-Security-Policy" can never loosen it.
         if let r = raw.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
             var s = raw
             s.insert(contentsOf: "\n" + fallbackCSP + "\n", at: r.upperBound)
@@ -161,9 +165,12 @@ struct VentureWebBuild: UIViewRepresentable {
             forIdentifier: "venture-web-block-external",
             encodedContentRuleList: Self.blockExternalRules
         ) { list, _ in
-            if let list {
-                web.configuration.userContentController.add(list)
+            guard let list else {
+                // Fail closed (#2870): never load untrusted MVP HTML without the outbound-block rule list.
+                web.loadHTMLString(Self.sandboxErrorHTML, baseURL: nil)
+                return
             }
+            web.configuration.userContentController.add(list)
             web.loadHTMLString(safeHTML, baseURL: nil)
         }
         return web
