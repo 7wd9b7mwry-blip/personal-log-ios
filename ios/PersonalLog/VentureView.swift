@@ -729,7 +729,13 @@ struct VentureApprovalsView: View {
     @EnvironmentObject var store: Store
     @State private var status = "pending"
     @State private var items: [[String: Any]] = []
+    @State private var showParked = false
     @State private var error: String?
+
+    private func isLive(_ a: [String: Any]) -> Bool {
+        guard let st = a["line_stage"] as? String else { return true }
+        return st == "mvp" || st == "shortlist"
+    }
 
     var body: some View {
         List {
@@ -739,9 +745,31 @@ struct VentureApprovalsView: View {
             }
             .pickerStyle(.segmented)
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-            if items.isEmpty { Text(status == "pending" ? "Nothing waiting for you." : "No outreach drafts yet.").foregroundStyle(.secondary) }
-            ForEach(Array(items.enumerated()), id: \.offset) { _, a in
-                Section { VentureApprovalRow(a: a, showLine: true) { await load() } }
+            if status == "pending" {
+                let live = items.filter(isLive)
+                let parked = items.filter { !isLive($0) }
+                if live.isEmpty {
+                    Text(parked.isEmpty ? "Nothing waiting for you." : "Nothing waiting for live ideas.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(Array(live.enumerated()), id: \.offset) { _, a in
+                    Section { VentureApprovalRow(a: a, showLine: true) { await load() } }
+                }
+                if !parked.isEmpty {
+                    Section {
+                        DisclosureGroup("Paused / parked ideas (\(parked.count))", isExpanded: $showParked) {
+                            ForEach(Array(parked.enumerated()), id: \.offset) { _, a in
+                                VentureApprovalRow(a: a, showLine: true) { await load() }
+                                    .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                }
+            } else {
+                if items.isEmpty { Text("No outreach drafts yet.").foregroundStyle(.secondary) }
+                ForEach(Array(items.enumerated()), id: \.offset) { _, a in
+                    Section { VentureApprovalRow(a: a, showLine: true) { await load() } }
+                }
             }
         }
         .navigationTitle("Outreach approvals")
@@ -831,7 +859,8 @@ struct VentureApprovalRow: View {
         busy = true
         defer { busy = false }
         do {
-            _ = try await Ven.call("app_venture_decide", ["id": Hunt.int(a["id"]) ?? 0, "status": s, "note": note], store.creds)
+            _ = try await Ven.call("app_venture_decide", ["id": Hunt.int(a["id"]) ?? 0, "status": s, "note": note,
+                                                         "seen": (a["seen"] as? String) ?? ""], store.creds)
             await changed()
         } catch { self.error = APIError.describe(error) }
     }

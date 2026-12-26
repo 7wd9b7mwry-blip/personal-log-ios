@@ -43,6 +43,7 @@ struct Chore: Identifiable, Hashable {
     var deadline: ChoreCondition?     // past its deadline once this holds (deadline_when)
     var done: ChoreCondition?         // done when this happens (done_trigger)
     var alarm = false                 // the wake alarm handles it (Morning photos)
+    var awayOk = false                // travels with me: still pushed while away (#3031, away_ok)
     var groupId: Int?                 // in a group (ChoreGroup): due on the group's schedule, in groupOrder
     var groupOrder = 0
     var measureCount = 0              // numbers it records (routine.chore.measures): tapping it opens ChoreMeasureView
@@ -101,6 +102,7 @@ struct Chore: Identifiable, Hashable {
         deadline = ChoreCondition(j["deadline_when"])
         done = ChoreCondition(j["done_trigger"])
         alarm = j["alarm"] as? Bool ?? false
+        awayOk = j["away_ok"] as? Bool ?? false
         groupId = (j["group_id"] as? NSNumber)?.intValue
         groupOrder = (j["group_order"] as? NSNumber)?.intValue ?? 0
         measureCount = (j["measures"] as? [Any])?.count ?? 0
@@ -110,7 +112,7 @@ struct Chore: Identifiable, Hashable {
     var payload: [String: Any] {
         var p: [String: Any] = ["name": name, "room": room, "minutes": minutes, "wait_minutes": waitMinutes, "priority": priority,
                                 "weekdays": weekdays, "depends_on": dependsOn, "done_event": doneEvent,
-                                "active": active, "notes": notes]
+                                "active": active, "notes": notes, "away_ok": awayOk]
         if let id { p["id"] = id }
         p["every_days"] = everyDays.map { $0 as Any } ?? ""
         p["due_date"] = dueDate.map(ChoreTime.dayString) ?? ""
@@ -1480,6 +1482,7 @@ struct ChoreEditView: View {
                 }
                 Section {
                     Toggle("Active", isOn: $chore.active)
+                    Toggle("Also when I'm away", isOn: $chore.awayOk)
                     if !chore.isSensor { TextField("Notes", text: $chore.notes, axis: .vertical) }
                 }
                 if chore.id != nil, chore.hasMeasures {
