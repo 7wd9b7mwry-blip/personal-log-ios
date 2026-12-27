@@ -199,6 +199,8 @@ struct PlanItem: Identifiable, Hashable {
     let ready: Date?                  // active part + wait over (the washer / dryer is done)
     let readyFrom: Date?              // follows another: that one is done and its wait is over (can start from)
     let after: String?                // the chore it follows
+    let overdueDays: Int              // count chore (every N days of an event): days past its due day (#3586)
+    let dueSince: Date?               // count chore: the day it fell due
     var id: String { "\(choreId)-\(start.timeIntervalSince1970)" }
 
     init?(_ j: [String: Any]) {
@@ -219,6 +221,8 @@ struct PlanItem: Identifiable, Hashable {
         ready = (j["ready"] as? String).flatMap(ChoreTime.instant)
         readyFrom = (j["ready_from"] as? String).flatMap(ChoreTime.instant)
         after = (j["detail"] as? [String: Any])?["after"] as? String
+        overdueDays = ((j["detail"] as? [String: Any])?["overdue_days"] as? NSNumber)?.intValue ?? 0
+        dueSince = ((j["detail"] as? [String: Any])?["due_since"] as? String).flatMap(ChoreTime.day)
     }
 }
 
@@ -473,14 +477,15 @@ final class Chores: ObservableObject {
     }
     func delete(_ c: Chore) async { if let id = c.id { await call("app_chore_delete", ["p_id": id]) } }
 
-    /// done | undo | tomorrow | later (minutes)
+    /// done | done_at (until: done back then) | undo | tomorrow | later (minutes) | until (until)
     /// Not done after all (one of Done today): stays unmarked; the sensor / event that marked it doesn't mark it again.
     func undo(_ d: DoneChore) async { await call("app_chore_action", ["p_id": d.choreId, "p_action": "undo_done", "p_minutes": d.doneId]) }
 
-    func act(_ choreId: Int, _ action: String, minutes: Int? = nil) async {
+    func act(_ choreId: Int, _ action: String, minutes: Int? = nil, until: Date? = nil) async {
         var body: [String: Any] = ["p_id": choreId, "p_action": action]
         if let minutes { body["p_minutes"] = minutes }
-        if action == "done" { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        if let until { body["p_until"] = Fmt.iso(until) }
+        if action == "done" || action == "done_at" { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         await call("app_chore_action", body)
     }
 
@@ -1206,6 +1211,7 @@ struct ChoresView: View {
                     if it.late { Text("late").foregroundStyle(.orange) }
                     if it.moved { Text("moved").foregroundStyle(.orange) }
                     if it.reason == "overdue" { Text("overdue").foregroundStyle(.red) }
+                    if it.overdueDays > 0 { Text("\(it.overdueDays) \(it.overdueDays == 1 ? "day" : "days") overdue").foregroundStyle(.red) }
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 // follows another (dry after wash): when that one's wait is over, so it's clear when to move it on
@@ -1228,6 +1234,7 @@ struct ChoresView: View {
                         .buttonStyle(.borderless)
                     }
                 }
+                if today, it.reason == "count", it.overdueDays >= 7 { doneAlready(it) }
                 if today, let p = chores.progress[it.choreId] { GoalBar(p: p) }
             }
             .contentShape(Rectangle())
@@ -1261,6 +1268,24 @@ struct ChoresView: View {
             if let c = chores.chores.first(where: { $0.id == it.choreId }) {
                 Button("Edit…") { editing = c }
             }
+        }
+    }
+
+    /// A count chore a week or more overdue (the supplement box) asks once whether it was done and the tap skipped
+    /// (#3586): Done back on its due day, Done today, or Not yet (asks again in 3 days if still due).
+    private func doneAlready(_ it: PlanItem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Done already?").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                if let d = it.dueSince, let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: d) {
+                    Button("Yes, around \(d.formatted(.dateTime.month(.abbreviated).day()))") {
+                        Task { await chores.act(it.choreId, "done_at", until: noon) }
+                    }
+                }
+                Button("Yes, today") { Task { await chores.act(it.choreId, "done") } }
+                Button("Not yet") { Task { await chores.act(it.choreId, "until", until: Date().addingTimeInterval(3 * 86400)) } }
+            }
+            .font(.caption).buttonStyle(.borderless)
         }
     }
 

@@ -363,11 +363,20 @@ struct DoseDayView: View {
         List {
             Section {
                 DayPicker(day: $day).frame(maxWidth: .infinity)
-            } footer: {
-                Text("Log a dose (tap and hold for a time), skip one with a reason, tap a dose's time to move it (e.g. to the box's second open when the first was a fall), swipe it to delete it. A skip isn't a dose: the analysis tells taken, skipped and missed apart. \"Not all of it…\" leaves out parts of a dose that day (e.g. the medication while away).")
+            } footer: {   // the how-to folds away (#3587): it sat between the picker and the first dose
+                DisclosureGroup("Tap to log, hold for a time, swipe to delete") {
+                    Text("Skip one with a reason, tap a dose's time to move it (e.g. to the box's second open when the first was a fall). A skip isn't a dose: the analysis tells taken, skipped and missed apart. \"Not all of it…\" leaves out parts of a dose that day (e.g. the medication while away).")
+                }
             }
             if let note = model.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
-            if let error = model.error { Text(error).font(.footnote).foregroundStyle(.red) }
+            if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.red)
+            }
+            if model.data == nil && model.error == nil {
+                HStack { Spacer(); ProgressView(); Spacer() }
+            } else if let d = model.data, d.items.isEmpty {
+                Text("No doses set up for this day.").foregroundStyle(.secondary)
+            }
             if let cs = model.data?.confirm, !cs.isEmpty {
                 Section("Did you take it?") {
                     ForEach(cs) { c in DoseConfirmRow(c: c, model: model) }

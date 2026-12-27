@@ -167,11 +167,13 @@ struct PageLink: Equatable {
 }
 
 enum MorePage: String, CaseIterable, Hashable {
-    case find, games, work, resume, searches, issues, ratings, maintenance, integrations, vibes, alarms, meds, devices, labs, settings
+    case tools, find, cups, games, work, resume, searches, issues, ratings, maintenance, integrations, vibes, alarms, meds, devices, labs, settings
 
     var label: (String, String) {
         switch self {
-        case .find: ("Find", "magnifyingglass")
+        case .tools: ("Tools", "wrench.adjustable")                      // small helpers: Find, the cup tracker (ToolsView)
+        case .find: ("Find", "magnifyingglass")                          // in Tools
+        case .cups: ("Cup tracker", "cup.and.saucer")                    // in Tools
         case .games: ("Games", "gamecontroller")                          // Gatekeeper / Freeze
         case .work: ("Work sessions", "hammer")                         // every Claude session: running, queue, earlier
         case .resume: ("Resume", "doc.text")                             // the self-improving resume + its knowledge bank
@@ -189,15 +191,17 @@ enum MorePage: String, CaseIterable, Hashable {
         }
     }
 
-    /// The More list: Ideas & issues is reached from Work sessions; Alarms is in Home's toolbar (one-in-one-out for Searches, #353).
-    static var listed: [MorePage] { allCases.filter { $0 != .issues && $0 != .alarms } }
+    /// The More list: Find and the cup tracker are in Tools; Ideas & issues is reached from Work sessions; Alarms is in Home's toolbar (one-in-one-out for Searches, #353).
+    static var listed: [MorePage] { allCases.filter { ![.issues, .alarms, .find, .cups].contains($0) } }
 
     /// The page, counted by usage tracking under its More label (ScreenUsage).
     var destination: some View { page.trackScreen(label.0, under: "More") }   // More's clock stops meanwhile (#294)
 
     @ViewBuilder private var page: some View {
         switch self {
+        case .tools: ToolsView()
         case .find: FindView(embedded: true)
+        case .cups: CupTrackerView()
         case .games: BrainGamesView()
         case .work: DevRequestsView()
         case .resume: ResumeView()

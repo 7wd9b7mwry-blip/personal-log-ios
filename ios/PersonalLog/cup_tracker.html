@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cup shuffle tracker</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#4a0a35;color:#fff;font:600 16px/1.4 Nunito,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+#stage{position:relative;flex:1;min-height:0;background:#2c0520}
+#stage canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:manipulation}
+#say{padding:12px 16px 8px;text-align:center;min-height:112px}
+h1{font:400 clamp(36px,11vw,60px)/1.05 "Lilita One",Nunito,sans-serif;margin:0}
+#say p{margin:4px 0 0;color:#f6d3e6}
+#say.hit{background:#ffd23f;color:#2c0520}#say.hit p{color:#2c0520}
+nav{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:10px 16px 14px}
+button,label{font:800 16px/24px Nunito,system-ui,sans-serif;min-height:46px;padding:11px 16px;border:0;border-radius:12px;background:#7d1c5b;color:#fff;cursor:pointer}
+#cam{background:#1d3fe0}
+button:focus-visible,label:focus-within{outline:3px solid #ffd23f;outline-offset:2px}
+#note{margin:0;padding:0 16px 12px;text-align:center;font-size:14px;color:#f6d3e6}
+input{position:absolute;opacity:0;width:1px;height:1px}
+@media(orientation:landscape) and (max-height:500px){body{flex-direction:row;flex-wrap:wrap}#stage{flex:1 1 60%;height:100%}#say{flex:0 0 34%;align-self:center}nav{position:fixed;right:0;bottom:0;width:34%;padding:6px}button,label{padding:8px 10px;min-height:40px;font-size:14px}}
+</style></head><body>
+<div id="stage"><canvas id="view" aria-label="Camera picture. Tap a cup to say the ball is there."></canvas></div>
+<div id="say" role="status" aria-live="polite"><h1 id="big">Find the ball</h1><p id="sub">Start the camera and keep every cup in view. It spots the lifted cup by itself.</p></div>
+<nav><button id="cam">Use camera</button><label>Pick a video<input id="file" type="file" accept="video/*"></label><button id="again">Start over</button><button id="keep" aria-pressed="true" hidden>Saving games: on</button></nav>
+<p id="note" hidden></p>
+<video id="vid" playsinline muted hidden></video>
+<script id="core">
+// The cups always stop in the same spots, so nothing has to be followed through the blur:
+// on each swap exactly two spots empty. Read which two, and move the ball between them.
+class CupVote{
+  constructor(w,h,ct=9){this.ct=ct;this.w=w;this.h=h;this.a=new Float32Array(w*h);this.m=new Uint8Array(w*h);this.reset()}
+  reset(){this.hist=[];this.fresh()}
+  fresh(){Object.assign(this,{slots:null,ball:-1,start:-1,swaps:0,log:[],burst:null,conf:0,alt:-1,done:false,lastSwap:0,P:null,cand:[],still:0,spot:null,homeAt:0,liftAt:-9})}
+  // redness as a share of brightness: cups are high and the pale floor low in any light. 2 = cup or curtain, 1 = pale, 0 = dark
+  paint(d){const{w,h,a,m}=this;for(let i=0,p=0;i<w*h;i++,p+=4){const r=d[p],g=d[p+1],s=r+g+d[p+2]+1,v=a[i]=(r-g)/s;m[i]=v>.2&&r>60?2:s>150&&v<.2?1:0}}
+  // cup bottoms: red runs with pale floor on both sides, stacked over several rows
+  find(){const{w,h,m}=this,lo=w*.045,hi=w*.2;let open=[],out=[];
+    for(let y=0;y<h;y++){const runs=[],o=y*w;let x=0;
+      while(x<w){if(m[o+x]!==2){x++;continue}let e=x,gap=0,last=x;while(e<w&&gap<2){if(m[o+e]===2){last=e;gap=0}else gap++;e++}
+        const n=last-x+1;if(n>=lo&&n<=hi&&x>1&&last<w-2&&m[o+x-1]===1&&m[o+last+1]===1&&(m[o+x-2]===1||m[o+last+2]===1))runs.push([x,last]);x=last+1}
+      const next=[];for(const c of open){let b=null;for(const r of runs)if(!r.u&&Math.abs((r[0]+r[1])/2-c.x)<w*.02&&Math.abs(r[1]-r[0]-c.bw)<c.bw*.3){b=r;break}
+        if(b){b.u=1;c.miss=0;c.n++;c.y1=y;c.x+=((b[0]+b[1])/2-c.x)*.4;c.bw+=(b[1]-b[0]+1-c.bw)*.3;next.push(c)}else if(++c.miss<3)next.push(c);else out.push(c)}
+      for(const r of runs)if(!r.u)next.push({x:(r[0]+r[1])/2,bw:r[1]-r[0]+1,y0:y,y1:y,n:1,miss:0});open=next}
+    return out.concat(open).filter(c=>c.n>c.bw*.3&&c.n<c.bw*2)}
+  // the longest evenly spaced line of same-size cups
+  row(c){let best=[],err=9;c=c.slice().sort((p,q)=>p.x-q.x);for(let i=0;i<c.length;i++)for(let j=i+1;j<c.length;j++){const dx=c[j].x-c[i].x,W=(c[i].bw+c[j].bw)/2,m=(c[j].y1-c[i].y1)/dx;if(dx<W*1.03||dx>W*2.2||Math.abs(m)>.4||c[j].bw/c[i].bw>1.35||c[i].bw/c[j].bw>1.35)continue;
+      const r=[c[i],c[j]];let e=0;for(;;){const b=r[r.length-1],g=(b.x-r[0].x)/(r.length-1);let z=null,zd=.2;for(const q of c){const k=Math.abs(q.x-b.x-g)/g;if(k<zd&&Math.abs(q.y1-b.y1-m*g)<W*.35&&q.bw/b.bw<1.35&&b.bw/q.bw<1.35){z=q;zd=k}}if(!z)break;e+=zd;r.push(z)}
+      if(r.length>best.length||(r.length===best.length&&e<err)){best=r;err=e}}
+    return best}
+  mean(X,Y0,Y1,R){const{w,h,a}=this;let u=0,n=0;for(let y=Math.max(0,Math.round(Y0));y<=Math.min(h-1,Y1);y++)for(let x=Math.max(0,Math.round(X-R));x<=Math.min(w-1,X+R);x++){u+=a[y*w+x];n++}return n?u/n:0}
+  // redness of a spot's front, and of the floor beside it
+  spotA(s){return this.mean(s.x,s.y-s.bw*.55,s.y-s.bw*.12,s.bw*.28)}
+  tint(S){const g=[];for(let i=1;i<S.length;i++){const p=S[i-1],q=S[i];g.push(this.mean((p.x+q.x)/2,(p.y+q.y)/2-p.bw*.4,(p.y+q.y)/2-p.bw*.12,Math.max(0,(q.x-p.x-p.bw)*.2)))}
+    const fl=Math.min(...g);S.forEach(s=>{const c=this.spotA(s);if(s.c===undefined){s.c=c;s.f=fl}else{s.c+=(c-s.c)*.25;s.f+=(fl-s.f)*.25}})}
+  full(s){const c=Math.max(s.c,s.f+.1);return Math.max(0,Math.min(1,(this.spotA(s)-s.f)/(c-s.f)))}
+  // which spot was empty without a break (its cup lifted) in the seconds before all cups stood: for how long, and when last
+  lifted(S,t){const N=S.length,g=(S[N-1].x-S[0].x)/(N-1),v=Array(N).fill(0),at=Array(N).fill(0);let cur=-1,len=0,last=0;for(const f of this.hist){let b=null;
+      for(const c of f.cups)for(const s of S){const dx=c.x-s.x,dy=c.y1-s.y;if(Math.abs(dx)>g*.45||Math.abs(dy)>g*.8)continue;const hit=S.map(q=>f.cups.some(z=>Math.abs(z.x-q.x-dx)<g*.18&&Math.abs(z.y1-q.y-dy)<g*.45)),n=hit.filter(Boolean).length,k=n-Math.abs(dx)/g*.5;if(!b||k>b.k)b={k,n,hit}}
+      if(b&&b.n===N-1){const i=b.hit.indexOf(false);if(i===cur&&f.t-last<.12)len+=f.t-last;else{cur=i;len=0}last=f.t;if(len>=v[i]){v[i]=len;at[i]=f.t}}}
+    const o=v.map((x,i)=>i).sort((p,q)=>v[q]-v[p]),sum=v.reduce((p,q)=>p+q,0);return{i:o[0],secs:v[o[0]],share:v[o[0]]/(sum||1),at:at[o[0]]}}
+  step(d,t){this.paint(d);const S=this.slots;
+    const cups=this.find(),row=this.row(cups);this.seenCups=row.length>2;this.cups=cups;
+    this.hist.push({t,cups:cups.map(c=>({x:c.x,y1:c.y1,bw:c.bw}))});while(this.hist.length&&t-this.hist[0].t>3.3)this.hist.shift();
+    // the curtain shut in between: what was lifted before belongs to the last round
+    if(cups.length>1)this.gap=t;else if(t-(this.gap||0)>.5)this.hist=[];
+    // a new round: an even row standing still, with one of its spots empty for a while just before
+    if(row.length>2&&this.cand.length===row.length&&row.every((c,i)=>Math.abs(c.x-this.cand[i].x)<c.bw*.2))this.still++;else this.still=0;
+    const rf=this.rf;if(row.length>2&&rf&&rf.r.length===row.length){const d=row.map((c,i)=>c.x-rf.r[i].x),md=d.reduce((p,q)=>p+q,0)/d.length,g2=(row[row.length-1].x-row[0].x)/(row.length-1);if(!d.every(q=>Math.abs(q-md)<g2*CupVote.CM))this.rf={r:row,t}}else this.rf={r:row,t};this.calm=t-this.rf.t;this.cand=row;
+    if(this.still>=2&&!(S&&this.start>=0&&this.liftAt>t-.6&&row.length<=S.length)){const T=row.map(c=>({x:c.x,y:c.y1,bw:c.bw,bh:c.bw*1.25})),v=this.lifted(T,t);
+      const busy=S&&(this.done?t-this.doneAt<(this.conf<.5?1.5:6):this.swaps>0&&t-this.lastSwap<1.5);const part=S&&!this.done&&this.start>=0&&T.length<S.length&&t-this.lockAt<4;if(!busy&&!part&&v.secs>.45&&v.share>.55&&v.at>t-CupVote.AGE&&(!S||v.at>this.liftAt+.4||(T.length>S.length&&this.swaps<2))){this.fresh();this.tint(T);this.slots=T;this.ball=this.start=v.i;this.sure=Math.min(.98,v.share);this.liftAt=v.at;this.lockAt=this.homeAt=t;this.conf=this.sure}}
+    // cups missed at first (a glint on them, the curtain still opening): take the longer row and keep the ball's place in it
+    if(S&&this.slots===S&&!this.done&&this.swaps<3&&this.still>=2&&row.length>S.length&&this.start>=0){const g0=(S[S.length-1].x-S[0].x)/(S.length-1),k=row.findIndex(c=>Math.abs(c.x-S[0].x)<g0*.25);
+      if(k>=0&&S.every((s,i)=>row[k+i]&&Math.abs(row[k+i].x-s.x)<g0*.25)){const T=row.map(c=>({x:c.x,y:c.y1,bw:c.bw,bh:c.bw*1.25})),v=this.lifted(T,t);this.tint(T);this.slots=T;const one=row.length===S.length+1?(k?0:row.length-1):-1;if(!this.P&&one>=0&&t-this.lockAt>.6){this.ball=this.start=one;this.sure=.9;this.conf=.9;this.liftAt=t}else if(!this.P&&v.secs>.3&&v.share>.55){this.ball=this.start=v.i;this.liftAt=v.at}else{this.ball+=k;this.start+=k}if(this.alt>=0)this.alt+=k;if(this.P)this.P=new Map([...this.P].map(([q,z])=>[q+k,z]));this.burst=null;this.homeAt=t;return}}
+    // the next spot in the row falls on the edge of the picture and is red there: a cup is cut off
+    this.cut=0;if(row.length>2){const n=row.length,g1=(row[n-1].x-row[0].x)/(n-1),bw=row[0].bw,{w,h,m}=this;for(const[c,d]of[[row[0],-1],[row[n-1],1]]){const x=c.x+d*g1;if((d<0?x-bw/2<2&&x+bw/2>1:x+bw/2>w-3&&x-bw/2<w-2)){const X=Math.max(0,Math.min(w-1,Math.round(d<0?Math.max(0,x+bw*.2):Math.min(w-1,x-bw*.2))));let k=0;for(let y=Math.round(c.y1-bw*.6);y<c.y1-bw*.1;y++)if(y>=0&&y<h&&m[y*w+X]===2)k++;if(k>bw*.3)this.cut=d}}}
+    this.spot=null;if(!this.slots)return;if(this.slots!==S)return;if(this.done&&t-this.lastSwap>1)return;
+    const N=S.length,g=(S[N-1].x-S[0].x)/(N-1);
+    // hand shake: move all spots along with the cups that are standing still
+    const mv=[];S.forEach((s,i)=>{let b=null;for(const c of cups)if(Math.abs(c.x-s.x)<g*.4&&Math.abs(c.y1-s.y)<g*.4&&Math.abs(c.bw/s.bw-1)<.2&&(!b||Math.abs(c.x-s.x)<Math.abs(b.x-s.x)))b=c;if(b)mv.push([b.x-s.x,b.y1-s.y,i,b])});
+    let grp=[];for(const v of mv){const c=mv.filter(u=>Math.abs(u[0]-v[0])<g*.07&&Math.abs(u[1]-v[1])<g*.07);if(c.length>grp.length)grp=c}
+    if(grp.length>1&&grp.length>=mv.length*.5){const k=grp.length===N?.6:grp.length>=N-2&&N>3?.5:.25,dx=grp.reduce((p,v)=>p+v[0],0)/grp.length,dy=grp.reduce((p,v)=>p+v[1],0)/grp.length;S.forEach(s=>{s.x+=dx*k;s.y+=dy*k})}
+    if(grp.length===N)for(const[,,i,c]of grp){const s=S[i];s.x+=(c.x-s.x)*.3;s.y+=(c.y1-s.y)*.3;s.bw+=(c.bw-s.bw)*.1}
+    if(!this.done&&row.length===N&&this.still>=1&&grp.length<2&&this.burst&&t-this.burst.t>.1){const far=Math.abs(row[0].x-S[0].x)+Math.abs(row[0].y1-S[0].y);const g3=(row[N-1].x-row[0].x)/(N-1);if(far>g*.45&&Math.abs(g3/g-1)<.2){row.forEach((c,i)=>{const s=S[i];s.x=c.x;s.y=c.y1;s.bw=c.bw;s.g=1});this.burst=null;this.blind(t);this.homeAt=this.pt=t;return}}
+    // all cups at rest: put every spot exactly on its cup (two outer cups moving in together pull the spots along)
+    if(!this.done&&row.length===N&&this.calm>this.ct&&row.every((c,i)=>Math.abs(c.x-S[i].x)<g*.35&&Math.abs(c.y1-S[i].y)<g*.4))row.forEach((c,i)=>{const s=S[i];s.x+=(c.x-s.x)*.6;s.y+=(c.y1-s.y)*.6;s.bw+=(c.bw-s.bw)*.25});
+    // a light that sweeps over dims cups steadily; a swap empties a spot at once. Take out the steady part
+    const raw=S.map(s=>this.full(s)),dt0=Math.min(.1,Math.max(.008,t-(this.pt||t))),top2=raw.slice().sort((p,q)=>q-p)[N>3?1:0],all=top2>.5&&top2<1?1/top2:1;
+    S.forEach((s,i)=>{const r=raw[i];if(s.g===undefined)s.g=1;s.flat=Math.abs(r-(s.r||0))<.04?(s.flat||0)+dt0:0;s.r=r;if(r>.55&&s.flat>.055)s.g+=(r-s.g)*.5;else if(r>s.g)s.g=r});
+    const f=raw.map((r,i)=>Math.min(1,Math.max(r*all,r/Math.max(.5,S[i].g)))),low=Math.min(...f);if(this.trace)this.trace(t,f);
+    if(low<.75){const b=this.burst||(this.burst={t,dip:Array(N).fill(0),at:Array(N).fill(0),both:Array(N*N).fill(0)}),dt=Math.min(.1,Math.max(.008,t-(this.pt||t)));f.forEach((v,i)=>{const z=v<.85?(1-v)*dt:0;b.dip[i]+=z;b.at[i]+=z*t});for(let i=0;i<N;i++)for(let j=i+1;j<N;j++)b.both[i*N+j]+=Math.max(0,1-Math.max(f[i],f[j]))*dt;b.end=t}
+    else{if(this.burst){const b=this.burst;this.burst=null;if(t-b.t<1.8)this.swap(b,t)}if(grp.length===N)this.tint(S);this.homeAt=t}
+    this.pt=t;
+    const want=CupVote.SWAPS[N],rest=t-this.lastSwap;if(row.length===N)this.saw=t;
+    if(!this.done&&this.swaps>2&&((!this.burst&&(this.swaps>=want?rest>.3:rest>(this.swaps<want-2?1.5:.9)))||(this.burst&&rest>1.1&&t-this.burst.t>1))){if(t-(this.saw||0)>1.5){this.fresh();return}this.done=true;this.doneAt=t;this.burst=null;this.read(true)}
+    else if(this.done&&this.lastSwap>this.doneAt)this.done=false;
+    if(!this.done&&t-this.homeAt>3)this.fresh()}
+  // one burst of emptied spots: weigh every pair that could have swapped, and carry all of them on
+  swap(b,t){const N=this.slots.length,D=b.dip,T=D.reduce((p,q)=>p+q,0);if(T<.02)return;
+    if(!this.swaps){const i=D.indexOf(Math.max(...D));if(D[i]>T*.93&&D[i]>.45){this.ball=this.start=i;this.sure=this.conf=.95;this.P=null;this.log=[];this.liftAt=t;return}}
+    if(!this.P){this.P=new Map();const s=this.sure;for(let p=0;p<N;p++)this.P.set(p,p===this.start?s:(1-s)/(N-1))}
+    // two spots that swap empty together and by the same amount; two pairs can go at once
+    const opt=[],fit=(i,j)=>{const r=Math.abs(D[i]-D[j])/(D[i]+D[j]+.001),o=b.both[i*N+j]/(Math.min(D[i],D[j])+.001);return Math.exp(-4*r*r-2.5*(1-Math.min(1,o)))};
+    for(let i=0;i<N;i++)for(let j=i+1;j<N;j++){opt.push([Math.exp(-11*(T-D[i]-D[j])/T)*fit(i,j),[[i,j]]]);
+      for(let k=i+1;k<N;k++)for(let l=k+1;l<N;l++)if(k!==j&&l!==j)opt.push([.3*Math.exp(-14*(T-D[i]-D[j]-D[k]-D[l])/T)*fit(i,j)*fit(k,l)*Math.min(1,Math.min(D[i]+D[j],D[k]+D[l])/T*6)**2,[[i,j],[k,l]]])}
+    const mid=i=>b.at[i]/(D[i]||1);for(let k=0;k<N;k++)for(let i=0;i<N;i++)for(let j=0;j<N;j++)if(i!==j&&i!==k&&j!==k&&mid(i)<mid(j)&&Math.min(D[i],D[j])>T*.17)opt.push([.1*Math.exp(-14*(T-D[i]-D[j]-D[k])/T-8*Math.abs(D[k]-D[i]-D[j])/T),[[i,k],[k,j]]]);
+    const top=Math.max(...D);opt.push([Math.exp(-T/.012)+.05*Math.exp(-14*(T-top)/T),[]]);
+    const sum=opt.reduce((p,q)=>p+q[0],0),Q=new Map();opt.sort((p,q)=>q[0]-p[0]);
+    for(const[k,v]of this.P)for(const[l,sw]of opt){const z=v*l/sum;if(z<1e-7)continue;let p=k%16;for(const[i,j]of sw)p=p===i?j:p===j?i:p;const n=(k>>4)+sw.length,q=n*16+p;Q.set(q,(Q.get(q)||0)+z)}
+    this.P=Q;this.log.push([+t.toFixed(2),opt[0][1].map(x=>x.map(y=>y+1).join('-')).join(' '),+(opt[0][0]/sum).toFixed(2),+(t-b.t).toFixed(2)]);if(opt[0][1].length)this.lastSwap=t;this.read(false)}
+  // lost sight for a moment: maybe nothing swapped, maybe one pair did
+  blind(t){const N=this.slots.length;if(!this.P){this.P=new Map();const s=this.sure;for(let p=0;p<N;p++)this.P.set(p,p===this.start?s:(1-s)/(N-1))}
+    const Q=new Map(),w=N*(N-1)/2,add=(q,z)=>Q.set(q,(Q.get(q)||0)+z);for(const[k,v]of this.P){const p=k%16,n=k>>4;add(k,v*.5);add((n+1)*16+p,v*.5*(w-N+1)/w);for(let i=0;i<N;i++)if(i!==p)add((n+1)*16+i,v*.5/w)}
+    this.P=Q;this.log.push([+t.toFixed(2),'?',.5,0]);this.read(false)}
+  read(end){if(!this.P)return;const N=this.slots.length,E=CupVote.SWAPS[N],v=Array(N).fill(0),c={};for(const[k,z]of this.P){const n=k>>4,q=z*(end?Math.exp(-1.6*Math.abs(n-E)):1);v[k%16]+=q;c[n]=(c[n]||0)+q}
+    const s=v.reduce((p,q)=>p+q,0),o=v.map((x,i)=>i).sort((p,q)=>v[q]-v[p]);this.ball=o[0];this.conf=v[o[0]]/s;this.alt=v[o[1]]/s>.12?o[1]:-1;this.swaps=+Object.keys(c).sort((p,q)=>c[q]-c[p])[0];if(end&&Math.abs(this.swaps-E)>(N>5?0:1))this.conf*=.6}
+  tap(x){if(!this.slots){if(this.cand.length<3)return false;this.slots=this.cand.map(c=>({x:c.x,y:c.y1,bw:c.bw,bh:c.bw*1.25}));this.tint(this.slots)}
+    const k=this.slots.map(s=>Math.abs(s.x-x));this.ball=this.start=k.indexOf(Math.min(...k));Object.assign(this,{sure:1,liftAt:1e9,conf:1,P:null,swaps:0,log:[],burst:null,done:false,alt:-1});return true}
+}
+CupVote.CM=.04; // how still, as a share of the cup spacing
+CupVote.AGE=3.4; // seconds between the lifted cup coming down and all cups standing
+CupVote.SWAPS={3:8,4:12,5:16,6:36,7:36,8:36}; // the machine always makes this many
+
+// Several readers that differ in how readily they put the spots back on the cups. The surest one speaks.
+class CupTeam{
+  constructor(w,h){this.w=w;this.h=h;this.team=CupTeam.CT.map(c=>new CupVote(w,h,c));this.cur=this.team[0];this.done=false;this.said=-99}
+  reset(){this.team.forEach(r=>r.reset());this.done=false;this.said=-99}
+  tap(x){const r=this.team.map(r=>r.tap(x));this.done=false;this.said=-99;return r[0]}
+  step(d,t){for(const r of this.team)r.step(d,t);
+    const up=this.team.filter(r=>r.slots&&r.ball>=0);if(!up.length){this.cur=this.team[0];this.done=false;return}
+    // only those on the newest round, and on the full row of cups
+    const old=up.find(r=>!r.done&&r.swaps>3&&t-r.lastSwap<2.5),at=old?old.lockAt||0:Math.max(...up.map(r=>r.lockAt||0)),now=up.filter(r=>Math.abs(at-(r.lockAt||0))<5),fin=now.filter(r=>r.done);
+    if(this.done){if(this.cur.done&&at-this.said<1&&this.cur.slots)return;this.done=false}
+    const sc=r=>r.conf*(r.done?1:.9)+(r.done&&Math.abs(r.swaps-CupVote.SWAPS[r.slots.length])<2?.05:0),best=l=>l.reduce((p,q)=>sc(q)>sc(p)+1e-6?q:p);
+    this.cur=best(now);
+    if(fin.length){const b=best(fin),first=Math.min(...fin.map(r=>r.doneAt));if(fin.length===now.length||b.conf>.75||t-first>1.5){this.cur=b;this.done=true;this.said=t}}}
+  get slots(){return this.cur.slots}get ball(){return this.cur.ball}get start(){return this.cur.start}get swaps(){return this.cur.swaps}get conf(){return this.cur.conf}get alt(){return this.cur.alt}get cut(){return this.cur.cut}get seenCups(){return this.cur.seenCups}
+}
+CupTeam.CT=[9,.07,.12];
+</script>
+<script>
+{
+const $=i=>document.getElementById(i),view=$('view'),g=view.getContext('2d'),vid=$('vid'),small=document.createElement('canvas'),sg=small.getContext('2d',{willReadFrequently:true});
+let cutT=0,save=null,mode='',R=null,stream=null,gen=0,url='',said='',last=-1;
+const say=(a,b,hit)=>{const k=a+'|'+b+hit;if(k===said)return;said=k;$('big').textContent=a;$('sub').textContent=b;$('say').classList.toggle('hit',!!hit)};
+const name=(p,n)=>n===3?['Left','Middle','Right'][p]:`Cup ${p+1} of ${n}`;
+function track(t){
+  if(!vid.videoWidth)return;const k=(vid.videoWidth>vid.videoHeight?256:224)/vid.videoWidth,W=Math.round(vid.videoWidth*k),H=Math.round(vid.videoHeight*k);
+  if(!R||R.w!==W||R.h!==H){small.width=W;small.height=H;R=new CupTeam(W,H)}
+  if(t===last)return;last=t;sg.drawImage(vid,0,0,W,H);const was=R.done;R.step(sg.getImageData(0,0,W,H).data,t);
+  if(R.done&&!was&&navigator.vibrate)try{navigator.vibrate(150)}catch(e){}
+  if(save)save.frame(R,was,t);
+  const n=R.slots?R.slots.length:0;
+  cutT=R.cut?cutT||t:0;if(cutT&&t-cutT>.25&&!R.done)say('Move back a little',`A cup is cut off at the ${R.cut<0?'left':'right'} edge.`);
+  else if(R.done&&R.ball>=0&&n)say(name(R.ball,n),R.conf>.7?`${R.swaps} swaps counted. Cups are numbered from the left.`:`Not certain: the counts disagree.${R.alt>=0?' Second guess: '+name(R.alt,n).toLowerCase()+'.':''}`,true);
+  else if(n&&R.ball>=0)say(name(R.ball,n),R.swaps?`Following it. ${R.swaps} swaps so far.`:'The ball starts here.');
+  else if(!R.done&&!R.slots&&!$('say').classList.contains('hit'))say('Looking for the ball','Keep every cup in view, edge to edge.');
+  else if(n&&R.ball<0&&!$('say').classList.contains('hit'))say('Missed the ball?','Tap the cup it went under.')}
+function fit(){const w=vid.videoWidth,h=vid.videoHeight,k=Math.min(view.width/w,view.height/h);return{w,h,k,x:(view.width-w*k)/2,y:(view.height-h*k)/2}}
+function paint(){
+  const b=view.getBoundingClientRect(),r=Math.min(2,devicePixelRatio||1),W=Math.round(b.width*r),H=Math.round(b.height*r);if(view.width!==W||view.height!==H){view.width=W;view.height=H}
+  g.clearRect(0,0,W,H);if(!mode||vid.readyState<2||!vid.videoWidth){idle(W,H);return}
+  const f=fit();g.drawImage(vid,f.x,f.y,f.w*f.k,f.h*f.k);if(!R||!R.slots)return;const k=f.w*f.k/R.w;
+  R.slots.forEach((s,i)=>{const me=i===R.ball,x=f.x+s.x*k,y=f.y+(s.y-s.bh*.5)*k;g.fillStyle=me?'#ffd23f':'#ffffffc0';
+    if(me){const z=s.bw*k*.45;g.beginPath();g.moveTo(x,y-z*.2);g.lineTo(x-z,y-z*1.7);g.lineTo(x+z,y-z*1.7);g.fill();g.lineWidth=3*r;g.strokeStyle='#2c0520';g.stroke()}
+    else{g.beginPath();g.arc(x,y-6*r,3*r,0,7);g.fill()}})}
+function idle(W,H){const u=Math.min(W/7.4,H/3.4),y=H*.62;g.fillStyle='#6d1450';for(let i=0;i<14;i++)g.fillRect(i*W/14,0,W/28,H);g.fillStyle='#b9a4dc';g.fillRect(0,y+u*.35,W,H);
+  for(let i=0;i<5;i++){const x=W/2+(i-2)*u*1.35,Y=y-(i===3?u*.75:0);if(i===3){g.fillStyle='#1a1fe0';g.beginPath();g.arc(x,y+u*.42,u*.26,0,7);g.fill()}g.fillStyle='#e0305c';g.beginPath();g.moveTo(x-u*.34,Y-u*.6);g.lineTo(x+u*.34,Y-u*.6);g.lineTo(x+u*.5,Y+u*.65);g.lineTo(x-u*.5,Y+u*.65);g.fill();g.fillStyle='#f7b9cc';g.fillRect(x-u*.37,Y-u*.65,u*.74,u*.1)}}
+const rv='requestVideoFrameCallback'in HTMLVideoElement.prototype;
+function loop(){if(!rv&&mode&&!vid.paused&&vid.readyState>1)track(mode==='cam'?performance.now()/1000:vid.currentTime);paint();requestAnimationFrame(loop)}
+function frames(id){if(id!==gen||!rv)return;vid.requestVideoFrameCallback((n,m)=>{if(id!==gen)return;track(mode==='cam'?n/1000:m.mediaTime);frames(id)})}
+function stop(){gen++;if(save)save.end();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}vid.pause();vid.srcObject=null;vid.removeAttribute('src');if(url){URL.revokeObjectURL(url);url=''}R=null;last=-1}
+$('cam').onclick=async()=>{
+  try{const st=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:60}}});stop();stream=st;mode='cam';vid.srcObject=st;await vid.play();frames(gen);if(save)save.begin();say('Looking for the ball','Keep every cup in view, edge to edge.')}
+  catch(e){say('No camera here',window.PDB_APP?'Allow the camera for Log in the iPhone Settings.':'Allow the camera if asked. The Claude app blocks it: open this page in Safari or Chrome.')}};
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;stop();mode='file';url=URL.createObjectURL(f);vid.src=url;vid.play().then(()=>{frames(gen);say('Looking for the ball','Reading your video.')}).catch(()=>say("Can't play that video",'Try another one.'));e.target.value=''};
+$('again').onclick=()=>{if(R)R.reset();said='';if(mode==='file'){vid.currentTime=0;vid.play()}say(mode?'Looking for the ball':'Find the ball',mode?'Keep every cup in view, edge to edge.':'Start the camera and keep every cup in view.')};
+view.addEventListener('pointerdown',e=>{if(!R||!vid.videoWidth)return;const b=view.getBoundingClientRect(),f=fit();R.tap(((e.clientX-b.left)*view.width/b.width-f.x)/f.k*R.w/f.w)});
+// keeps a video of each camera game with what the tracker answered, for improving it later. Owner and editors only.
+(async()=>{
+  if(!window.claude||!claude.use||typeof MediaRecorder==='undefined')return;const[assets,db]=await Promise.all([claude.use('assets'),claude.use('db')]);if(!assets||!db)return;
+  const btn=$('keep'),note=$('note');let on=true,rec=null,parts=[],info=null,count=0,busy=0;try{on=localStorage.getItem('keep')!=='off'}catch(e){}
+  const show=x=>{btn.textContent='Saving games: '+(on?'on':'off');btn.setAttribute('aria-pressed',on);note.hidden=!x;note.textContent=x||''};
+  const send=async(blob,i)=>{busy++;show('Saving the game video…');try{const a=await assets.upload(blob);await db.doc('games/'+i.id).set({asset:a.id,size:blob.size,type:blob.type,...i});count++;show(count===1?'1 game saved.':count+' games saved.')}catch(e){show("Couldn't save that game: "+(e&&e.message||'no connection'))}busy--};
+  const type=['video/mp4','video/webm;codecs=vp8','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))||'';
+  save={
+    begin(){if(!on||!stream||rec)return;parts=[];info={id:'g'+Date.now().toString(36),at:new Date().toString(),v:7,answers:[],frames:0,sights:0,w:vid.videoWidth,h:vid.videoHeight};
+      try{rec=new MediaRecorder(stream,{...(type?{mimeType:type}:{}),videoBitsPerSecond:2400000})}catch(e){rec=null;return}
+      const mine=info,bits=parts;mine.t0=null;rec.ondataavailable=e=>{if(e.data.size)bits.push(e.data)};rec.onstop=()=>{if(mine.sights&&bits.length)send(new Blob(bits,{type:(type||bits[0].type||'video/mp4').split(';')[0]}),{...mine,fps:+(mine.frames/Math.max(1,mine.t1-mine.t0)).toFixed(1)})};rec.start()},
+    end(){if(rec&&rec.state!=='inactive')rec.stop();rec=null},
+    frame(r,was,t){if(!rec)return;const i=info;if(i.t0===null)i.t0=t;i.t1=t;i.frames++;const s=t-i.t0;const up=!!(r.slots&&r.ball>=0);if(up&&!i.spot)i.sights++;i.spot=up;
+      if(r.done&&!was)i.answers.push({t:+s.toFixed(1),cups:r.slots?r.slots.length:0,answer:r.ball+1,swaps:r.swaps,sure:+r.conf.toFixed(2)});
+      i.gone=r.seenCups?0:(i.gone||0)+1;
+      if((s>45&&i.gone>60&&(r.done||!r.slots))||s>110){this.end();this.begin()}}};
+  btn.hidden=false;show('');btn.onclick=()=>{on=!on;try{localStorage.setItem('keep',on?'on':'off')}catch(e){}if(on)save.begin();else if(rec){info.sights=0;save.end()}show('')};
+  if(stream)save.begin();
+  addEventListener('visibilitychange',()=>{if(document.hidden&&mode==='cam')save.end();else if(!document.hidden&&mode==='cam')save.begin()});
+})();
+requestAnimationFrame(loop);
+// inside the Log app: leaving the screen ends the recording, and the camera starts by itself
+window.toolStop=()=>{mode='';stop()};if(window.PDB_APP)$('cam').click();
+}
+</script></body></html>
