@@ -92,6 +92,9 @@ struct VentureView: View {
             Section { summaryCard }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
             Section {
+                NavigationLink { RobloxGamesView() } label: {
+                    Label("Roblox games: progress and screenshots", systemImage: "gamecontroller")
+                }
                 NavigationLink { VentureApprovalsView() } label: {
                     HStack {
                         Label("Outreach approvals", systemImage: "hand.raised")
