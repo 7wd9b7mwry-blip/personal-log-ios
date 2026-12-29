@@ -877,7 +877,8 @@ struct SupplementStackAuditView: View {
 
 /// The balanced day/night stack: current products with only the top adds/drops applied, split to even out the
 /// pills (analysis/supplement_balance.py, recomputed daily). A move applies only when tapped (the product's
-/// "taken with" changes from today); adds/drops are shown, never applied here.
+/// "taken with" changes from today); adds are shown, never applied here. A drop row shows its reason and
+/// opens the change's full evidence (DiscoverySheet: per-outcome effects, own data, papers) (#1511).
 struct RecommendedStackView: View {
     @EnvironmentObject var store: Store
     let plan: [String: Any]
@@ -940,18 +941,47 @@ struct RecommendedStackView: View {
             if !arr("drops").isEmpty {
                 Section("Worth dropping") {
                     ForEach(Array(arr("drops").enumerated()), id: \.offset) { _, d in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(str(d, "product")).font(.callout.weight(.medium))
-                                Pill(text: str(d, "grade"), kind: .warn)
+                        NavigationLink { DiscoverySheet(item: DiscoveryItem(raw: d, change: true)) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(str(d, "product")).font(.callout.weight(.medium))
+                                    Pill(text: str(d, "grade"), kind: .warn)
+                                }
+                                Text(str(d, "suggestion")).font(.caption).foregroundStyle(.secondary)
+                                if !str(d, "reason").isEmpty {
+                                    Text(str(d, "reason")).font(.caption2).foregroundStyle(.secondary)
+                                }
+                                if let m = num(d, "usd_per_month"), m != 0 {
+                                    Text(m < 0 ? String(format: "Saves $%.0f/mo", -m) : String(format: "+$%.0f/mo", m))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Text("Tap for the evidence: per-outcome effects, your data, papers")
+                                    .font(.caption2).foregroundStyle(Theme.accent)
                             }
-                            Text(str(d, "suggestion")).font(.caption).foregroundStyle(.secondary)
-                            if let m = num(d, "usd_per_month"), m != 0 {
-                                Text(m < 0 ? String(format: "Saves $%.0f/mo", -m) : String(format: "+$%.0f/mo", m))
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
+                            .padding(.vertical, 2)
                         }
-                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            if !arr("drop_notes").isEmpty {
+                Section("Drop ideas kept for now") {
+                    ForEach(Array(arr("drop_notes").enumerated()), id: \.offset) { _, d in
+                        NavigationLink { DiscoverySheet(item: DiscoveryItem(raw: d, change: true)) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(str(d, "name")).font(.callout.weight(.medium))
+                                    Pill(text: str(d, "grade"), kind: .info)
+                                }
+                                Text(str(d, "suggestion")).font(.caption).foregroundStyle(.secondary)
+                                if !str(d, "reason").isEmpty {
+                                    Text(str(d, "reason")).font(.caption2).foregroundStyle(.secondary)
+                                }
+                                if !str(d, "why_not").isEmpty {
+                                    Text("Kept: " + str(d, "why_not")).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
                     }
                 }
             }
