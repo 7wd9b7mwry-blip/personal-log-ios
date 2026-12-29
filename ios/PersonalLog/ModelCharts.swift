@@ -934,6 +934,16 @@ struct BedroomCard: View {
         return out
     }
 
+    /// Nights with some sensor terms unmeasured (#4144): night -> the parts not measured.
+    private var partial: [Date: [String]] {
+        var out: [Date: [String]] = [:]
+        for r in rows {
+            let m = r["missing"] as? [String] ?? []
+            if !m.isEmpty, let d = ModelChart.day(r["night"]) { out[d] = m }
+        }
+        return out
+    }
+
     static func partName(_ k: String) -> String {
         switch k {
         case "heat": return "Warm air"
@@ -989,10 +999,14 @@ struct BedroomCard: View {
     }
 
     /// The scrubbed night: the research cost and the fitted one, in sleep-efficiency points.
-    private func bedroomLines(_ h: TimePoint, _ fitted: [TimePoint]) -> [ScrubLine] {
+    private func bedroomLines(_ h: TimePoint, _ fitted: [TimePoint], _ partial: [Date: [String]]) -> [ScrubLine] {
         var out = [ScrubLine(name: "Research", value: String(format: "%.1f pts", h.v), color: Color.teal)]
         if let f = Scrub.at(fitted, h.t, within: 43200, by: { $0.t }) {
             out.append(ScrubLine(name: "Fitted", value: String(format: "%.1f pts", f.v), color: Theme.accent))
+        }
+        if let m = partial[h.t] {
+            out.append(ScrubLine(name: "Not measured", value: m.map { Self.partName($0).lowercased() }.joined(separator: ", "),
+                                 color: Theme.muted))
         }
         return out
     }
@@ -1017,8 +1031,9 @@ struct BedroomCard: View {
         let fitted = points("fitted")
         let opts = ChartSpan.options(research.map(\.t))
         let hit = Scrub.nearest(research, at: sel, by: { $0.t })
+        let partial = self.partial
         Card(title: "Bedroom",
-             intro: "Expert-weight estimate of how much the bedroom affected sleep each night (temperature, humidity, CO2, light, noise and particles; bars = research dose-response weights, line = weights fitted to your nights).") {
+             intro: "Expert-weight estimate of how much the bedroom affected sleep each night (temperature, humidity, CO2, light, noise and particles; bars = research dose-response weights, faded bars = nights with some of these not measured, line = weights fitted to your nights).") {
             if research.isEmpty {
                 Muted(text: loaded ? "No bedroom nights yet." : "Loading…")
             } else {
@@ -1027,14 +1042,14 @@ struct BedroomCard: View {
                     Chart {
                         ForEach(research) { p in
                             BarMark(x: .value("Night", p.t, unit: .day), y: .value("Efficiency points", p.v))
-                                .foregroundStyle(Color.teal.opacity(0.55))
+                                .foregroundStyle(Color.teal.opacity(partial[p.t] == nil ? 0.55 : 0.22))
                         }
                         ForEach(fitted) { p in
                             LineMark(x: .value("Night", p.t), y: .value("Efficiency points", p.v))
                                 .foregroundStyle(Theme.accent)
                         }
                         if let h = hit {
-                            ScrubRule(x: h.t, title: "Night of " + Scrub.day(h.t), lines: bedroomLines(h, fitted))
+                            ScrubRule(x: h.t, title: "Night of " + Scrub.day(h.t), lines: bedroomLines(h, fitted, partial))
                         }
                     }
                     .chartXAxis {
