@@ -158,6 +158,45 @@ struct SaveToLogIntent: AppIntent {
     }
 }
 
+/// One received text message, for the Messages automation ("When I get a message", Run Immediately; set up once in
+/// Settings under Shortcuts, #1506): the automation passes the message's Sender and Content here, and it goes to
+/// messages.message with the app's own credentials (ingest_message, #1467), so no URL or token is typed into
+/// Shortcuts. Muse reads them by sender from there.
+struct SaveTextMessageIntent: AppIntent {
+    static var title: LocalizedStringResource = "Save Text Message"
+    static var description = IntentDescription("Saves one text message you received (sender and text) to the database.")
+
+    @Parameter(title: "Sender") var sender: String
+    @Parameter(title: "Text") var text: String
+
+    static var parameterSummary: some ParameterSummary { Summary("Save text \(\.$text) from \(\.$sender)") }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try await TextMessageLog.save(sender: sender, text: text)
+        return .result()
+    }
+}
+
+/// The ingest_message call behind SaveTextMessageIntent and the Settings test button (#1506).
+@MainActor
+enum TextMessageLog {
+    @discardableResult
+    static func save(sender: String, text: String) async throws -> String {
+        let s = sender.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !t.isEmpty else { return "Nothing to save" }
+        let creds = Store.shared.creds
+        guard creds.isComplete else { throw APIError.notConfigured }
+        let data = try await API(creds: creds).rpc("ingest_message", json: [
+            "sender": s, "text": t, "time": ISO8601DateFormatter().string(from: Date()),
+        ])
+        let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let stored = (r?["stored"] as? NSNumber)?.intValue ?? 0
+        return stored > 0 ? "Saved" : "Already saved"
+    }
+}
+
 /// Sit or stand up straight with the posture card on, then run this: its reading becomes "upright" (the add-on
 /// takes it within 10 s; leaning 15 degrees from it for 45 s sends "Sit up").
 struct CalibratePostureIntent: AppIntent {

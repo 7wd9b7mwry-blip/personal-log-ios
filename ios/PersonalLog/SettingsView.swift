@@ -1,7 +1,7 @@
 import EventKit
 import SwiftUI
 
-/// The setup: the database connection, the send queue, the MacroFactor Shortcut. History is in HistoryView.swift.
+/// The setup: the database connection, the send queue, the Shortcuts (MacroFactor food, text messages). History is in HistoryView.swift.
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var watch = AppleWatch.shared
@@ -10,6 +10,8 @@ struct SettingsView: View {
     @State private var testing = false
     @State private var healthSyncing = false
     @State private var healthResult: String?
+    @State private var textTestSending = false
+    @State private var textTestResult: String?
 
     var body: some View {
         Form {
@@ -58,15 +60,37 @@ struct SettingsView: View {
             }
             Section {
                 if let file = Bundle.main.url(forResource: "Log Foods From App", withExtension: "shortcut") {
-                    ShareLink(item: file) { Label("Add the shortcut", systemImage: "square.and.arrow.down") }
+                    ShareLink(item: file) { Label("Add the food shortcut", systemImage: "square.and.arrow.down") }
                 }
                 Text("""
-                Foods go to MacroFactor through the Shortcut "\(store.config.foodShortcut)". To install it, tap \
-                Add the shortcut, then Shortcuts in the share sheet.
+                This is the one place shortcuts are updated. The food shortcut "\(store.config.foodShortcut)" only \
+                sends foods to MacroFactor; it does nothing with messages. Tap Add the food shortcut, then \
+                Shortcuts in the share sheet, to install or update it. The automations themselves (what runs \
+                when) are made and changed in Apple's Shortcuts app, under Automation.
+
+                Text messages need no shortcut file: this app's "Save Text Message" action does it, and it updates \
+                with the app. Set it up once in the Shortcuts app: Automation > + > Message (any sender, Run \
+                Immediately) > add this app's Save Text Message action > set Sender to the message's Sender and \
+                Text to its Content. From then on each text you receive is saved to the database, where Muse \
+                can read it by sender.
                 """)
                 .font(.footnote)
+                Button(textTestSending ? "Sending a test text…" : "Send a test text") {
+                    textTestSending = true
+                    Task {
+                        do {
+                            textTestResult = try await TextMessageLog.save(
+                                sender: "Setup test", text: "Test from Settings (the text-message setup works)")
+                        } catch {
+                            textTestResult = APIError.describe(error)
+                        }
+                        textTestSending = false
+                    }
+                }
+                .disabled(textTestSending)
+                if let r = textTestResult { Text(r).font(.footnote) }
             } header: {
-                Text("MacroFactor")
+                Text("Shortcuts")
             }
             Section {
                 LabeledContent("Watch app", value: watch.installed ? "installed" : (watch.paired ? "not installed" : "no watch"))
