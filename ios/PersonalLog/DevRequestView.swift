@@ -440,6 +440,7 @@ struct DevRequestsView: View {
                 NavigationLink { OpenQuestionsView(model: model) } label: {
                     Label("Needs you · one list", systemImage: "person.fill.questionmark")
                 }
+                NavigationLink { DoneListView() } label: { Label("Done list · day, week, month", systemImage: "checklist") }
                 NavigationLink { WorkDigestView() } label: { Label("Weekly digest", systemImage: "newspaper") }
                 NavigationLink { MuseInboxView() } label: { Label("Muse inbox", systemImage: "tray") }
                 NavigationLink { ShiftScheduleView() } label: { Label("Schedule · next 7 days", systemImage: "calendar.badge.clock") }
