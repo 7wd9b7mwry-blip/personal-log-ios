@@ -99,6 +99,7 @@ struct SupplementProductsView: View {
     @EnvironmentObject var store: Store
     @State private var data = SupplementProducts.Payload()
     @State private var audit: SupplementStackAudit?
+    @State private var plan: [String: Any]?
     @State private var loaded = false
     @State private var error: String?
     @State private var describe = false
@@ -120,6 +121,21 @@ struct SupplementProductsView: View {
                             if let h = audit.summary?.headline, !h.isEmpty {
                                 Text(h).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                             }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            if let plan, let sum = plan["summary"] as? [String: Any], let h = sum["headline"] as? String {
+                Section {   // #1503: the balanced day/night stack with only the top adds/drops applied
+                    NavigationLink { RecommendedStackView(plan: plan) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Label("Recommended stack", systemImage: "scale.3d").font(.headline)
+                                let m = SupplementProducts.num(sum["n_moves"]) ?? 0
+                                if m > 0 { Pill(text: "\(Int(m)) moves", kind: .info) }
+                            }
+                            Text(h).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                         }
                         .padding(.vertical, 2)
                     }
@@ -203,6 +219,10 @@ struct SupplementProductsView: View {
         if let raw = try? await API(creds: store.creds).rpc("app_supplement_stack_audit"),
            let decoded = try? JSONDecoder().decode(SupplementStackAudit.self, from: raw) {
             audit = decoded
+        }
+        if let raw = try? await API(creds: store.creds).rpc("app_supplement_recommended_stack"),
+           let j = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], j["summary"] != nil {
+            plan = j
         }
         loaded = true
     }
@@ -850,5 +870,166 @@ struct SupplementStackAuditView: View {
             return "\(name) (\(SupplementProducts.fmt(amt)) \(p.unit ?? fallbackUnit ?? ""))"
         }
         return name
+    }
+}
+
+// MARK: - Recommended stack (#1503, public.app_supplement_recommended_stack)
+
+/// The balanced day/night stack: current products with only the top adds/drops applied, split to even out the
+/// pills (analysis/supplement_balance.py, recomputed daily). A move applies only when tapped (the product's
+/// "taken with" changes from today); adds/drops are shown, never applied here.
+struct RecommendedStackView: View {
+    @EnvironmentObject var store: Store
+    let plan: [String: Any]
+    @State private var applied = Set<Int>()
+    @State private var error: String?
+
+    private func arr(_ k: String) -> [[String: Any]] { plan[k] as? [[String: Any]] ?? [] }
+    private func num(_ d: [String: Any], _ k: String) -> Double? { SupplementProducts.num(d[k]) }
+    private func str(_ d: [String: Any], _ k: String) -> String { d[k] as? String ?? "" }
+    private func pills(_ d: [String: Any]?, _ ev: String) -> String {
+        guard let slot = d?[ev] as? [String: Any], let p = num(slot, "pills"), let n = num(slot, "products")
+        else { return "–" }
+        return "\(SupplementProducts.fmt(p)) pills · \(Int(n)) products"
+    }
+
+    var body: some View {
+        List {
+            if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            if let sum = plan["summary"] as? [String: Any] {
+                Section("Day / night balance") {
+                    if let h = sum["headline"] as? String { Text(h).font(.callout) }
+                    LabeledContent("Morning now", value: pills(sum["now"] as? [String: Any], "Morning Supplements"))
+                    LabeledContent("Night now", value: pills(sum["now"] as? [String: Any], "Night Supplements"))
+                    LabeledContent("Morning recommended", value: pills(sum["recommended"] as? [String: Any], "Morning Supplements"))
+                    LabeledContent("Night recommended", value: pills(sum["recommended"] as? [String: Any], "Night Supplements"))
+                    if let f = sum["formula"] as? String { Text(f).font(.caption).foregroundStyle(.secondary) }
+                    if let a = sum["audit_headline"] as? String {
+                        Text("Stack audit: " + a).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !arr("moves").isEmpty {
+                Section("Moves to balance it") {
+                    ForEach(Array(arr("moves").enumerated()), id: \.offset) { _, m in moveRow(m) }
+                }
+            }
+            slotSection("Recommended morning", arr("morning"))
+            slotSection("Recommended night", arr("night"))
+            if !arr("adds").isEmpty {
+                Section("Worth adding (top picks only)") {
+                    ForEach(Array(arr("adds").enumerated()), id: \.offset) { _, a in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(str(a, "name")).font(.callout.weight(.medium))
+                                Spacer()
+                                if let e = num(a, "expected") {
+                                    Text(String(format: "%+.3f", e)).font(.caption.monospacedDigit()).foregroundStyle(Theme.good)
+                                }
+                            }
+                            Text([str(a, "dose"), str(a, "slot"),
+                                  num(a, "usd_per_day").map { String(format: "$%.2f a day", $0) } ?? ""]
+                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                            if !str(a, "reason").isEmpty { Text(str(a, "reason")).font(.caption2).foregroundStyle(.secondary) }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            if !arr("drops").isEmpty {
+                Section("Worth dropping") {
+                    ForEach(Array(arr("drops").enumerated()), id: \.offset) { _, d in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(str(d, "product")).font(.callout.weight(.medium))
+                                Pill(text: str(d, "grade"), kind: .warn)
+                            }
+                            Text(str(d, "suggestion")).font(.caption).foregroundStyle(.secondary)
+                            if let m = num(d, "usd_per_month"), m != 0 {
+                                Text(m < 0 ? String(format: "Saves $%.0f/mo", -m) : String(format: "+$%.0f/mo", m))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            if !arr("held_back").isEmpty {
+                Section("Left out: would not help, or could hurt") {
+                    ForEach(Array(arr("held_back").enumerated()), id: \.offset) { _, h in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(str(h, "name")).font(.caption.weight(.medium))
+                            Text(str(h, "reason")).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if !arr("kept_other").isEmpty {
+                Section("Outside morning / night (unchanged)") {
+                    ForEach(Array(arr("kept_other").enumerated()), id: \.offset) { _, p in
+                        LabeledContent(str(p, "product"), value: str(p, "with_event")).font(.caption)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Recommended stack")
+        .navigationBarTitleDisplayMode(.inline)
+        .trackScreen("Supplement recommended stack")
+    }
+
+    private func slotSection(_ title: String, _ rows: [[String: Any]]) -> some View {
+        Section(title) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(str(r, "product")).font(.caption.weight(.medium))
+                        if r["moved"] as? Bool == true { Pill(text: "move from " + str(r, "from").replacingOccurrences(of: " Supplements", with: ""), kind: .info) }
+                        Spacer()
+                        Text("\(SupplementProducts.fmt(num(r, "units"))) \(str(r, "form"))".trimmingCharacters(in: .whitespaces))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(((r["reasons"] as? [String]) ?? []).enumerated()), id: \.offset) { _, x in
+                        Text(x).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(((r["notes"] as? [String]) ?? []).enumerated()), id: \.offset) { _, x in
+                        Text(x).font(.caption2).foregroundStyle(Theme.warn)
+                    }
+                }
+            }
+        }
+    }
+
+    private func moveRow(_ m: [String: Any]) -> some View {
+        let id = Int(num(m, "product_id") ?? 0)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(str(m, "product")).font(.callout.weight(.medium))
+                Spacer()
+                if applied.contains(id) {
+                    Pill(text: "moved", kind: .good)
+                } else {
+                    Button("Move to " + str(m, "to").replacingOccurrences(of: " Supplements", with: "")) {
+                        Task { await apply(id: id, to: str(m, "to")) }
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+            }
+            Text(str(m, "from") + " → " + str(m, "to")).font(.caption).foregroundStyle(.secondary)
+            ForEach(Array(((m["reasons"] as? [String]) ?? []).enumerated()), id: \.offset) { _, x in
+                Text(x).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func apply(id: Int, to: String) async {
+        do {
+            _ = try await SupplementProducts.save(["id": id, "with": to], store.creds)
+            applied.insert(id)
+            error = nil
+        } catch {
+            self.error = APIError.describe(error)
+        }
     }
 }
