@@ -331,11 +331,17 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
 
     struct Creds { let url: String, key: String, token: String }
 
+    /// The Keychain copy (ThisDeviceOnly); the plaintext "dbSettings" fallback only while the Keychain refuses them
+    /// (#2984: UserDefaults rides in backups): moved into the Keychain and removed as soon as that works.
     static func creds() -> Creds? {
+        let fallback = UserDefaults.standard.dictionary(forKey: "dbSettings") as? [String: String]
         if let u = Keychain.get("url"), let k = Keychain.get("key"), let t = Keychain.get("token"),
-           !u.isEmpty, !k.isEmpty, !t.isEmpty { return Creds(url: u, key: k, token: t) }
-        if let d = UserDefaults.standard.dictionary(forKey: "dbSettings") as? [String: String],
-           let u = d["url"], let k = d["key"], let t = d["token"], !u.isEmpty, !k.isEmpty, !t.isEmpty {
+           !u.isEmpty, !k.isEmpty, !t.isEmpty {
+            if fallback != nil { UserDefaults.standard.removeObject(forKey: "dbSettings") }
+            return Creds(url: u, key: k, token: t)
+        }
+        if let d = fallback, let u = d["url"], let k = d["key"], let t = d["token"], !u.isEmpty, !k.isEmpty, !t.isEmpty {
+            if Keychain.setAll(url: u, key: k, token: t) { UserDefaults.standard.removeObject(forKey: "dbSettings") }
             return Creds(url: u, key: k, token: t)
         }
         return nil
@@ -344,10 +350,13 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
     private func take(_ ctx: [String: Any]) {
         guard let u = ctx["url"] as? String, let k = ctx["key"] as? String, let t = ctx["token"] as? String,
               !u.isEmpty, !k.isEmpty, !t.isEmpty else { return }
-        Keychain.set("url", u); Keychain.set("key", k); Keychain.set("token", t)
         SharedFace.saveLogin(url: u, key: k, token: t)   // for the complications' own refresh
-        // a copy outside the Keychain too, in case the watch's Keychain refuses them (the read falls back to it)
-        UserDefaults.standard.set(["url": u, "key": k, "token": t], forKey: "dbSettings")
+        // a copy outside the Keychain only when the Keychain refuses them (the read falls back to it, #2984)
+        if Keychain.setAll(url: u, key: k, token: t) {
+            UserDefaults.standard.removeObject(forKey: "dbSettings")
+        } else {
+            UserDefaults.standard.set(["url": u, "key": k, "token": t], forKey: "dbSettings")
+        }
         configured = Self.creds() != nil
         flush()
         poll()
@@ -393,13 +402,19 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func set(_ account: String, _ value: String) {
+    @discardableResult
+    static func set(_ account: String, _ value: String) -> Bool {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrAccount as String: account]
         SecItemDelete(q as CFDictionary)
         var add = q
         add[kSecValueData as String] = Data(value.utf8)
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// all three saved (each one tried even if an earlier one failed)
+    static func setAll(url: String, key: String, token: String) -> Bool {
+        [set("url", url), set("key", key), set("token", token)].allSatisfy { $0 }
     }
 
     /// Items saved before #2823 were ...AfterFirstUnlock, which travels in backups to another device: switched in
