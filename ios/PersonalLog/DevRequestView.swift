@@ -450,9 +450,9 @@ struct DevRequestsView: View {
             }
             let topDecisions = decisions
             if !topDecisions.isEmpty {
-                Section("Decisions for you") {
+                Section {
                     ForEach(topDecisions) { row($0) }
-                } footer: {
+                } header: { Text("Decisions for you") } footer: {
                     Text("The five Needs-you sessions that block the most (an approval first, then money or an account). A question about an approval that is no longer pending drops off this list on its own.")
                 }
             }
