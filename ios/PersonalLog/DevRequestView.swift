@@ -420,6 +420,7 @@ struct DevRequestsView: View {
     @State private var adding = false
     @State private var kind = "all"
     @State private var linked: String?   // a request opened from its push (personallog://work/<id>, Store.openWorkKey)
+    @State private var pendingApprovals: Set<Int>?   // venture approval ids still pending (#2727 step 3; nil = not loaded yet)
 
     private func shown(_ rows: [DevRequest]) -> [DevRequest] { kind == "all" ? rows : rows.filter { $0.kind == kind } }
 
@@ -446,6 +447,14 @@ struct DevRequestsView: View {
                 NavigationLink { ShiftScheduleView() } label: { Label("Schedule · next 7 days", systemImage: "calendar.badge.clock") }
             } header: { Text("Health") } footer: {
                 Text("Ready backlog: ideas the build shifts may take (yours, or value ≥ medium with the decision and payoff stated). Fix-of-a-fix: agent commits repairing what an agent changed in the week before; over 20 % pauses new features. Every session's commits get a code review by a second Claude model.")
+            }
+            let topDecisions = decisions
+            if !topDecisions.isEmpty {
+                Section("Decisions for you") {
+                    ForEach(topDecisions) { row($0) }
+                } footer: {
+                    Text("The five Needs-you sessions that block the most (an approval first, then money or an account). A question about an approval that is no longer pending drops off this list on its own.")
+                }
             }
             Section("AI quota") {
                 if let tl = model.timeline { QuotaTimelineChart(tl: tl) }
@@ -495,6 +504,7 @@ struct DevRequestsView: View {
         }
         .refreshable { await model.load(store.creds) }
         .task { await model.poll(store.creds) }
+        .task { await loadApprovals() }
         .navigationDestination(item: $linked) { DevRequestDetail(key: $0, model: model) }
         .onAppear { takeLink() }
         .onChange(of: store.openWorkKey) { _, _ in takeLink() }
@@ -525,6 +535,46 @@ extension DevRequestsView {
     private var openCounts: String {
         guard let i = model.ideasOpen, let b = model.issuesOpen else { return "" }
         return "\(i) idea\(i == 1 ? "" : "s") · \(b) issue\(b == 1 ? "" : "s") open"
+    }
+
+    /// Pending venture approval ids (app_venture_approvals), for the Decisions auto-close below (#2727 step 3).
+    /// A failure leaves pendingApprovals nil: every question then still shows (no auto-close on a guess).
+    private func loadApprovals() async {
+        guard pendingApprovals == nil else { return }
+        do {
+            let items = try await Ven.call("app_venture_approvals", ["status": "pending"], store.creds) as? [[String: Any]] ?? []
+            pendingApprovals = Set(items.compactMap { Hunt.int($0["id"]) })
+        } catch { }
+    }
+
+    /// Needs-you sessions ranked by what they block (#2727 step 3): an approval first, then money / an account,
+    /// newest first within a weight. A question that only re-asks about an approval no longer pending drops out
+    /// (the Approvals screen owns it); with approvals not loaded yet, nothing drops.
+    private var decisions: [DevRequest] {
+        func approvalIDs(_ q: String) -> [Int] {
+            guard let rx = try? NSRegularExpression(pattern: "#(\\d+)") else { return [] }
+            let ns = q as NSString
+            return rx.matches(in: q, range: NSRange(location: 0, length: ns.length)).compactMap {
+                Int(ns.substring(with: $0.range(at: 1)))
+            }
+        }
+        func weight(_ q: String) -> Int {
+            let s = q.lowercased()
+            if s.contains("approv") { return 3 }
+            if s.contains("$") || s.contains("spend") || s.contains("price") || s.contains("subscription")
+                || s.contains("buy") || s.contains("pay") { return 2 }
+            if s.contains("sign in") || s.contains("login") || s.contains("account") || s.contains("password") { return 2 }
+            return 1
+        }
+        return shown(model.earlier).compactMap { r -> (Int, DevRequest)? in
+            let live = r.unanswered.map { r.needsYou[$0] }.filter { q in
+                guard let pending = pendingApprovals else { return true }
+                let ids = approvalIDs(q)
+                return ids.isEmpty || ids.contains { pending.contains($0) }
+            }
+            guard !live.isEmpty else { return nil }
+            return (live.map(weight).max() ?? 1, r)
+        }.sorted { ($0.0, $0.1.when) > ($1.0, $1.1.when) }.prefix(5).map { $0.1 }
     }
 
     private func row(_ r: DevRequest) -> some View {
