@@ -421,6 +421,7 @@ struct DevRequestsView: View {
     @State private var kind = "all"
     @State private var linked: String?   // a request opened from its push (personallog://work/<id>, Store.openWorkKey)
     @State private var pendingApprovals: Set<Int>?   // venture approval ids still pending (#2727 step 3; nil = not loaded yet)
+    @State private var knownApprovals: Set<Int> = []   // every venture approval id, any status (#4348)
 
     private func shown(_ rows: [DevRequest]) -> [DevRequest] { kind == "all" ? rows : rows.filter { $0.kind == kind } }
 
@@ -502,7 +503,7 @@ struct DevRequestsView: View {
         .sheet(isPresented: $adding, onDismiss: { Task { await model.load(store.creds) } }) {
             ClaudeDoView(featureID: nil, issueID: nil, context: nil)
         }
-        .refreshable { await model.load(store.creds) }
+        .refreshable { await model.load(store.creds); await loadApprovals(force: true) }
         .task { await model.poll(store.creds) }
         .task { await loadApprovals() }
         .navigationDestination(item: $linked) { DevRequestDetail(key: $0, model: model) }
@@ -537,19 +538,21 @@ extension DevRequestsView {
         return "\(i) idea\(i == 1 ? "" : "s") · \(b) issue\(b == 1 ? "" : "s") open"
     }
 
-    /// Pending venture approval ids (app_venture_approvals), for the Decisions auto-close below (#2727 step 3).
-    /// A failure leaves pendingApprovals nil: every question then still shows (no auto-close on a guess).
-    private func loadApprovals() async {
-        guard pendingApprovals == nil else { return }
+    /// Venture approval ids (app_venture_approvals, all statuses), for the Decisions auto-close below (#2727 step 3);
+    /// pull to refresh reloads them (#4348). A failure keeps the last load (nil at first: every question still shows).
+    private func loadApprovals(force: Bool = false) async {
+        guard force || pendingApprovals == nil else { return }
         do {
-            let items = try await Ven.call("app_venture_approvals", ["status": "pending"], store.creds) as? [[String: Any]] ?? []
-            pendingApprovals = Set(items.compactMap { Hunt.int($0["id"]) })
+            let items = try await Ven.call("app_venture_approvals", ["status": "all"], store.creds) as? [[String: Any]] ?? []
+            knownApprovals = Set(items.compactMap { Hunt.int($0["id"]) })
+            pendingApprovals = Set(items.filter { ($0["status"] as? String) == "pending" }.compactMap { Hunt.int($0["id"]) })
         } catch { }
     }
 
     /// Needs-you sessions ranked by what they block (#2727 step 3): an approval first, then money / an account,
-    /// newest first within a weight. A question that only re-asks about an approval no longer pending drops out
-    /// (the Approvals screen owns it); with approvals not loaded yet, nothing drops.
+    /// newest first within a weight. A question about approvals whose #ids are all known venture approvals, none
+    /// still pending, drops out (the Approvals screen owns it); a question citing any other #number (a work /
+    /// issue id) always stays (#4348); with approvals not loaded yet, nothing drops.
     private var decisions: [DevRequest] {
         func approvalIDs(_ q: String) -> [Int] {
             guard let rx = try? NSRegularExpression(pattern: "#(\\d+)") else { return [] }
@@ -568,9 +571,9 @@ extension DevRequestsView {
         }
         return shown(model.earlier).compactMap { r -> (Int, DevRequest)? in
             let live = r.unanswered.map { r.needsYou[$0] }.filter { q in
-                guard let pending = pendingApprovals else { return true }
+                guard let pending = pendingApprovals, q.lowercased().contains("approv") else { return true }
                 let ids = approvalIDs(q)
-                return ids.isEmpty || ids.contains { pending.contains($0) }
+                return ids.isEmpty || ids.contains { pending.contains($0) || !knownApprovals.contains($0) }
             }
             guard !live.isEmpty else { return nil }
             return (live.map(weight).max() ?? 1, r)
