@@ -25,7 +25,12 @@ struct HomeView: View {
     @AppStorage("bedProfileEarly") private var earlyLevel = 0.0
     @AppStorage("bedProfileLate") private var lateLevel = 0.0
 
-    private static let bed = "sensor.daniel_s_eight_sleep_side_bed_temperature"
+    // the Eight Sleep side's entities are found by suffix: their ids carry the owner's name, which stays out of the
+    // public repo (#2599)
+    private func eight(_ suffix: String) -> String {
+        entities.keys.first { $0.hasPrefix("sensor.") && $0.hasSuffix("_eight_sleep_side_" + suffix) } ?? "sensor.eight_sleep_side_" + suffix
+    }
+    private var bed: String { eight("bed_temperature") }
 
     var body: some View {
         // the map sits above the list, not in it: dragging it moved the page (2026-11-30)
@@ -103,19 +108,19 @@ struct HomeView: View {
 
     @ViewBuilder private var bedSection: some View {
         Section {
-            let on = !(state("sensor.daniel_s_eight_sleep_side_bed_state_type") ?? "off").hasPrefix("off")
-            LabeledContent("Bed", value: [state("sensor.daniel_s_eight_sleep_side_bed_state_type")?.replacingOccurrences(of: ":", with: ", "),
-                                          state(Self.bed).map { "\($0)°F now" },
-                                          state("sensor.daniel_s_eight_sleep_side_target_temperature").map { "target \($0)°F" }]
+            let on = !(state(eight("bed_state_type")) ?? "off").hasPrefix("off")
+            LabeledContent("Bed", value: [state(eight("bed_state_type"))?.replacingOccurrences(of: ":", with: ", "),
+                                          state(bed).map { "\($0)°F now" },
+                                          state(eight("target_temperature")).map { "target \($0)°F" }]
                                             .compactMap { $0 }.joined(separator: " · "))
             HStack {
-                Button(on ? "Turn off" : "Turn on") { call(on ? "eight_sleep.side_off" : "eight_sleep.side_on", Self.bed) }
+                Button(on ? "Turn off" : "Turn on") { call(on ? "eight_sleep.side_off" : "eight_sleep.side_on", bed) }
                     .buttonStyle(.bordered)
                 Spacer()
                 Text("Level \(Int(level))").monospacedDigit()
             }
             Slider(value: $level, in: -100...100, step: 5) { editing in
-                if !editing { call("eight_sleep.heat_set", Self.bed, ["target": Int(level), "duration": 8 * 3600, "sleep_stage": "current"]) }
+                if !editing { call("eight_sleep.heat_set", bed, ["target": Int(level), "duration": 8 * 3600, "sleep_stage": "current"]) }
             }
             DisclosureGroup("Nightly profile") {
                 profile("Bedtime", $bedtimeLevel, "bedTimeLevel")
@@ -132,11 +137,11 @@ struct HomeView: View {
             angle("Head", $head, 45, "number.sleep_pod_base_head_angle")
             angle("Feet", $feet, 20, "number.sleep_pod_base_feet_angle")
             HStack {
-                Button("Stop alarm") { call("eight_sleep.alarm_stop", Self.bed) }
+                Button("Stop alarm") { call("eight_sleep.alarm_stop", bed) }
                 Spacer()
-                Button("Snooze") { call("eight_sleep.alarm_snooze", Self.bed, ["duration": 9]) }
+                Button("Snooze") { call("eight_sleep.alarm_snooze", bed, ["duration": 9]) }
                 Spacer()
-                Button("Skip next") { call("eight_sleep.alarm_dismiss", Self.bed) }
+                Button("Skip next") { call("eight_sleep.alarm_dismiss", bed) }
             }
             .buttonStyle(.bordered)
             .font(.footnote)
@@ -151,7 +156,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("\(label) \(Int(v.wrappedValue))").font(.footnote).monospacedDigit()
             Slider(value: v, in: -100...100, step: 5) { editing in
-                if !editing { call("eight_sleep.heat_set", Self.bed, ["target": Int(v.wrappedValue), "duration": 0, "sleep_stage": stage]) }
+                if !editing { call("eight_sleep.heat_set", bed, ["target": Int(v.wrappedValue), "duration": 0, "sleep_stage": stage]) }
             }
         }
     }
@@ -253,7 +258,7 @@ struct HomeView: View {
     private func name(_ e: String) -> String { (entities[e]?["name"] as? String) ?? e }
 
     private var nextAlarm: String {
-        guard let s = state("sensor.daniel_s_eight_sleep_side_next_alarm"), let d = ISO8601DateFormatter().date(from: s) else { return "none" }
+        guard let s = state(eight("next_alarm")), let d = ISO8601DateFormatter().date(from: s) else { return "none" }
         return d.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
@@ -322,7 +327,7 @@ struct HomeView: View {
             }
             if let h = Double(state("number.sleep_pod_base_head_angle") ?? "") { head = h }
             if let f = Double(state("number.sleep_pod_base_feet_angle") ?? "") { feet = f }
-            if let l = Double(state("sensor.daniel_s_eight_sleep_side_bed_state") ?? "") { level = l }
+            if let l = Double(state(eight("bed_state")) ?? "") { level = l }
             error = nil
         } catch {
             self.error = APIError.describe(error)

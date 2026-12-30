@@ -15,7 +15,7 @@ struct HVec: Codable, Equatable {
 enum HabitRegion: Int, Codable, CaseIterable {
     case none = 0, mouth, nose, face, hair
     var name: String { ["none", "mouth", "nose", "face", "hair"][rawValue] }
-    var label: String { ["None", "Mouth (biting)", "Nose", "Face (picking)", "Hair"][rawValue] }
+    var label: String { ["None", "Mouth", "Nose", "Face", "Hair"][rawValue] }
 }
 
 struct RegionProto: Codable, Equatable {

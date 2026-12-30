@@ -4,7 +4,7 @@ import SwiftUI
 /// it). Postings added by link are read from their ATS on the PC (scripts/job_apply.py), every question is matched to
 /// the application-question bank and drafted from the resume bank; questions it hasn't seen wait here for one answer,
 /// reused on every later form. A complete draft waits for one tap: Approve (frozen answers + what a submission would send,
-/// still not sent: phone request #59) or Not applying. Also shows top Boston/Remote market matches from
+/// still not sent: phone request #59) or Not applying. Also shows top local / remote market matches from
 /// public.app_job_digest with 1-tap dry-run prep (#1588: app_job_digest_prep when posting id is present, else
 /// app_job_add) and the job-board assessment (captcha, account walls). RPCs: public.app_jobs, app_job_digest,
 /// app_job_digest_prep, app_job_answer, app_job_add, app_job_decide.
@@ -16,7 +16,7 @@ final class JobsModel: ObservableObject {
     struct Posting: Identifiable { let id: Int; let company: String; let title: String; let ats: String; let status: String
                                    let note: String?; let url: String; let answers: [Answer]; let captcha: [String]
                                    let preview: Preview? }
-    /// #1588 / #430: Top Boston/US-Remote market posting from public.app_job_digest.
+    /// #1588 / #430: Top local / US-Remote market posting from public.app_job_digest.
     struct DigestPosting: Identifiable {
         let marketId: Int?
         let company: String
@@ -40,7 +40,7 @@ final class JobsModel: ObservableObject {
         let withPay: Int
         let medianPayMid: Double?
         let remote: Int
-        let bostonLocal: Int
+        let localCount: Int
 
         var line: String {
             var parts = ["\(totalMatched) matched"]
@@ -49,7 +49,7 @@ final class JobsModel: ObservableObject {
                 parts.append("\(withPay) with pay\(med)")
             }
             if remote > 0 { parts.append("\(remote) Remote") }
-            if bostonLocal > 0 { parts.append("\(bostonLocal) Boston") }
+            if localCount > 0 { parts.append("\(localCount) local") }
             return parts.joined(separator: " · ")
         }
     }
@@ -157,7 +157,7 @@ final class JobsModel: ObservableObject {
                     withPay: Self.num(s["with_pay"]) ?? 0,
                     medianPayMid: Self.dbl(s["median_pay_mid"]),
                     remote: Self.num(s["remote"]) ?? 0,
-                    bostonLocal: Self.num(s["boston_local"]) ?? 0
+                    localCount: Self.num(s.first { $0.key.hasSuffix("_local") }?.value) ?? 0
                 )
             } else {
                 digestSummary = nil
@@ -345,7 +345,7 @@ struct JobsView: View {
                 } header: {
                     Text("Top matching postings (\(model.digest.count))")
                 } footer: {
-                    Text((model.digestSummary.map { $0.line + ". " } ?? "Boston & US-Remote roles scored against your resume tracks. ")
+                    Text((model.digestSummary.map { $0.line + ". " } ?? "Local & US-Remote roles scored against your resume tracks. ")
                          + "Prep creates a dry-run draft and never submits.")
                 }
             }
@@ -565,7 +565,7 @@ struct JobDigestPrepPage: View {
     }
 }
 
-/// #430: Compact pay range, MBTA commute / Remote, and seniority pills on Job Digest & Prep cards.
+/// #430: Compact pay range, transit commute / Remote, and seniority pills on Job Digest & Prep cards.
 private struct JobMetaPills: View {
     let payText: String?
     let commuteLabel: String?

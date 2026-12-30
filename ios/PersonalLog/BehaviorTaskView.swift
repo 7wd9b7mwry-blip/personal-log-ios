@@ -1087,7 +1087,8 @@ struct BehaviorMeasureCard: View {
         let names = summary["conditions"] as? [String: Any] ?? [:]
         let games = ["gatekeeper", "freeze"].contains(info["task"] as? String ?? "")
         let rep = (summary[games ? "replication_games" : "replication"] as? [String: Any])?[m.key] as? [String: Any]
-        for key in ["amph_mg", "sleep_h", "caffeine_mg", "bfrb_day"] {
+        // every condition the server sent, in key order (the keys and their names come from the data, #2599)
+        for key in conds.keys.sorted() {
             guard let c = conds[key] as? [String: Any], let z = EEGView.num(c["z"]),
                   let lo = EEGView.num(c["z_lo"]), let hi = EEGView.num(c["z_hi"]) else { continue }
             var s = ((names[key] as? String) ?? key).capitalized + ": " + String(format: "%+.2f SD per SD (%.2f to %.2f)", z, lo, hi)

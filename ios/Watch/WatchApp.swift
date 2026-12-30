@@ -73,7 +73,7 @@ struct HomeView: View {
                 }
                 if let q = mon.labelPrompt {   // Lab 'habit_label_prompts' (#1154): Yes / No on a sampled moment
                     Section {
-                        Text(q.sample == "random" ? "Biting or picking just now?"
+                        Text(q.sample == "random" ? "Habit just now?"
                              : "Hand at your \(q.region ?? "mouth") just now?")
                             .font(.headline)
                         Button { mon.answerLabel(true) } label: { Label("Yes", systemImage: "checkmark") }
