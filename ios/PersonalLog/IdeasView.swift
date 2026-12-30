@@ -20,6 +20,7 @@ struct Feature: Codable, Hashable, Identifiable {
     let priority_reason: String?   // the AI re-rank's one line on why
     var comment_count: Int?  // analysis.item_comment (CommentsView.swift)
     var details_cut: Bool?   // the list's details are cut to 240 characters (app_ideas_list); IdeaView loads the full row
+    var lane: String?        // build | polish (analysis.idea_lane, app_ideas_list): polish rows wait behind one row (#3585)
     @LossyOptionalArray var history: [Event]? = nil   // added / status / effort changes, oldest first
 
     struct Event: Codable, Hashable { var at: String?; var change: String?; var note: String? }
@@ -49,6 +50,7 @@ struct Feature: Codable, Hashable, Identifiable {
     static let statuses = ["open", "in progress", "done", "declined"]
 
     var closed: Bool { status == "done" || status == "declined" }
+    var polish: Bool { lane == "polish" && !closed }
 
     static func label(_ c: String) -> String {
         switch c {
@@ -71,6 +73,7 @@ struct IdeasView: View {
     @State private var ranked = false
     @State private var closedTotal = 0
     @State private var allClosed = false
+    @State private var showPolish = false
 
     private func reload() async { (features, closedTotal) = await store.fetchFeatures(allClosed: allClosed) }
 
@@ -78,7 +81,7 @@ struct IdeasView: View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             if ranked {
-                let rows = features.filter { !$0.closed }.sorted { ($0.rank ?? Int.max, $0.id) < ($1.rank ?? Int.max, $1.id) }
+                let rows = features.filter { !$0.closed && !$0.polish }.sorted { ($0.rank ?? Int.max, $0.id) < ($1.rank ?? Int.max, $1.id) }
                 Section {
                     ForEach(rows) { row($0) }
                 } header: { Text("Do next first") } footer: {
@@ -86,10 +89,21 @@ struct IdeasView: View {
                 }
             } else {
                 ForEach(Feature.confidences.reversed(), id: \.self) { c in
-                    let rows = features.filter { !$0.closed && $0.confidence == c }
+                    let rows = features.filter { !$0.closed && !$0.polish && $0.confidence == c }
                     if !rows.isEmpty {
                         Section(Feature.label(c)) { ForEach(rows) { row($0) } }
                     }
+                }
+            }
+            // #3585: polish-lane ideas (value low or no decision / payoff; builders skip them) behind one row
+            let polish = features.filter(\.polish).sorted { ($0.rank ?? Int.max, $0.id) < ($1.rank ?? Int.max, $1.id) }
+            if !polish.isEmpty {
+                Section {
+                    DisclosureGroup("Polish (\(polish.count))", isExpanded: $showPolish) {
+                        ForEach(polish) { row($0) }
+                    }
+                } footer: {
+                    Text("Low value or no decision / payoff stated yet: builders skip these until one is filled in.")
                 }
             }
             let closed = features.filter(\.closed)
