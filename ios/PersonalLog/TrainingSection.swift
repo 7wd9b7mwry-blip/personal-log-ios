@@ -236,6 +236,21 @@ struct TrainingOverloadSection: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(progressing) progressing · \(stalledCount) stalled · \(regressingCount) regressing")
                         .font(.subheadline.weight(.medium))
+                    // #3243: the pooled whole-body trend across lifts (a slide the per-lift test mostly misses)
+                    if let wb = model.overload["whole_body_trend"] as? [String: Any],
+                       let pct = TrainingView.num(wb["pct_per_30d"]),
+                       let lo = TrainingView.num(wb["ci95_low"]), let hi = TrainingView.num(wb["ci95_high"]) {
+                        let declining = wb["declining"] as? Bool == true
+                        let n = (wb["n_lifts"] as? NSNumber)?.intValue ?? 0
+                        Text("Overall \(String(format: "%+.1f", pct)) %/30 d (95 % \(String(format: "%+.1f", lo)) to "
+                             + "\(String(format: "%+.1f", hi)), \(n) lifts)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(declining ? .red : .secondary)
+                        if declining {
+                            Text("Every lift sliding together: check sleep, food, illness or deload before changing single lifts")
+                                .font(.caption).foregroundStyle(.red)
+                        }
+                    }
                     if !gaps.isEmpty {
                         let gapNames = gaps.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
                         Text("14d gaps: \(gapNames)")
