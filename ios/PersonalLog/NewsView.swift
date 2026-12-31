@@ -126,7 +126,12 @@ struct DailyOverview: View {
 
 /// Daily News: the overview's top stories across topics, then a page per topic.
 /// A News page opened (app_news_open action 'view', #716): which topic pages I read, apart from source taps.
-func logNewsView(_ store: Store, _ page: String) async {
+/// Once per page per day (#889): popping back from a topic page re-appears News, which isn't another read.
+@MainActor private var newsViewLogged = [String: Date]()
+@MainActor func logNewsView(_ store: Store, _ page: String) async {
+    let day = Calendar.current.startOfDay(for: Date())
+    guard newsViewLogged[page] != day else { return }
+    newsViewLogged[page] = day
     _ = try? await API(creds: store.creds).rpc("app_news_open", json: ["p_page": page, "p_title": "", "p_action": "view"])
 }
 

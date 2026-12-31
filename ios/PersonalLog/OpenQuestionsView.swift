@@ -48,9 +48,12 @@ struct OpenQuestionsView: View {
         let id = DevRequest.num(q["source_id"]).map(Int.init) ?? 0
         let index = DevRequest.num(q["index"]).map(Int.init) ?? 0
         let r = (q["kind"] as? String) == "request" ? model.request(id) : model.session(id)
+        // #1412: answer by the server's index only while the app's copy holds the same question there; else find it
+        // by text, else read-only (an answer must never land on another question)
+        let at = r.flatMap { r in r.needsYou.indices.contains(index) && r.needsYou[index] == question ? index : r.needsYou.firstIndex(of: question) }
         VStack(alignment: .leading, spacing: 4) {
-            if let r, r.needsYou.indices.contains(index) {
-                NeedsYouItem(r: r, index: index, question: question, model: model)
+            if let r, let at {
+                NeedsYouItem(r: r, index: at, question: question, model: model)
                 NavigationLink { DevRequestDetail(key: r.id, model: model) } label: { Text(source(q)).font(.caption) }
             } else {
                 Label(question, systemImage: "person.fill.questionmark").font(.callout)
