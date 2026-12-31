@@ -54,7 +54,8 @@ final class Store: ObservableObject {
         config = read("config.json") ?? AppConfig()
         recipes = read("recipes.json") ?? RecipeBook()
         // (#2127) taps saved by builds before queuedAt existed wait from now, not from `at` (a past-day tap's time)
-        queue = ((read("queue.json") as [OutEvent]?) ?? []).map {
+        let stored: [OutEvent] = read("queue.json") ?? []
+        queue = stored.map {
             var e = $0
             if e.queuedAt == nil { e.queuedAt = Date() }
             return e
@@ -63,6 +64,8 @@ final class Store: ObservableObject {
         foodDay = read("food_day.json")
         recent = read("recent.json") ?? []
         excludeExistingFromBackup()
+        // #2162: keep the back-filled queuedAt, or every relaunch restarts the wait and queue_stuck never fires
+        if stored.contains(where: { $0.queuedAt == nil }) { write("queue.json", queue) }
         running = config.running
         last = config.last
         applyQueue()

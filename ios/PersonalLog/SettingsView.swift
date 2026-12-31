@@ -136,6 +136,8 @@ struct CalendarSyncView: View {
     @State private var authStatus = EKEventStore.authorizationStatus(for: .event)
     @State private var excluded: Set<String> = Chores.CalendarSyncPrefs.excludedIds
     @State private var syncing = false
+    @State private var debounce: Task<Void, Never>?
+    @State private var lastSync: Task<Void, Never>?
     @State private var note: String?
     @State private var noteIsError = false
 
@@ -191,7 +193,11 @@ struct CalendarSyncView: View {
                                 set: { on in
                                     Chores.CalendarSyncPrefs.setIncluded(cal.calendarIdentifier, on)
                                     excluded = Chores.CalendarSyncPrefs.excludedIds
-                                    Task { await resync() }
+                                    debounce?.cancel()
+                                    debounce = Task {
+                                        try? await Task.sleep(for: .seconds(1.5))
+                                        if !Task.isCancelled { queueSync() }
+                                    }
                                 }
                             )) {
                                 HStack(spacing: 8) {
@@ -206,9 +212,7 @@ struct CalendarSyncView: View {
                     }
                 }
                 Section {
-                    Button(syncing ? "Syncing…" : "Sync calendars now") {
-                        Task { await resync() }
-                    }
+                    Button(syncing ? "Syncing…" : "Sync calendars now") { queueSync() }
                     .disabled(syncing)
                     if let note {
                         Text(note).font(.footnote).foregroundStyle(noteIsError ? Color.orange : Color.secondary)
@@ -246,6 +250,16 @@ struct CalendarSyncView: View {
             authStatus = EKEventStore.authorizationStatus(for: .event)
             noteIsError = true
             note = "Calendar access failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// #1953: toggles sync once after 1.5 s of quiet, and each sync waits for the one before it, so an older
+    /// include list can't land on the server last.
+    private func queueSync() {
+        let prev = lastSync
+        lastSync = Task {
+            await prev?.value
+            await resync()
         }
     }
 
