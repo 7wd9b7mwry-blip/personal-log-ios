@@ -344,6 +344,42 @@ enum PlanRow: Identifiable {
     }
 }
 
+/// A chore in the plan on each of the last 7 days and never done (public.app_chores_stale, #2260), or a one-off 14+
+/// days past due that left the plan for Someday (public.app_chores_someday, Labs chore_someday).
+struct StaleChore: Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let room: String
+    let minutes: Int
+    let lastDone: Date?
+    let overdueDays: Int?
+
+    init?(_ j: [String: Any]) {
+        guard let id = (j["id"] as? NSNumber)?.intValue, let name = j["name"] as? String else { return nil }
+        self.id = id
+        self.name = name
+        room = j["room"] as? String ?? ""
+        minutes = (j["minutes"] as? NSNumber)?.intValue ?? 0
+        lastDone = (j["last_done"] as? String).flatMap { ChoreTime.instant($0) ?? ChoreTime.day($0) }
+        overdueDays = (j["overdue_days"] as? NSNumber)?.intValue
+    }
+
+    /// "Kitchen · 30 min · last done Dec 11" / "45 min · never done" / "Office · 15 min · 18 days overdue"
+    var line: String {
+        var parts: [String] = []
+        if !room.isEmpty { parts.append(room) }
+        if minutes > 0 { parts.append("\(minutes) min") }
+        if let d = overdueDays { parts.append("\(d) days overdue") }
+        else { parts.append(lastDone.map { "last done " + $0.formatted(.dateTime.month(.abbreviated).day()) } ?? "never done") }
+        return parts.joined(separator: " · ")
+    }
+
+    static func list(_ data: Data?) -> [StaleChore]? {
+        guard let data, let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+        return rows.compactMap(StaleChore.init)
+    }
+}
+
 struct PlanDay: Identifiable, Hashable {
     let day: Date
     let weekend: Bool
@@ -461,7 +497,40 @@ final class Chores: ObservableObject {
     func refresh() async {
         await syncCalendar()
         await call("app_chores", [:])
-        await refreshMorning()
+        async let morning: Void = refreshMorning()
+        async let lists: Void = loadStale()
+        _ = await (morning, lists)
+    }
+
+    /// Stuck in the plan (planned 7 of 7 days, never done) and Someday (long-overdue one-offs), #2260.
+    @Published var stuck: [StaleChore] = []
+    @Published var someday: [StaleChore] = []
+
+    func loadStale() async {
+        guard Store.shared.creds.isComplete else { return }
+        let api = api
+        async let s = try? api.rpc("app_chores_stale")
+        async let d = try? api.rpc("app_chores_someday")
+        let (sd, dd) = await (s, d)
+        if let l = StaleChore.list(sd) { stuck = l }
+        if let l = StaleChore.list(dd) { someday = l }
+    }
+
+    /// today (back on today's plan) | push (2 weeks) | drop (switched off, nothing deleted): one answer per chore,
+    /// the card stays quiet on it for 7 days.
+    func actStale(_ id: Int, _ choice: String) async {
+        guard Store.shared.creds.isComplete else { return }
+        stuck.removeAll { $0.id == id }   // gone at once; the answer below brings the server's list
+        someday.removeAll { $0.id == id }
+        do {
+            let data = try await api.rpc("app_chore_stale_act", json: ["p_id": id, "p_choice": choice])
+            if let l = StaleChore.list(data) { stuck = l }
+            if choice == "today" { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+        } catch {
+            self.error = APIError.describe(error)
+        }
+        await call("app_chores", [:])
+        await loadStale()
     }
 
     func save(_ c: Chore) async { await call("app_chore_save", ["p_chore": c.payload]) }
@@ -791,6 +860,7 @@ struct ChoresView: View {
                          : "The wake alarm is off.")
                 }
                 holdSection
+                if !chores.stuck.isEmpty { stuckSection }
                 NotifyHeldRow()   // the shared notification budget: "Quiet: N held" (NotifyBudgetView.swift)
                 if mediaToRate > 0 {
                     Section {
@@ -916,6 +986,29 @@ struct ChoresView: View {
             }
         } footer: {
             Text("A hold moves the plan after it; opening a distracting app ends it.")
+        }
+    }
+
+    /// Chores in the plan all of the last 7 days and never done (#2260): keep for today, push 2 weeks or drop.
+    private var stuckSection: some View {
+        Section {
+            ForEach(chores.stuck) { s in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(s.name)
+                    Text(s.line).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Do today") { Task { await chores.actStale(s.id, "today") } }
+                        Button("Push 2 weeks") { Task { await chores.actStale(s.id, "push") } }
+                        Button("Drop", role: .destructive) { Task { await chores.actStale(s.id, "drop") } }
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                }
+            }
+        } header: {
+            Text("Stuck in the plan")
+        } footer: {
+            let total = chores.stuck.reduce(0) { $0 + $1.minutes }
+            Text("Planned every day for a week, never done\(total > 0 ? ": \(total) min a day" : ""). Drop switches the task off (All tasks can switch it back on).")
         }
     }
 
@@ -1312,6 +1405,30 @@ struct ChoreListView: View {
 
     var body: some View {
         List {
+            if !chores.someday.isEmpty {
+                // one-offs 14+ days past due, out of the day plan while Labs chore_someday is on (#2260)
+                Section {
+                    ForEach(chores.someday) { s in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(s.name)
+                                Text(s.line).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Menu {
+                                Button("Do today", systemImage: "sun.max") { Task { await chores.actStale(s.id, "today") } }
+                                Button("Push 2 weeks", systemImage: "calendar.badge.clock") { Task { await chores.actStale(s.id, "push") } }
+                                Button("Drop", systemImage: "xmark.circle", role: .destructive) { Task { await chores.actStale(s.id, "drop") } }
+                                if let c = chores.chores.first(where: { $0.id == s.id }) {
+                                    Button("Edit", systemImage: "pencil") { editing = c }
+                                }
+                            } label: { Image(systemName: "ellipsis.circle") }
+                        }
+                    }
+                } header: { Text("Someday") } footer: {
+                    Text("One-off tasks two weeks past due stay off the day plan until you pick one for today, set a new due date or drop it.")
+                }
+            }
             Section {
                 if chores.groups.isEmpty { Text("No groups yet").foregroundStyle(.secondary) }
                 ForEach(chores.groups) { g in
@@ -1347,6 +1464,7 @@ struct ChoreListView: View {
             }
         }
         .navigationTitle("All tasks")
+        .task { await chores.loadStale() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
