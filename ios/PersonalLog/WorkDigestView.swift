@@ -141,6 +141,7 @@ struct WorkDigestView: View {
     @State private var serviceDecision: [String: String] = [:]
     @State private var busyService: String?
     @State private var payoff: [String: Any] = [:]
+    @State private var payoffError: String?
 
     private var shipped: [[String: Any]] { d["shipped"] as? [[String: Any]] ?? [] }
     private var sunset: [[String: Any]] { d["sunset"] as? [[String: Any]] ?? [] }
@@ -194,7 +195,7 @@ struct WorkDigestView: View {
             if !paidServices.isEmpty {
                 paidServicesSection
             }
-            if !purchases.isEmpty {
+            if !purchases.isEmpty || payoffError != nil {
                 purchasePayoffSection
             }
             Section("Spend this week") {
@@ -266,10 +267,12 @@ struct WorkDigestView: View {
             d = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
             error = nil
         } catch { self.error = APIError.describe(error) }
-        if let raw = try? await API(creds: store.creds).rpc("app_purchase_payoff"),
-           let j = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
-            payoff = j
-        }
+        // #1819: a failed refresh says so in the section (older rows stay, marked) instead of hiding it
+        do {
+            let raw = try await API(creds: store.creds).rpc("app_purchase_payoff")
+            payoff = (try JSONSerialization.jsonObject(with: raw) as? [String: Any]) ?? [:]
+            payoffError = nil
+        } catch { payoffError = APIError.describe(error) }
     }
 
     private func vote(_ id: Int, _ v: Int) async {
@@ -405,7 +408,12 @@ struct WorkDigestView: View {
         } header: {
             Text("Major purchases vs outcomes")
         } footer: {
-            Text("Common-slope interrupted time series with 7-day block permutation and Holm correction on independent sensor outcomes (sick and away days excluded).")
+            if let payoffError {
+                Text((purchases.isEmpty ? "Couldn't load: " : "Couldn't refresh, showing the last load: ") + payoffError)
+                    .foregroundStyle(.orange)
+            } else {
+                Text("Common-slope interrupted time series with 7-day block permutation and Holm correction on independent sensor outcomes (sick and away days excluded).")
+            }
         }
     }
 
