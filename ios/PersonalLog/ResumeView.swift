@@ -1856,11 +1856,11 @@ struct ResumeMarketFitPage: View {
         var computed_at: String?
         var baseline: CoverageSnapshot?
         var combined_top5_bank_top4_gap: CoverageSnapshot?
-        var bank_terms: [ROITerm]?
-        var gap_terms: [ROITerm]?
+        @LossyOptionalArray var bank_terms: [ROITerm]? = nil   // #1760: one bad term is skipped, not the page
+        @LossyOptionalArray var gap_terms: [ROITerm]? = nil
     }
     struct Payload: Decodable {
-        var tracks: [TrackFit]?
+        @LossyOptionalArray var tracks: [TrackFit]? = nil
         var roi: ROI?
     }
 

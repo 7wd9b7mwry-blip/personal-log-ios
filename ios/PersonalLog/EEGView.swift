@@ -42,6 +42,8 @@ struct EEGView: View {
                 LazyVStack(spacing: 14) {
                     if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                     statusCard
+                    HubInsightCard(report: "Cognition", starters: ["When is my EEG focus highest, and what comes before it?",
+                                                                   "Does last night's sleep show in my waking EEG?"])
                     EEGGuestCard(guest: guestLive, changed: { await loadLive() })   // EEGGuestViews.swift
                     if streaming {
                         contactCard

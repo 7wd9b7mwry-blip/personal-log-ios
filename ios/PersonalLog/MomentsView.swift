@@ -34,11 +34,18 @@ struct MomentsSection: View {
                 PickerRow(label: "Show", selection: $score, options: MomentSeg.scoreNames)
                 ForEach(viewings, id: \.self) { v in
                     let rows = segs.filter { $0.viewingStart == v }
-                    MomentsChart(rows: rows, score: score)
-                        .frame(height: 150)
-                    ForEach(rows) { s in
-                        Button { picked = s } label: { SegRow(s: s, score: score) }
-                            .buttonStyle(.plain)
+                    // #4581: a play with no stretch of 3+ clean minutes is one line, not a chart of faint bars
+                    if !rows.allSatisfy(\.thin) {
+                        MomentsChart(rows: rows, score: score)
+                            .frame(height: 150)
+                    }
+                    ForEach(MomentSeg.runs(rows)) { run in
+                        if run.segs.count > 1 {
+                            ThinRun(run: run, whole: run.segs.count == rows.count, picked: $picked, score: score)
+                        } else {
+                            Button { picked = run.segs[0] } label: { SegRow(s: run.segs[0], score: score) }
+                                .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -46,7 +53,7 @@ struct MomentsSection: View {
             Text("Moments")
         } footer: {
             if !segs.isEmpty {
-                Text("Each bar: that stretch vs the rest of the same play, in SDs of all my clean EEG, with its 95% range. Faded = under 3 clean minutes.")
+                Text("Each bar: that stretch vs the rest of the same play, in SDs of all my clean EEG, with its 95% range. Stretches under 3 clean minutes are left out of the chart; back-to-back ones are grouped into one row.")
             }
         }
         .task { await load() }
@@ -84,6 +91,19 @@ struct MomentSeg: Identifiable {
     var note: [String: Any]? { raw["note"] as? [String: Any] }
 
     init(_ raw: [String: Any]) { self.raw = raw }
+
+    /// #4581: back-to-back thin stretches (under 3 clean min) fold into one run; every other stretch is its own run.
+    static func runs(_ rows: [MomentSeg]) -> [SegRun] {
+        var out: [SegRun] = []
+        for s in rows {
+            if s.thin, let last = out.last, last.segs.allSatisfy(\.thin) {
+                out[out.count - 1] = SegRun(segs: last.segs + [s])
+            } else {
+                out.append(SegRun(segs: [s]))
+            }
+        }
+        return out
+    }
 
     static let scoreNames: [(String, String)] = [("focus", "Engagement"), ("relax", "Relaxation"),
                                                  ("drowsy", "Drowsiness"), ("workload", "Workload"), ("hr", "Heart rate")]
@@ -156,7 +176,7 @@ private struct MomentsChart: View {
 
     private var pts: [Pt] {
         var out: [Pt] = []
-        for (i, s) in rows.enumerated() {
+        for (i, s) in rows.enumerated() where !s.thin {   // #4581: thin stretches are listed, not charted
             guard let v = s.value(score) else { continue }
             out.append(Pt(id: i + 1, label: s.label, v: v.0, lo: v.1 ?? v.0, hi: v.2 ?? v.0, thin: s.thin))
         }
@@ -195,6 +215,44 @@ private struct MomentsChart: View {
             .chartXAxisLabel("Segment")
             .chartYAxisLabel(score == "hr" ? "bpm vs session" : "SD vs session")
         }
+    }
+}
+
+struct SegRun: Identifiable {
+    let segs: [MomentSeg]
+    var id: String { segs[0].id }
+}
+
+/// Back-to-back stretches with too little clean EEG to read (#4581): one row with their count and minutes; opens to
+/// the stretches themselves (their trophy / AI chapter note pages still work).
+private struct ThinRun: View {
+    let run: SegRun
+    let whole: Bool   // the entire play
+    @Binding var picked: MomentSeg?
+    let score: String
+
+    var body: some View {
+        DisclosureGroup {
+            ForEach(run.segs) { s in
+                Button { picked = s } label: { SegRow(s: s, score: score) }
+                    .buttonStyle(.plain)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(whole ? "Not enough clean EEG in this play" : "Not enough clean EEG")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var detail: String {
+        let mins = run.segs.reduce(0) { $0 + $1.minutes }
+        let clean = run.segs.reduce(0) { $0 + $1.cleanMin }
+        return [MomentSeg.time(run.segs.first?.start),
+                "\(run.segs.count) stretches",
+                String(format: "%.0f min", mins),
+                String(format: "%.1f clean EEG min (each needs 3)", clean)].joined(separator: " · ")
     }
 }
 

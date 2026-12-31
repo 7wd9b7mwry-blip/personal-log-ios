@@ -318,6 +318,9 @@ struct WorkoutsView: View {
         ScrollViewReader { proxy in
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            HubInsightCard(report: "Strength", starters: ["What's most worth changing in my training?",
+                                                          "Which lifts are stalling, and what goes with it?"])
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             if !drafts.isEmpty {
                 Section("Drafts and sent") {
                     ForEach(drafts) { d in

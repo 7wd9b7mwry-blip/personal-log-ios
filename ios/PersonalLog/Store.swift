@@ -1065,11 +1065,14 @@ final class Store: ObservableObject {
 extension Data {
     /// An atomic write kept out of iCloud / PC backups (#2823): the report and AI answer caches (downloaded again) and
     /// the short-lived upload queues. The flag sits on the file and an atomic write makes a new one, so it's set each time.
-    func writeUnbacked(to url: URL) {
-        guard (try? write(to: url, options: .atomic)) != nil else { return }
+    /// Returns whether the write landed (#4531: an old copy on disk doesn't say the new one did).
+    @discardableResult
+    func writeUnbacked(to url: URL) -> Bool {
+        guard (try? write(to: url, options: .atomic)) != nil else { return false }
         var u = url
         var v = URLResourceValues()
         v.isExcludedFromBackup = true
         try? u.setResourceValues(v)
+        return true
     }
 }

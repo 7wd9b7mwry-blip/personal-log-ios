@@ -171,6 +171,9 @@ struct LabResultsView: View {
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            HubInsightCard(report: "Medical", starters: ["Which lab results moved most, and what went with it?",
+                                                         "Does my home urine strip agree with the clinic's urinalysis?"])
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             if !missing.isEmpty {
                 Section {
                     ForEach(missing) { m in

@@ -11,6 +11,30 @@ struct FocusReport: Codable, Hashable, Identifiable {
     var panel: String? = nil   // cards the page shows below the AI's report ("cognition": the Muse, CognitionPanel)
 }
 
+/// A hub page's AI summary (#333): the matching focused report's stored AI look (rewritten with each daily report),
+/// so Training, Meds & supplements, Food and EEG lead with the shared card without a new AI call. Nothing shows when
+/// no focused report has that title.
+struct HubInsightCard: View {
+    @EnvironmentObject var store: Store
+    let report: String   // the focused report's title ("Strength", "Nutrition"...)
+    var starters: [String] = []
+
+    private var focus: FocusReport? {
+        store.focusReports.first { $0.title.caseInsensitiveCompare(report) == .orderedSame }
+    }
+
+    var body: some View {
+        Group {
+            if let f = focus {
+                InsightCard(page: .focus(f.id), auto: false, starters: starters)
+            } else {
+                Color.clear.frame(height: 0)
+            }
+        }
+        .task { if store.focusReports.isEmpty { await store.loadFocusReports() } }
+    }
+}
+
 /// The Report tab's list of focused reports, under the overview's AI look.
 struct FocusListCard: View {
     @EnvironmentObject var store: Store

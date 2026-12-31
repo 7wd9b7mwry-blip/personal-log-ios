@@ -45,6 +45,9 @@ struct DosesView: View {
     var body: some View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            HubInsightCard(report: "Supplements & medications",
+                           starters: ["Which of my supplements show any effect?", "How consistent am I with my doses?"])
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             Section {
                 NavigationLink(value: EntityRoute.doseDay) {   // by value (view pushes misroute later value links)
                     Label("Taken and skipped, by day", systemImage: "calendar")   // log / skip a dose, any day

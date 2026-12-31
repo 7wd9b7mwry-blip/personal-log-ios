@@ -53,12 +53,16 @@ struct FoodView: View {
             StatusLine()
             List {
                 if search.isEmpty {
+                    HubInsightCard(report: "Nutrition", starters: ["What in my eating is most worth changing?",
+                                                                   "What does my food do to my sleep?"])
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                     Section { NavigationLink(value: EntityRoute.foodToday) { FoodTodayRow() } } footer: {
                         VStack(alignment: .leading, spacing: 4) {
                             if let loggedWeek { Text(loggedWeek).foregroundStyle(.orange) }
                             Text(FoodHealth.explainer)
                         }
                     }
+                    ChargeMealsSection(search: $search)
                     if store.foodSuggest.isEmpty, let left = store.foodDay?.left["energy"], left <= 0 {
                         // nothing fits what's left (feature request #60): say so rather than hide the section
                         Section("Suggested next") {
@@ -227,6 +231,133 @@ struct FoodView: View {
         case "desserts": return "birthday.cake"
         default: return "tag"
         }
+    }
+}
+
+/// Today's food charges on the card with no meal logged (#2421, public.app_charge_meals over
+/// food.charge_meal_candidates): a place with a learned usual order offers it as one tap (untick what you didn't get),
+/// any other place opens the search with its name; "Not food" hides the charge for the day (a gift card, a grocery run).
+struct ChargeMealsSection: View {
+    @EnvironmentObject var store: Store
+    @Binding var search: String
+    @State private var charges: [ChargeMeal] = []
+    @State private var skipped: [String: Set<String>] = [:]   // payee -> usual items unticked
+    @State private var busy: String?
+    @State private var message: String?
+
+    struct ChargeMeal: Decodable, Identifiable {
+        let payee: String
+        let amount: Double
+        let is_pending: Bool?
+        let usual: [Usual]?
+        var id: String { payee }
+    }
+
+    struct Usual: Decodable {
+        let item: String
+        let title: String?
+        let kcal: Double?
+        let servings: Double?
+        let serving: String?
+    }
+
+    var body: some View {
+        Group {
+            if !charges.isEmpty {
+                Section {
+                    ForEach(charges) { c in chargeRows(c) }
+                } header: {
+                    Text("On the card, not logged")
+                } footer: {
+                    if let message { Text(message) }
+                }
+            }
+        }
+        .task { await load() }
+    }
+
+    @ViewBuilder private func chargeRows(_ c: ChargeMeal) -> some View {
+        let usual = c.usual ?? []
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(c.payee) $\(String(format: "%.2f", c.amount))")
+            Text(usual.isEmpty ? "No usual order learned yet" : "Your usual here:" + (c.is_pending == true ? " (charge pending)" : ""))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        ForEach(usual, id: \.item) { u in
+            Button { toggle(c.payee, u.item) } label: {
+                HStack {
+                    Image(systemName: picked(c.payee, u.item) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(picked(c.payee, u.item) ? Color.accentColor : Color.secondary)
+                    Text(label(u)).foregroundStyle(Color.primary)
+                    Spacer()
+                    if let k = u.kcal { Text("\(Int(k.rounded())) kcal").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                }
+            }
+        }
+        HStack {
+            if !usual.isEmpty {
+                let chosen = usual.filter { picked(c.payee, $0.item) }
+                let kcal = chosen.reduce(0) { $0 + ($1.kcal ?? 0) }
+                Button("Log \(chosen.count == usual.count ? "usual" : "\(chosen.count)") (~\(Int(kcal.rounded())) kcal)") {
+                    Task { await log(c, chosen.count == usual.count ? nil : chosen.map(\.item)) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(chosen.isEmpty || busy != nil)
+            }
+            Button(usual.isEmpty ? "Find a meal" : "Other") { search = c.payee }
+                .buttonStyle(.bordered)
+            Spacer()
+            Button("Not food") { Task { await dismissCharge(c) } }
+                .buttonStyle(.borderless).foregroundStyle(.secondary)
+                .disabled(busy != nil)
+        }
+        .font(.subheadline)
+    }
+
+    private func label(_ u: Usual) -> String {
+        let name = u.title ?? u.item
+        guard let n = u.servings else { return name }
+        return "\(name) x\(Fmt.amount(n))" + (u.serving.map { " \($0)" } ?? "")
+    }
+
+    private func picked(_ payee: String, _ item: String) -> Bool { !(skipped[payee]?.contains(item) ?? false) }
+
+    private func toggle(_ payee: String, _ item: String) {
+        var s = skipped[payee] ?? []
+        if s.contains(item) { s.remove(item) } else { s.insert(item) }
+        skipped[payee] = s
+    }
+
+    private func load() async {
+        guard store.creds.isComplete,
+              let d = try? await API(creds: store.creds).rpc("app_charge_meals"),
+              let rows = try? JSONDecoder().decode([ChargeMeal].self, from: d) else { return }
+        charges = rows
+    }
+
+    private func log(_ c: ChargeMeal, _ items: [String]?) async {
+        busy = c.payee
+        defer { busy = nil }
+        var args: [String: Any] = ["p_payee": c.payee]
+        if let items { args["p_items"] = items }
+        do {
+            let d = try await API(creds: store.creds).rpc("app_log_charge_meal", json: args)
+            let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+            let kcal = (j?["kcal"] as? NSNumber)?.intValue
+            message = "Logged from \(c.payee)" + (kcal.map { " (\($0) kcal)" } ?? "") + "."
+            await store.loadFoodDay()
+            await load()
+        } catch { message = "Couldn't log: " + APIError.describe(error) }
+    }
+
+    private func dismissCharge(_ c: ChargeMeal) async {
+        busy = c.payee
+        defer { busy = nil }
+        do {
+            _ = try await API(creds: store.creds).rpc("app_dismiss_charge_meal", json: ["p_payee": c.payee])
+            message = nil
+            await load()
+        } catch { message = "Couldn't hide it: " + APIError.describe(error) }
     }
 }
 

@@ -74,8 +74,7 @@ enum ToolPage {
               let version = o["version"] as? String, let html = o["html"] as? String else { return }
         try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
         guard let bytes = html.data(using: .utf8) else { return }
-        bytes.writeUnbacked(to: file(name))   // downloaded again (#3805)
-        guard FileManager.default.fileExists(atPath: file(name).path) else { return }
+        guard bytes.writeUnbacked(to: file(name)) else { return }   // downloaded again (#3805); a failed write keeps the old version (#4531)
         UserDefaults.standard.set(version, forKey: key(name))
     }
 }

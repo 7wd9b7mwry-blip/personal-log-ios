@@ -320,7 +320,6 @@ struct DetectorScorecardView: View {
     @EnvironmentObject var store: Store
     @State private var days = 30
     @State private var detectors: [Row] = []
-    @State private var flaggedNames: [String] = []
     @State private var loading = false
     @State private var error: String?
 
@@ -348,8 +347,7 @@ struct DetectorScorecardView: View {
 
     private struct Payload: Decodable {
         let days: Int?
-        let detectors: [Row]?
-        let flagged: [String]?
+        @LossyOptionalArray var detectors: [Row]? = nil   // #1760: a row with a null count is skipped, not the screen
     }
 
     private var flaggedRows: [Row] { detectors.filter(\.isFlagged) }
@@ -479,7 +477,6 @@ struct DetectorScorecardView: View {
             let d = try await API(creds: store.creds).rpc("app_detector_scorecard", json: ["p_days": days])
             let p = try JSONDecoder().decode(Payload.self, from: d)
             detectors = p.detectors ?? []
-            flaggedNames = p.flagged ?? []
             error = nil
         } catch {
             self.error = APIError.describe(error)

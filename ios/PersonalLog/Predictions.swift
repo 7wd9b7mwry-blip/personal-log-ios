@@ -100,7 +100,7 @@ struct TonightSleepSection: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Label(head, systemImage: "alarm").font(.subheadline.weight(.semibold))
                     if let r = wp["reason"] as? String { Text(r).font(.caption).foregroundStyle(.secondary) }
-                    if let b = wp["bed_text"] as? String { Text(b).font(.caption).foregroundStyle(.secondary) }
+                    if let b = latestBed { Text(b).font(.caption).foregroundStyle(.secondary) }
                     if let n = alarmNote { Text(n).font(.caption2).foregroundStyle(.secondary) }
                 }
                 PickerRow(label: "\(wp["weekday"] as? String ?? "Tomorrow")", selection: dayType, options: [
@@ -140,17 +140,39 @@ struct TonightSleepSection: View {
         }
     }
 
-    /// "On track for ~6.0 h (usual bed 1:23 AM, up 8:00 AM)" / "Bed at 12:00 AM: ~7.2 h · typical error ±0.6 h"
+    /// One bedtime to act on (#331): "Bed at 12:00 AM: ~9.6 h, up 10:30 AM" / "at your usual 1:22 AM: ~8.4 h · typical
+    /// error ±0.6 h"; without a planned bed "On track for ~6.0 h (usual bed 1:23 AM, up 8:00 AM)"
     private var trajectory: (String, String)? {
         guard let typ = num(dur["at_typical_h"]) else { return nil }
-        let ctx = [(dur["typical_bed"] as? String).map { "usual bed \($0)" }, (dur["wake"] as? String).map { "up \($0)" }]
-            .compactMap { $0 }.joined(separator: ", ")
-        let head = "On track for ~\(typ) h" + (ctx.isEmpty ? "" : " (\(ctx))")
         var sub: [String] = []
-        if let p = num(dur["at_planned_h"]), let bed = dur["bed"] as? String { sub.append("Bed at \(bed): ~\(p) h") }
+        let head: String
+        if let p = num(dur["at_planned_h"]), let bed = dur["bed"] as? String {
+            head = "Bed at \(bed): ~\(p) h" + ((dur["wake"] as? String).map { ", up \($0)" } ?? "")
+            sub.append("at your usual" + ((dur["typical_bed"] as? String).map { " \($0)" } ?? " bed") + ": ~\(typ) h")
+        } else {
+            let ctx = [(dur["typical_bed"] as? String).map { "usual bed \($0)" }, (dur["wake"] as? String).map { "up \($0)" }]
+                .compactMap { $0 }.joined(separator: ", ")
+            head = "On track for ~\(typ) h" + (ctx.isEmpty ? "" : " (\(ctx))")
+        }
         if let e = num(dur["error_h"]) { sub.append("typical error ±\(e) h over \(dur["nights"] as? Int ?? 0) nights") }
         if let l7 = num(dur["last7_h"]), let u = num(dur["usual_h"]) { sub.append("last 7 nights \(l7) h (usual \(u))") }
         return (head, sub.joined(separator: " · "))
+    }
+
+    /// The wake plan's bed as a limit, not a second advice (#331): "Latest bed for your usual 7.3 h asleep: 2:33 AM";
+    /// hidden when the planned bed is already earlier.
+    private var latestBed: String? {
+        guard let by = wp?["bed_by"] as? String else { return nil }
+        if let bed = dur["bed"] as? String, let a = Self.nightMinutes(bed), let b = Self.nightMinutes(by), a <= b { return nil }
+        return "Latest bed" + (num(dur["usual_h"]).map { " for your usual \($0) h asleep" } ?? "") + ": \(by)"
+    }
+
+    /// "11:30 PM" -> 1410, "2:33 AM" -> 1593: minutes from noon's day start, so after-midnight beds sort after evening ones
+    static func nightMinutes(_ s: String) -> Int? {
+        let p = s.split(whereSeparator: { $0 == ":" || $0 == " " })
+        guard p.count == 3, let h = Int(p[0]), let m = Int(p[1]) else { return nil }
+        let h24 = h % 12 + (p[2].uppercased() == "PM" ? 12 : 0)
+        return h24 * 60 + m + (h24 < 12 ? 24 * 60 : 0)
     }
 
     /// "Forecast (8:30 PM): HRV 54 (usual 52) · sleep score 75 (usual 76, no better than guessing)"

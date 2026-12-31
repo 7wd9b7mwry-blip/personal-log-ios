@@ -235,6 +235,18 @@ struct BodyMapView: View {
     @AppStorage("trainingMapMode2") private var mode = BodyMapMode.focus.rawValue
 
     private var mm: BodyMapMode { BodyMapMode(rawValue: mode) ?? .focus }
+    /// Weekly volume over the last 7 days or as a 4-week average (#279): one light week vs a steady pattern.
+    @AppStorage("trainingMapVolumeSpan") private var span = "7d"
+    private var avg4: Bool { span == "4w" }
+
+    /// A muscle's weekly hard sets for the volume mode: the last 7 days, or the mean of the last 4 rolling weeks
+    /// (muscle_state 'weeks', oldest first, the last entry = the last 7 days).
+    private func weekly(_ m: [String: Any]) -> Double? {
+        guard avg4 else { return TrainingView.num(m["sets_7d"]) }
+        let w = (m["weeks"] as? [Any] ?? []).map { TrainingView.num($0) ?? 0 }
+        guard w.count >= 4 else { return TrainingView.num(m["sets_7d"]) }
+        return (w.suffix(4).reduce(0, +) / 4 * 10).rounded() / 10
+    }
 
     /// "Needs a look": the muscle's most notable flag across recovery / volume / time since / body / strength
     /// (analysis.training_dims): orange attention, yellow worth a look, calm green fine, grey not trained.
@@ -282,11 +294,12 @@ struct BodyMapView: View {
         return BodyRegionState(fatigue: f, readySets: ready, state: m["state"] as? String, readyInH: rin, name: name)
     }
 
-    /// Hard sets in 7 days for a region (lats / upper back from their finer part).
+    /// Weekly hard sets for a region (lats / upper back from their finer part over 7 days; parts carry no weekly
+    /// history, so the 4-week average reads the whole group).
     private func sets(_ r: BodyMapRegion) -> Double? {
         guard let m = byGroup[r.group] else { return nil }
-        if let p = r.part.flatMap({ parts[$0] }) { return TrainingView.num(p["sets_7d"]) }
-        return TrainingView.num(m["sets_7d"])
+        if !avg4, let p = r.part.flatMap({ parts[$0] }) { return TrainingView.num(p["sets_7d"]) }
+        return weekly(m)
     }
 
     private func days(_ group: String) -> Double? { TrainingView.num(byGroup[group]?["hours_since"]).map { $0 / 24 } }
@@ -311,7 +324,7 @@ struct BodyMapView: View {
         switch mm {
         case .focus: s = byGroup[r.group] == nil ? "No sets in the last 120 days" : focusWhy(r.group)
         case .recovery: s = state(r).a11yValue
-        case .volume: s = sets(r).map { "\(Fmt.num($0)) hard sets this week, target \(Fmt.num(lo)) to \(Fmt.num(hi))" } ?? "No sets in the last 120 days"
+        case .volume: s = sets(r).map { "\(Fmt.num($0)) hard sets \(avg4 ? "a week over 4 weeks" : "this week"), target \(Fmt.num(lo)) to \(Fmt.num(hi))" } ?? "No sets in the last 120 days"
         case .since: s = days(r.group).map { "Last trained \(Int($0.rounded())) days ago" } ?? "No sets in the last 120 days"
         case .comp: s = "Muscle mass " + BodyMapPalette.compWord(compDirection(r.group))
         }
@@ -326,6 +339,9 @@ struct BodyMapView: View {
     var body: some View {
         VStack(spacing: 10) {
             PickerRow(label: "Colour by", selection: $mode, options: BodyMapMode.allCases.map { ($0.rawValue, $0.title) })
+            if mm == .volume {
+                PickerRow(label: "Weeks", selection: $span, options: [("7d", "Last 7 days"), ("4w", "4-week average")])
+            }
             HStack(alignment: .top, spacing: 8) {
                 figure(front: true)
                 figure(front: false)
@@ -342,6 +358,7 @@ struct BodyMapView: View {
         .animation(.easeInOut(duration: 0.2), value: model.selGroup)
         .animation(.easeInOut(duration: 0.2), value: model.selMuscle)
         .animation(.easeInOut(duration: 0.2), value: mode)
+        .animation(.easeInOut(duration: 0.2), value: span)
         .sensoryFeedback(.selection, trigger: model.selMuscle)
         .sensoryFeedback(.selection, trigger: model.selGroup)
     }
@@ -438,7 +455,7 @@ struct BodyMapView: View {
         case .volume:
             for m in model.muscles {
                 guard let g = m["muscle"] as? String, let r = anchor(g, front: front),
-                      let s = TrainingView.num(m["sets_7d"]) else { continue }
+                      let s = weekly(m) else { continue }
                 out.append(Badge(id: r.id, text: Fmt.num(s), at: r.centroid))
             }
         case .since:
@@ -547,9 +564,10 @@ struct BodyMapView: View {
             if !heavy.isEmpty { text += " Heavy week: " + names(heavy) + "." }
             text += easeText
         case .volume:
-            let under = model.muscles.filter { (TrainingView.num($0["sets_7d"]) ?? 0) < lo }
-            let over = model.muscles.filter { (TrainingView.num($0["sets_7d"]) ?? 0) > hi }
-            text = "Hard sets in the last 7 days (the number on each muscle) against \(Fmt.num(lo))-\(Fmt.num(hi)) a week."
+            let under = model.muscles.filter { (weekly($0) ?? 0) < lo }
+            let over = model.muscles.filter { (weekly($0) ?? 0) > hi }
+            text = (avg4 ? "Hard sets a week averaged over the last 4 weeks" : "Hard sets in the last 7 days")
+                + " (the number on each muscle) against \(Fmt.num(lo))-\(Fmt.num(hi)) a week."
             text += under.isEmpty ? " None under the range." : " Under: " + names(under) + "."
             if !over.isEmpty { text += " Over: " + names(over) + "." }
             text += easeText
