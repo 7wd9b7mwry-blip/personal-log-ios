@@ -440,7 +440,8 @@ struct DetectorScorecardView: View {
                 }
             }
             HStack(spacing: 10) {
-                Text("Recall " + Self.pct(r.recall))
+                // #2994: no manual tap in the window = nothing to check recall against
+                Text("Recall " + (r.recall == nil ? "unchecked (no taps)" : Self.pct(r.recall)))
                     .foregroundStyle((r.recall ?? 1) < 0.70 && (r.auto_hits + r.misses) >= 4 ? .orange : .primary)
                 Text("Precision " + Self.pct(r.precision))
                     .foregroundStyle((r.precision ?? 1) < 0.80 && r.false_fires > 0 ? .orange : .primary)
