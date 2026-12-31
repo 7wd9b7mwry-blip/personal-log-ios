@@ -244,6 +244,24 @@ struct NewsItemRow: View {
     let showTopic: Bool
     let page: String
     @State private var said: String?
+    @State private var dwell: Task<Void, Never>?
+    /// Stories already logged as read this launch (one item_view per story, whichever page shows it).
+    @MainActor private static var viewed = Set<String>()
+
+    /// #2759: a story at least 60 % on screen for 4 s is logged as read (app_news_open action 'item_view'):
+    /// the news list's uptake signal, since source taps never fire. Scrolling past cancels the timer.
+    private func visible(_ on: Bool) {
+        dwell?.cancel()
+        let key = x.sources.first?.url.absoluteString ?? x.title
+        guard on, !Self.viewed.contains(key) else { return }
+        dwell = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, !Self.viewed.contains(key) else { return }
+            Self.viewed.insert(key)
+            _ = try? await API(creds: store.creds).rpc("app_news_open", json: [
+                "p_page": page, "p_title": x.title, "p_label": x.label, "p_key": key, "p_action": "item_view"])
+        }
+    }
 
     /// A source tap is logged (app_news_open) before the link opens: the news page's uptake measure (rec_taken news).
     private func open(_ url: URL) {
@@ -311,5 +329,7 @@ struct NewsItemRow: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .onScrollVisibilityChange(threshold: 0.6) { visible($0) }
+        .onDisappear { dwell?.cancel() }
     }
 }

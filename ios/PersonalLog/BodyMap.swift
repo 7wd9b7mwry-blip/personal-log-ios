@@ -347,6 +347,7 @@ struct BodyMapView: View {
                 figure(front: false)
             }
             .frame(maxWidth: 360)
+            muscleChips
             legend
             caption
             if let g = model.selGroup {
@@ -499,6 +500,37 @@ struct BodyMapView: View {
         case .comp:
             return [(Color.green.opacity(0.6), "Gaining", false), (Color.teal.opacity(0.3), "Steady (noise)", false),
                     (Color.orange.opacity(0.8), "Losing", false), (BodyMapPalette.none, "No scale data", false)]
+        }
+    }
+
+    /// Every muscle as a 44 pt chip under the figures (#4580): adductors, front traps, lower back, abs and obliques are
+    /// 4-22 pt wide on the map, below the tap minimum, so a tap there often lands on the silhouette or a neighbour.
+    private var muscleChips: some View {
+        let firsts: [BodyMapRegion] = BodyMapShapes.regions.reduce(into: []) { acc, r in
+            if !acc.contains(where: { $0.group == r.group }) { acc.append(r) }
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(firsts) { r in
+                    let selected = model.selMuscle == r.group
+                    Button { model.tapMuscle(r.group) } label: {
+                        HStack(spacing: 4) {
+                            Circle().fill(fill(r)).frame(width: 10, height: 10)
+                            Text(r.group.capitalized).font(.caption)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Capsule().fill(Color(.secondarySystemBackground)))
+                        .overlay(Capsule().stroke(Color.primary, lineWidth: selected ? 1.5 : 0))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(r.group.capitalized)
+                    .accessibilityValue(a11yValue(r))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 2)
         }
     }
 
