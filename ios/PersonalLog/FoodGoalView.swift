@@ -201,6 +201,8 @@ struct FoodGoalEditView: View {
                                 if let w = Double(weight.trimmingCharacters(in: .whitespaces)) {
                                     guard (80...400).contains(w) else { error = "Goal weight must be 80 to 400 lb."; return }
                                     p["weight_lb"] = w
+                                } else if weight.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    p["weight_lb"] = NSNull()   // #1846: an emptied field removes the goal weight
                                 }
                             }
                             if let e = await model.save(p) { error = e } else { dismiss() }

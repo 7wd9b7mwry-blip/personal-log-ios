@@ -398,6 +398,8 @@ struct RecipeSheet: View {
             .navigationTitle(currentName)
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
+                // #1758: only the first appear; popping back from Edit recipe must keep a caffeine swap and servings
+                guard activeName.isEmpty else { return }
                 activeName = name
                 servings = startServings
             }

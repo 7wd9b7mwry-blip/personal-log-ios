@@ -165,7 +165,7 @@ struct LabResultsView: View {
         var charge_day: String
         var payee: String?
         var text: String
-        var id: String { charge_day + (payee ?? "") }
+        var id: String { charge_day + (payee ?? "") + text }   // #1846: two charges of one payee on one day
     }
 
     var body: some View {

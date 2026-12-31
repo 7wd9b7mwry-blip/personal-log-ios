@@ -1566,7 +1566,9 @@ struct HuntCandidatePage: View {
     /// Buy / Skip (#2194): the status plus a note, keeping a note already written.
     private func quick(_ s: String, _ n: String) async {
         status = s
-        if note.trimmingCharacters(in: .whitespaces).isEmpty { note = n }
+        // #2447: a quick button's own note is replaced by the other's; only a note I wrote stays
+        let t = note.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty || t == "Buying this one" || t == "Skip" { note = n }
         await save()
     }
 
