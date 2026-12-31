@@ -98,6 +98,62 @@ enum APIError: LocalizedError {
     }
 }
 
+/// (#3532) How long each call takes on the phone, round trip included: per rpc + screen, the calls, median and
+/// longest ms and failures, sent in one batch with the screen views (public.app_rpc_timing -> analysis.app_rpc_timing).
+/// Called from any thread, so lock-guarded like AppErrors; kept in memory only (a killed app loses its batch).
+final class RPCTiming {
+    static let shared = RPCTiming()
+    private struct Bucket { var ms: [Int] = []; var n = 0; var fail = 0; var since = Date(); var last = Date() }
+    private let lock = NSLock()
+    private var buckets: [String: Bucket] = [:]
+    private var sending = false
+    private static let skip: Set<String> = ["app_rpc_timing", "app_errors", "app_screen_views"]   // the reporting itself
+
+    func add(_ rpc: String, _ seconds: TimeInterval, ok: Bool, screen: String?) {
+        if Self.skip.contains(rpc) { return }
+        let sc = screen ?? AppErrors.shared.currentScreen
+        lock.lock()
+        defer { lock.unlock() }
+        let k = rpc + "|" + sc
+        var b = buckets[k] ?? Bucket()
+        b.n += 1
+        if !ok { b.fail += 1 }
+        if b.ms.count < 200 { b.ms.append(Int((seconds * 1000).rounded())) }
+        b.last = Date()
+        buckets[k] = b
+    }
+
+    func flush(_ creds: Credentials) async {
+        let iso = ISO8601DateFormatter()
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        lock.lock()
+        let taken = buckets
+        let go = !taken.isEmpty && !sending && creds.isComplete
+        if go { buckets = [:]; sending = true }
+        lock.unlock()
+        guard go else { return }
+        let rows: [[String: Any]] = taken.map { k, b in
+            let parts = k.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            let ms = b.ms.sorted()
+            return ["rpc": parts[0], "screen": parts.count > 1 ? parts[1] : "", "n": b.n, "fail": b.fail,
+                    "p50_ms": ms.isEmpty ? NSNull() : ms[ms.count / 2], "max_ms": ms.last ?? NSNull(),
+                    "since": iso.string(from: b.since), "at": iso.string(from: b.last), "build": build]
+        }
+        let ok = (try? await API(creds: creds).rpc("app_rpc_timing", json: ["p": ["rows": rows]])) != nil
+        lock.lock()
+        if !ok {   // kept for the next try, merged with what came meanwhile (counts add up; samples capped)
+            for (k, b) in taken {
+                var m = buckets[k] ?? Bucket()
+                m.n += b.n; m.fail += b.fail; m.ms = Array((b.ms + m.ms).prefix(200)); m.since = min(m.since, b.since)
+                m.last = max(m.last, b.last)
+                buckets[k] = m
+            }
+        }
+        sending = false
+        lock.unlock()
+    }
+}
+
 /// The database's RPC endpoints (PostgREST): POST /rest/v1/rpc/<name> with the apikey and x-ingest-token headers.
 struct API {
     let creds: Credentials
@@ -125,12 +181,21 @@ struct API {
         req.setValue(creds.token, forHTTPHeaderField: "x-ingest-token")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: json)
+        let rpcName = path.components(separatedBy: "/").last ?? path
+        let started = Date()
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            guard (200..<300).contains(code) else { throw APIError.http(code, String(data: data, encoding: .utf8) ?? "") }
+            guard (200..<300).contains(code) else {
+                RPCTiming.shared.add(rpcName, Date().timeIntervalSince(started), ok: false, screen: screen)
+                throw APIError.http(code, String(data: data, encoding: .utf8) ?? "")
+            }
+            RPCTiming.shared.add(rpcName, Date().timeIntervalSince(started), ok: true, screen: screen)
             return data
         } catch {
+            if let u = error as? URLError, u.code != .cancelled {   // http errors were counted above
+                RPCTiming.shared.add(rpcName, Date().timeIntervalSince(started), ok: false, screen: screen)
+            }
             AppErrors.shared.request(error, rpc: path.components(separatedBy: "/").last ?? path,
                                      screenOverride: screen, ignoreTransientTimeout: ignoreTransientTimeout)   // #1062, #1605
             throw error

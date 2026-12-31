@@ -545,7 +545,7 @@ struct WatchedView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                            if let e = effects[t.id], e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
+                            if let e = effects[t.id], e.badge, e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
                             if t.seen {
                                 Text("seen").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
                                     .padding(.horizontal, 6).padding(.vertical, 1).background(Theme.line, in: Capsule())

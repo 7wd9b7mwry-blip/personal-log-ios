@@ -65,6 +65,11 @@ struct PersonalLogApp: App {
             await Chores.shared.refreshMorning()
             await AppleWatch.shared.keepRunning(Credentials.load(), background: true)
             await HealthSync.shared.sync(Credentials.load(), force: true)
+            await LocationSync.shared.send(Credentials.load())   // fixes a failed post left queued (#2956)
+        }
+        // (#2956) a failed location post asks for this wake-up, so it doesn't wait for the next fix
+        .backgroundTask(.appRefresh(LocationSync.retryTask)) {
+            await LocationSync.shared.send(Credentials.load())
         }
     }
 
@@ -167,7 +172,7 @@ struct PageLink: Equatable {
 }
 
 enum MorePage: String, CaseIterable, Hashable {
-    case tools, find, cups, games, work, resume, searches, issues, ratings, maintenance, integrations, vibes, alarms, meds, devices, labs, settings
+    case tools, find, cups, games, work, resume, searches, ventures, issues, ratings, maintenance, integrations, vibes, alarms, meds, devices, labs, settings
 
     var label: (String, String) {
         switch self {
@@ -178,6 +183,7 @@ enum MorePage: String, CaseIterable, Hashable {
         case .work: ("Work sessions", "hammer")                         // every Claude session: running, queue, earlier
         case .resume: ("Resume", "doc.text")                             // the self-improving resume + its knowledge bank
         case .searches: ("Searches", "scope")                            // apartments / products found + ranked by your criteria (#111)
+        case .ventures: ("Venture ideas", "lightbulb")                   // in Searches; on More only in the Most used row (#2518)
         case .issues: ("Ideas & issues", "ladybug")                       // secondary: a row on Work sessions
         case .ratings: ("Ratings", "star")                                // my movie / show / game ratings
         case .maintenance: ("Maintenance", "wrench.and.screwdriver")
@@ -192,10 +198,13 @@ enum MorePage: String, CaseIterable, Hashable {
     }
 
     /// The More list: Find and the cup tracker are in Tools; Ideas & issues is reached from Work sessions; Alarms is in Home's toolbar (one-in-one-out for Searches, #353).
-    static var listed: [MorePage] { allCases.filter { ![.issues, .alarms, .find, .cups].contains($0) } }
+    static var listed: [MorePage] { allCases.filter { ![.issues, .alarms, .find, .cups, .ventures].contains($0) } }
 
-    /// The page, counted by usage tracking under its More label (ScreenUsage).
-    var destination: some View { page.trackScreen(label.0, under: "More") }   // More's clock stops meanwhile (#294)
+    /// The page, counted by usage tracking under its More label (ScreenUsage). VentureView tracks itself (it's also
+    /// pushed from Searches), so it isn't counted twice.
+    @ViewBuilder var destination: some View {
+        if self == .ventures { page } else { page.trackScreen(label.0, under: "More") }   // More's clock stops meanwhile (#294)
+    }
 
     @ViewBuilder private var page: some View {
         switch self {
@@ -206,6 +215,7 @@ enum MorePage: String, CaseIterable, Hashable {
         case .work: DevRequestsView()
         case .resume: ResumeView()
         case .searches: SearchesView()
+        case .ventures: VentureView()
         case .issues: IssuesView()
         case .ratings: RatingsView(embedded: true)
         case .maintenance: MaintenanceView(embedded: true)
@@ -226,17 +236,53 @@ enum MorePage: String, CaseIterable, Hashable {
 struct MoreView: View {
     @EnvironmentObject var store: Store
     @AppStorage("retiredMorePages") private var retired = ""   // last known, so the list doesn't jump on open
+    @AppStorage("mostUsedMorePages") private var mostUsed = ""   // (#2518) last known top 4, same reason
 
     var body: some View {
         let hidden = Set(retired.split(separator: ",").map(String.init)).subtracting(["work", "labs", "settings"])
+        let top = mostUsed.split(separator: ",").compactMap { MorePage(rawValue: String($0)) }.filter { !hidden.contains($0.rawValue) }
         List(MorePage.listed.filter { !hidden.contains($0.rawValue) }, id: \.self) { p in
             NavigationLink(value: p) { Label(p.label.0, systemImage: p.label.1) }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // (#2518) the screens opened most in the last 14 days, one tap away; the full list stays below. Outside the
+            // List: several links in one list row all fire on a tap.
+            if !top.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(top, id: \.self) { p in
+                        NavigationLink(value: p) {
+                            VStack(spacing: 4) {
+                                Image(systemName: p.label.1).font(.system(size: 18))
+                                Text(p.label.0).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .padding(.vertical, 6)
+                            .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Most used: \(p.label.0)")
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(.bar)
+            }
         }
         .navigationTitle("More")
         .navigationDestination(for: MorePage.self) { $0.destination }
         .navigationDestination(for: HuntLink.self) { HuntLinkPage(link: $0) }
         .navigationDestination(for: DecisionLink.self) { DecisionView(id: $0.id, openReview: $0.review) }
         .task { await loadRetired() }
+        .task { await loadMostUsed() }
+    }
+
+    /// (#2518) app_screen_top: opens per screen over 14 days (>= 5); the first 4 that are More destinations.
+    private func loadMostUsed() async {
+        guard let d = try? await API(creds: store.creds).rpc("app_screen_top", json: ["p_days": 14]),
+              let rows = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return }
+        let byLabel = Dictionary(MorePage.allCases.filter { ![.issues, .alarms, .find, .cups].contains($0) }.map { ($0.label.0, $0) },
+                                 uniquingKeysWith: { a, _ in a })
+        let pages = rows.compactMap { ($0["screen"] as? String).flatMap { byLabel[$0] } }
+        mostUsed = pages.prefix(4).map(\.rawValue).joined(separator: ",")
     }
 
     /// the retired screens' keys only (app_retired_screens, #2323: app_labs was ~466 KB on every More open)

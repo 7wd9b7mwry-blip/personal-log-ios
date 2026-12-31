@@ -128,8 +128,10 @@ struct VentureMediaView: View {
 struct VentureWebBuild: UIViewRepresentable {
     let html: String
 
+    // One rule per scheme: WebKit's url-filter syntax has no '|' alternation, so a combined filter never compiles.
     private static let blockExternalRules = """
-    [{"trigger":{"url-filter":"^(https?|wss?)://"},"action":{"type":"block"}}]
+    [{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
+     {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}}]
     """
 
     private static let fallbackCSP =

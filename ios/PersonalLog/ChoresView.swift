@@ -883,10 +883,14 @@ struct ChoresView: View {
             .sheet(isPresented: $morningSettings) { MorningSettingsView() }
             .pushPage(item: $effectOpen) { .effect($0) }
             .task {
-                if chores.loadedAt == nil || Date().timeIntervalSince(chores.loadedAt!) > 60 { await chores.refresh() }
-                mediaToRate = await MediaToRateView.titles(store).count
-                effects = await EffectInfo.load(store, kind: "chore")
-                await NotifyBudget.shared.load(store.creds)
+                // independent calls, together (#3532): the plan, titles to rate, effect badges, the buzz budget
+                async let plan: Void = refreshIfStale()
+                async let titles = MediaToRateView.titles(store)
+                async let badges = EffectInfo.load(store, kind: "chore")
+                async let budget: Void = NotifyBudget.shared.load(store.creds)
+                mediaToRate = await titles.count
+                effects = await badges
+                _ = await (plan, budget)
             }
         }
         .pushRoutes($path)   // detail pages pushed by value (pushPage, #252)
@@ -913,6 +917,11 @@ struct ChoresView: View {
         } footer: {
             Text("A hold moves the plan after it; opening a distracting app ends it.")
         }
+    }
+
+    /// The plan, unless it loaded in the last minute.
+    private func refreshIfStale() async {
+        if chores.loadedAt == nil || Date().timeIntervalSince(chores.loadedAt!) > 60 { await chores.refresh() }
     }
 
     @ViewBuilder
@@ -1199,7 +1208,7 @@ struct ChoresView: View {
                 HStack(spacing: 6) {
                     Text(it.name).fontWeight(it.priority == "must" ? .semibold : .regular)
                     // its best option for my goal outcomes (do it, earlier, later...); tap: every option, what each helps and hurts
-                    if let e = effects[it.name], e.action != nil {
+                    if let e = effects[it.name], e.badge, e.action != nil {   // (#3130) only a lean past 0.5 sd
                         EffectBadge(info: e, showAction: true)
                             .onTapGesture { effectOpen = EffectTarget(kind: "chore", key: it.name, title: it.name) }
                     }

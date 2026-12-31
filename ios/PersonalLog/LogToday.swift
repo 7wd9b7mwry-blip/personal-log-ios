@@ -60,7 +60,9 @@ struct LogTodaySection: View {
         }
         .task { await load() }
         .task { await loadReplay() }
-        .onChange(of: store.refreshedAt) { _, _ in Task { await load(); await loadReplay() } }
+        .onChange(of: store.refreshedAt) { _, _ in
+            Task { async let a: Void = load(); async let b: Void = loadReplay(); _ = await (a, b) }   // together (#3532)
+        }
     }
 
     private func loadReplay() async {
@@ -248,15 +250,16 @@ struct LogTodaySection: View {
     }
 
     private func load() async {
+        let api = API(creds: store.creds)
+        async let curves = try? api.rpc("app_today_curves")   // asked together with app_log_today (#3532)
         do {
-            let d = try await API(creds: store.creds).rpc("app_log_today")
+            let d = try await api.rpc("app_log_today")
             data = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             error = nil
         } catch {
             self.error = APIError.describe(error)
         }
-        if let d = try? await API(creds: store.creds).rpc("app_today_curves"),
-           let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
+        if let d = await curves, let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
             levels = TodayCurves(j)
         }
     }

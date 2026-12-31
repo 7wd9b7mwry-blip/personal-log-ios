@@ -73,7 +73,9 @@ enum ToolPage {
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let version = o["version"] as? String, let html = o["html"] as? String else { return }
         try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
-        guard (try? html.write(to: file(name), atomically: true, encoding: .utf8)) != nil else { return }
+        guard let bytes = html.data(using: .utf8) else { return }
+        bytes.writeUnbacked(to: file(name))   // downloaded again (#3805)
+        guard FileManager.default.fileExists(atPath: file(name).path) else { return }
         UserDefaults.standard.set(version, forKey: key(name))
     }
 }
@@ -85,6 +87,14 @@ struct ToolWebView: UIViewRepresentable {
     let tool: String
     let creds: Credentials
     static let origin = URL(string: "https://tools.personallog.invalid/")!   // the camera needs a secure origin
+    /// (#3805) The page holds the camera and is swapped live from the database, so it may load nothing from outside:
+    /// every http(s) / ws(s) request is blocked (fetch, XHR, WebSocket, script / img src), like VentureWebBuild (#2870).
+    /// Separate rules per scheme: WebKit's url-filter syntax has no '|' alternation, so one combined filter fails to compile.
+    private static let blockExternalRules = """
+    [{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
+     {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},
+     {"trigger":{"url-filter":"^https://tools[.]personallog[.]invalid/"},"action":{"type":"ignore-previous-rules"}}]
+    """
 
     /// What claude.ai gives the page (assets + db), answered by the app: the video's parts, then its details.
     private static let bridge = """
@@ -114,7 +124,16 @@ struct ToolWebView: UIViewRepresentable {
         v.scrollView.isScrollEnabled = false
         v.isOpaque = false
         v.backgroundColor = .black
-        v.loadHTMLString(html, baseURL: Self.origin)
+        let html = html
+        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "tool-page-block-external",
+                                                                encodedContentRuleList: Self.blockExternalRules) { list, _ in
+            guard let list else {   // fail closed: never run the camera page without the outbound block
+                v.loadHTMLString("<body style=\"font-family:-apple-system;padding:24px;color:#aaa\">The tool couldn't start safely.</body>", baseURL: nil)
+                return
+            }
+            v.configuration.userContentController.add(list)
+            v.loadHTMLString(html, baseURL: Self.origin)
+        }
         return v
     }
 
@@ -170,10 +189,17 @@ final class ToolClips {
     static let shared = ToolClips()
     private var sending = false
     private let root = URL.applicationSupportDirectory.appendingPathComponent("tool_clips")
+    private var unbacked = false
 
     func part(_ id: String, _ i: Int, _ base64: String) throws {
         let dir = root.appendingPathComponent(id)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !unbacked {   // (#3805) camera videos (bystanders) stay out of iCloud / the PC's iPhone backup: the folder flag covers its contents
+            var u = root
+            var v = URLResourceValues()
+            v.isExcludedFromBackup = true
+            unbacked = (try? u.setResourceValues(v)) != nil
+        }
         try base64.write(to: dir.appendingPathComponent("\(i).part"), atomically: true, encoding: .utf8)
     }
 
@@ -204,7 +230,16 @@ final class ToolClips {
                 let body: [String: Any] = ["p_id": dir.lastPathComponent, "p_tool": o["tool"] ?? "", "p_i": i, "p_parts": n, "p_data": s,
                                            "p_mime": meta["type"] ?? NSNull(), "p_size": meta["size"] ?? NSNull(), "p_meta": meta]
                 guard let r = try? await API(creds: creds).rpc("app_tool_clip", json: body, timeout: 90, ignoreTransientTimeout: true),
-                      let a = try? JSONSerialization.jsonObject(with: r) as? [String: Any], let k = a["stored"] as? Int else { return }
+                      let a = try? JSONSerialization.jsonObject(with: r) as? [String: Any] else { return }
+                guard let k = a["stored"] as? Int else {
+                    // (#3805) the database's clip space is full: say so (app_error) instead of silently keeping them here
+                    if a["full"] as? Bool == true {
+                        let waiting = ((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).count
+                        AppErrors.shared.record("tool_clips_full", rpc: "app_tool_clip",
+                                                message: "\(o["tool"] ?? "") recordings not sent: the clip space is full (\(waiting) waiting on the phone)")
+                    }
+                    return
+                }
                 stored = k
             }
             if n > 0 && stored == n { try? fm.removeItem(at: dir) }

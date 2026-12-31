@@ -62,6 +62,7 @@ final class Store: ObservableObject {
         foodLogs = read("food_logs.json") ?? []
         foodDay = read("food_day.json")
         recent = read("recent.json") ?? []
+        excludeExistingFromBackup()
         running = config.running
         last = config.last
         applyQueue()
@@ -154,7 +155,7 @@ final class Store: ObservableObject {
     func enqueuePhoto(_ event: [String: Any]) {
         if let data = try? JSONSerialization.data(withJSONObject: event) {
             let name = String(format: "%.3f", Date().timeIntervalSince1970) + "-" + UUID().uuidString + ".json"
-            try? data.write(to: photoDir.appendingPathComponent(name), options: .atomic)
+            data.writeUnbacked(to: photoDir.appendingPathComponent(name))   // body / urine photos stay off backups (#2987)
         }
         Task { await flushPhotos() }
     }
@@ -175,7 +176,17 @@ final class Store: ObservableObject {
                 let r = try await API(creds: creds).rpc("ingest_event", json: ["events": [ev]],
                                                         ignoreTransientTimeout: true)   // #2116: kept and retried
                 let j = (try? JSONSerialization.jsonObject(with: r)) as? [String: Any] ?? [:]
-                guard j["received"] != nil else { message = "Photo not accepted: \(String(data: r, encoding: .utf8) ?? "")"; return }
+                guard j["received"] != nil else {
+                    message = "Photo not accepted: \(String(data: r, encoding: .utf8) ?? "")"
+                    // (#2987) a photo the server keeps refusing is dropped after 7 days instead of staying on the phone
+                    let taken = Double(f.lastPathComponent.prefix { $0 != "-" }).map { Date(timeIntervalSince1970: $0) }
+                    if let taken, Date().timeIntervalSince(taken) > 7 * 86400 {
+                        try? FileManager.default.removeItem(at: f)
+                        message = "Photo dropped after 7 days not accepted: \(String(data: r, encoding: .utf8) ?? "")"
+                        continue
+                    }
+                    return
+                }
                 if let rejected = j["rejected"] as? [[String: Any]], !rejected.isEmpty {   // sending again won't help
                     message = "Photo rejected: \(rejected.first?["error"] ?? "")"
                 }
@@ -256,6 +267,7 @@ final class Store: ObservableObject {
     func refresh() async {
         guard creds.isComplete else { return }
         let api = API(creds: creds)
+        async let recipeData = try? api.rpc("macrofactor_recipes")   // asked together with app_config (#3532)
         do {
             let dec = JSONDecoder()
             dec.dateDecodingStrategy = .iso8601
@@ -265,7 +277,7 @@ final class Store: ObservableObject {
                 report = (try? Data(contentsOf: dir.appendingPathComponent("report_data.json")))
                     .flatMap { try? JSONDecoder().decode(ReportData.self, from: $0) }?.pruned(hidden: config.hiddenDomains) ?? report
             }
-            if let book = try? dec.decode(RecipeBook.self, from: try await api.rpc("macrofactor_recipes")) { recipes = book }
+            if let r = await recipeData, let book = try? dec.decode(RecipeBook.self, from: r) { recipes = book }
             running = config.running
             last = config.last
             applyQueue()
@@ -1027,8 +1039,26 @@ final class Store: ObservableObject {
 
     private func write<T: Encodable>(_ file: String, _ value: T) {
         if let data = try? JSONEncoder().encode(value) {
-            try? data.write(to: dir.appendingPathComponent(file), options: .atomic)
+            data.writeUnbacked(to: dir.appendingPathComponent(file))   // all downloaded again or queues (#2987)
         }
+    }
+
+    /// (#2987) files written before every write here went through writeUnbacked (pending food logs, recent taps,
+    /// queued body / urine photos) are flagged once, so they leave iCloud and the PC's iPhone backup too.
+    private func excludeExistingFromBackup() {
+        let key = "unbackedPass2987"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        let fm = FileManager.default
+        let photos = dir.appendingPathComponent("photos", isDirectory: true)
+        let files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            + ((try? fm.contentsOfDirectory(at: photos, includingPropertiesForKeys: nil)) ?? [])
+        for f in files {
+            var u = f
+            var v = URLResourceValues()
+            v.isExcludedFromBackup = true
+            try? u.setResourceValues(v)
+        }
+        UserDefaults.standard.set(true, forKey: key)
     }
 }
 

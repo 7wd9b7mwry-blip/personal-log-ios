@@ -17,6 +17,7 @@ final class AppErrors {
     func showing(_ name: String) {
         lock.lock(); screen = name; lock.unlock()
     }
+    var currentScreen: String { lock.lock(); defer { lock.unlock() }; return screen }
 
     func record(_ kind: String, rpc: String? = nil, code: Int? = nil, message: String, screenOverride: String? = nil) {
         if rpc == "app_errors" || rpc == "app_screen_views" { return }   // the reporting itself failing: not looped

@@ -100,7 +100,12 @@ struct FoodView: View {
                 }
             }
             .refreshable { await store.refresh(); await store.flushFood(); await store.loadFoodDay(); await loadLoggedWeek() }
-            .task { await store.loadFoodDay(); effects = await EffectInfo.load(store, kind: "food"); await loadLoggedWeek() }
+            .task {   // together (#3532)
+                async let day: Void = store.loadFoodDay()
+                async let week: Void = loadLoggedWeek()
+                effects = await EffectInfo.load(store, kind: "food")
+                _ = await (day, week)
+            }
             .loadsRecentlyDeleted("recipes")
             .overlay {
                 if store.recipes.names.isEmpty {
@@ -192,7 +197,7 @@ struct FoodView: View {
             HStack {
                 Text(name).foregroundStyle(Color.primary)
                 // which way it leans for my goal outcomes, only when it leans (hold: what it helps and hurts)
-                if let e = effects[name], e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
+                if let e = effects[name], e.badge, e.leans == "helps" || e.leans == "hurts" { EffectBadge(info: e) }
                 Spacer()
                 if let h = store.recipes.recipes[name]?.health_score { HealthBadge(health: h, label: false) }
                 if store.recipes.recipes[name]?.items.contains(where: { $0.kind == "water" }) == true {

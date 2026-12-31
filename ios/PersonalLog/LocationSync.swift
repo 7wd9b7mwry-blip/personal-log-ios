@@ -1,3 +1,4 @@
+import BackgroundTasks
 import CoreLocation
 import Foundation
 import UIKit
@@ -139,9 +140,25 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
     }
 
     func flush(_ creds: Credentials) {
+        Task { await send(creds) }
+    }
+
+    /// (#2956) The retry for a send that failed: few fixes come while the phone sits still, so a failed post used to
+    /// wait for the next one (10-20 h at home). iOS wakes the app for this now and then (not before 15 min).
+    nonisolated static let retryTask = "location-flush"
+
+    private func scheduleRetry() {
+        let r = BGAppRefreshTaskRequest(identifier: Self.retryTask)
+        r.earliestBeginDate = Date().addingTimeInterval(15 * 60)
+        try? BGTaskScheduler.shared.submit(r)
+    }
+
+    /// Sends the queue in batches; awaitable for the background refresh. A failed post is tried once more a few
+    /// seconds later (most failures are a 10 s timeout or a dropped connection), then left to `retryTask`.
+    func send(_ creds: Credentials) async {
         guard !sending, !queue.isEmpty, creds.isComplete else { return }
         sending = true
-        Task {
+        do {
             let bg = BackgroundHold("PersonalLog.LocationFlush")
             defer {
                 bg.end()
@@ -149,6 +166,7 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
                 sending = false
             }
             var batches = 0
+            var retried = false
             while !queue.isEmpty && batches < 12 {
                 let batch = Array(queue.prefix(500))
                 inFlightCount = batch.count
@@ -162,7 +180,7 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
                     _ = try await API(creds: creds).rpc(
                         "ingest_location",
                         json: ["p_body": ["locations": batch], "p_token": creds.token],
-                        timeout: 10,
+                        timeout: retried ? 15 : 10,
                         screen: "Location",
                         ignoreTransientTimeout: !hasStale
                     )
@@ -175,6 +193,12 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
                     batches += 1
                 } catch {
                     status = "send failed: \(APIError.describe(error))"
+                    if !retried {
+                        retried = true
+                        try? await Task.sleep(for: .seconds(4))
+                        continue
+                    }
+                    scheduleRetry()
                     break
                 }
             }

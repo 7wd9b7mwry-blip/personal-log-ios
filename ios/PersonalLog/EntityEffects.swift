@@ -13,6 +13,9 @@ struct EffectInfo: Hashable {
     let action: String?        // chores: the best option (do it / skip it / more often / less often / earlier / later)
     let actionBenefit: Double?
     let actionConfidence: String?
+    /// (#3130) whether a list row may draw the arrow: not a kind-wide total shared by every title and >= 0.5 sd
+    /// (app_entity_badges); true when the server doesn't say. The thing's own sheet shows its lean either way.
+    let badge: Bool
 
     init(_ j: [String: Any]) {
         leans = j["leans"] as? String ?? "none"
@@ -23,6 +26,7 @@ struct EffectInfo: Hashable {
         action = j["action"] as? String
         actionBenefit = (j["action_benefit"] as? NSNumber)?.doubleValue
         actionConfidence = j["action_confidence"] as? String
+        badge = j["badge"] as? Bool ?? true
     }
 
     /// Badges of a kind (chore / food / film / game / lever), by key; empty when the call fails.

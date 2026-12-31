@@ -87,6 +87,7 @@ final class ScreenUsage {
         resume.forEach { appeared($0) }
         await flush(creds)
         await AppErrors.shared.flush(creds)   // the errors go with the screen views (#1062)
+        await RPCTiming.shared.flush(creds)   // and the phone-side call times (#3532)
     }
 
     func flush(_ creds: Credentials) async {
