@@ -43,6 +43,9 @@ struct HomeView: View {
             mapPane
             List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            HubInsightCard(report: "Room conditions", starters: ["Which room runs warmest or stuffiest at night?",
+                                                                 "How do bedroom temperature and CO2 go with my sleep?"])
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             quickSection
             TonightSection()   // a suggested movie / show / game that fits the time before wind-down (#91)
             bedSection

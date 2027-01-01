@@ -131,6 +131,9 @@ struct UrineView: View {
         List {
             if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+            HubInsightCard(report: "Medical", starters: ["Which strip pads moved lately, and what went with it?",
+                                                         "Does my home urine strip agree with the clinic's urinalysis?"])
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             Section {
                 if let d = dippedAt {
                     TimelineView(.periodic(from: d, by: 1)) { ctx in

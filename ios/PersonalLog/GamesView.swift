@@ -23,6 +23,9 @@ struct GamesView: View {
     var body: some View {
         List {
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            HubInsightCard(report: "Hobbies & free time", starters: ["Which games do I play most, and when?",
+                                                                     "How does gaming time go with my sleep and mood?"])
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             if !coop.isEmpty {
                 Section("Co-op nights") {
                     ForEach(Array(coop.prefix(3).enumerated()), id: \.offset) { _, n in CoopNightCard(night: n) {
