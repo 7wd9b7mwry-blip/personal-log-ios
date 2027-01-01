@@ -537,6 +537,7 @@ enum Units {
             return abs(v) < 5 ? String(format: "%+.2f °C", v) : String(format: "%.1f °C", v)
         case "$", "usd": return (v < 0 ? "-" : "") + "$" + String(format: "%.2f", abs(v))
         case "probability": return String(format: "%.1f%%", v * 100)
+        case "0-1": return String(format: "%.2f", v)   // a model scale (sleep pressure), bare, as report.fmt
         case _ where bare.contains(u): return String(format: "%.1f", v)   // a scale with no unit (index, a*), as report.BARE_UNITS
         case "percent", "%": return String(format: "%.1f%%", v)
         case "count", "score", "integer", "ordinal": return String(format: "%.0f", v)
@@ -574,7 +575,7 @@ enum Units {
     }
 
     /// A unit key as a label: ml_per_kg_min -> ml/kg/min, breaths_per_min -> breaths/min, finger_widths -> finger widths.
-    static let bare: Set<String> = ["index", "AQI", "index 2-6", "a*", "b*", "L*", "a* x100", "0-255", "au", "exponent",
+    static let bare: Set<String> = ["index", "AQI", "index 2-6", "a*", "b*", "L*", "a* x100", "0-255", "0-1", "au", "exponent",
                                     "log10 ratio", "ln ratio", "log10 share", "class", "flag", "on", "signals", "groups"]
 
     static func label(_ u: String) -> String {
