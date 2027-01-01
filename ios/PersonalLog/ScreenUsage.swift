@@ -95,9 +95,13 @@ final class ScreenUsage {
         guard !batch.isEmpty, !sending, creds.isComplete else { return }
         sending = true
         defer { sending = false }
-        if (try? await API(creds: creds).rpc("app_screen_views", json: ["p": ["views": batch]])) != nil {
+        do {
+            _ = try await API(creds: creds).rpc("app_screen_views", json: ["p": ["views": batch]])
             buffer = Array(buffer.dropFirst(batch.count))
-        }
+        } catch APIError.http(let code, _) where code == 400 || code == 422 {
+            // the server refused the batch's data (one bad row fails the insert): resending it would fail forever (#352)
+            buffer = Array(buffer.dropFirst(batch.count))
+        } catch {}
     }
 }
 
