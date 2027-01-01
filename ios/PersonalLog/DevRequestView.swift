@@ -340,7 +340,9 @@ struct DevRequest: Identifiable, Hashable {
             monthCap = DevRequest.num(b["month_cap_usd"])
             dayCap = DevRequest.num(b["day_cap_usd"])
             quotas = (o["quota"] as? [[String: Any]] ?? []).compactMap { AIQuota($0) }
+            let delivered = (o["plan_delivered"] as? [String: Any] ?? [:]).compactMapValues { AIQuota.delivered($0) }
             quality = (o["backend_quality"] as? [String: Any] ?? [:]).compactMapValues { AIQuota.quality($0) }
+                .merging(delivered) { q, d in d + "\n" + q }
             timeline = QuotaTimeline(o["timeline"])
             open = (o["open"] as? NSNumber)?.intValue ?? requests.filter { $0.isRequest && $0.active }.count
             error = nil
@@ -1272,6 +1274,20 @@ struct AIQuota: Identifiable {
             t += " · not reviewed"
         }
         if let fu = DevRequest.num(w["followups"]), fu > 0 { t += " · \(Int(fu)) follow-up\(fu == 1 ? "" : "s")" }
+        return t
+    }
+
+    /// #2208: "7 d: 14 finished · 2.0 h · 0% failed calls · $3.29 / finished" from one plan's app_dev_requests
+    /// plan_delivered entry (analysis.plan_delivered: what the plan delivered this week, for the which-plan-goes call)
+    static func delivered(_ v: Any) -> String? {
+        guard let w = v as? [String: Any] else { return nil }
+        let fin = DevRequest.num(w["sessions_finished"]) ?? 0, calls = DevRequest.num(w["calls"]) ?? 0
+        guard fin > 0 || calls > 0 else { return nil }
+        var t = "7 d: \(Int(fin)) finished"
+        if let s = DevRequest.num(w["sessions_shared"]), s > 0 { t += " + \(Int(s)) shared" }
+        if let h = DevRequest.num(w["session_hours"]) { t += String(format: " · %.1f h", h) }
+        if let f = DevRequest.num(w["failed_call_pct"]) { t += String(format: " · %.0f%% failed calls", f) }
+        if let u = DevRequest.num(w["usd_per_finished_session"]), fin > 0 { t += String(format: " · $%.2f / finished", u) }
         return t
     }
 
