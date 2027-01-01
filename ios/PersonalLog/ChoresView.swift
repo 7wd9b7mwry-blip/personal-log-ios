@@ -458,6 +458,10 @@ final class Chores: ObservableObject {
     private var sensorsAt: Date?
     @Published var morning = MorningSettings()
     @Published var showMorningPhotos = false   // the alarm's "Take photos" (OpenMorningPhotosIntent)
+    /// Refill the supplement box (10) / Pack supplements & travel gear (986) just marked done: Tasks asks for the pills
+    /// left in each bottle (BottleCountSheet, #3919).
+    @Published var countBottles = false
+    static let bottleCountChores: Set<Int> = [10, 986]
 
     /// The morning settings (public.app_morning), then the wake alarms rescheduled from them.
     func refreshMorning() async {
@@ -556,6 +560,9 @@ final class Chores: ObservableObject {
         if let until { body["p_until"] = Fmt.iso(until) }
         if action == "done" || action == "done_at" { UINotificationFeedbackGenerator().notificationOccurred(.success) }
         await call("app_chore_action", body)
+        if (action == "done" || action == "done_at") && Self.bottleCountChores.contains(choreId) && error == nil {
+            countBottles = true
+        }
     }
 
     /// A prediction chore's option done: recorded on its alert (which option, for the effect analysis) and the chore done.
@@ -951,6 +958,7 @@ struct ChoresView: View {
             .navigationDestination(for: Route.self) { route in LogRouteView(route: route) }
             .sheet(isPresented: $askAI) { AskAIView(kind: "chore") { await chores.refresh() } }
             .sheet(isPresented: $morningSettings) { MorningSettingsView() }
+            .sheet(isPresented: $chores.countBottles) { BottleCountSheet() }
             .pushPage(item: $effectOpen) { .effect($0) }
             .task {
                 // independent calls, together (#3532): the plan, titles to rate, effect badges, the buzz budget

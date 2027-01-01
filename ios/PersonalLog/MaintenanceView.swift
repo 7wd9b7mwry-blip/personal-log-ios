@@ -13,6 +13,7 @@ struct MaintenanceView: View {
     @State private var updated: Date?
     @State private var error: String?
     @State private var editing: Stock?
+    @State private var countBottles = false   // BottleCountSheet: per bottle (#3919)
 
     struct Stock: Identifiable {
         let key, name, unit: String
@@ -54,6 +55,7 @@ struct MaintenanceView: View {
                             ForEach(Array(untracked.enumerated()), id: \.offset) { _, x in supplementRow(x) }
                         }
                     }
+                    Button("Count pills left in each bottle") { countBottles = true }
                 } header: { Text("Supplements & medications") } footer: {
                     Text("Tap one to set how many are left; what you log comes off it. \"Reorder supplements\" goes on Tasks when one has \(Int(lowDays)) days or less.")
                 }
@@ -64,6 +66,7 @@ struct MaintenanceView: View {
             .refreshable { await load() }
             .task { await load() }
             .sheet(item: $editing) { s in StockSheet(stock: s) { await load() } }
+            .sheet(isPresented: $countBottles, onDismiss: { Task { await load() } }) { BottleCountSheet() }
         }
     }
 
@@ -185,5 +188,113 @@ private struct StockSheet: View {
         } catch {
             self.error = APIError.describe(error)
         }
+    }
+}
+
+/// Pills left in each bottle (#3919): one row per supplement product on a logged routine
+/// (public.app_supplement_product_stock), asked when the supplement box is refilled or the trip bag packed (chores 10 /
+/// 986, Chores.act) and from Maintenance. Only the rows typed in are saved (app_supplement_product_stock_set); what's
+/// logged from then on comes off each, "Reorder supplements" fires on a low bottle and the trip pack lists short ones.
+struct BottleCountSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [Bottle] = []
+    @State private var counts: [Int: Double] = [:]   // product id -> count typed (or Full) in this sheet
+    @State private var error: String?
+    @State private var loaded = false
+    @State private var saving = false
+
+    struct Bottle: Identifiable {
+        let id: Int
+        let name, event, form: String
+        let full: Double?       // per_container
+        let perDay: Double      // units a day from the last 30 days' logged events
+        let left: Double?       // count_left now (the count set less what's logged since)
+        let days: Double?
+        let setAt: Date?
+    }
+
+    private var api: API { API(creds: Store.shared.creds) }
+
+    var body: some View {
+        OwnStack {
+            Form {
+                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+                if loaded && rows.isEmpty { Text("No supplements on a logged routine.").foregroundStyle(.secondary) }
+                let events = rows.reduce(into: [String]()) { if !$0.contains($1.event) { $0.append($1.event) } }
+                ForEach(events, id: \.self) { e in
+                    Section(e.isEmpty ? "Other" : e) {
+                        ForEach(rows.filter { $0.event == e }) { b in row(b) }
+                    }
+                }
+                if !rows.isEmpty {
+                    Section {} footer: {
+                        Text("Type what's left in the bottles you looked at; blank ones stay as they are. What you log from now on comes off each, \"Reorder supplements\" goes on Tasks when one runs low, and a trip's packing list names bottles that won't last it.")
+                    }
+                }
+            }
+            .navigationTitle("Pills left in each bottle?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Skip") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { Task { await save() } }.disabled(counts.isEmpty || saving)
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func row(_ b: Bottle) -> some View {
+        let count = Binding<Double?>(get: { counts[b.id] }, set: { counts[b.id] = $0 })
+        let sub = [b.perDay > 0 ? "\(Fmt.amount(b.perDay)) \(b.form) a day" : "not taken lately",
+                   b.left.map { l in "\(Fmt.amount(l)) left" + (b.days.map { " (\(Int($0.rounded())) d)" } ?? "") },
+                   b.setAt.map { "counted \(Fmt.ago($0))" }].compactMap { $0 }
+        return HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(b.name)
+                Text(sub.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let full = b.full, counts[b.id] != full {
+                Button("Full") { counts[b.id] = full }.buttonStyle(.borderless).font(.caption)
+            }
+            TextField(b.left.map { Fmt.amount($0) } ?? "count", value: count, format: .number)
+                .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 64)
+        }
+    }
+
+    private func load() async {
+        do {
+            let data = try await api.rpc("app_supplement_product_stock")
+            let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
+            rows = list.compactMap { r in
+                guard let id = (r["product_id"] as? NSNumber)?.intValue else { return nil }
+                return Bottle(id: id, name: r["name"] as? String ?? "", event: r["with_event"] as? String ?? "",
+                              form: r["form"] as? String ?? "", full: (r["per_container"] as? NSNumber)?.doubleValue,
+                              perDay: (r["units_per_day"] as? NSNumber)?.doubleValue ?? 0,
+                              left: (r["count_left"] as? NSNumber)?.doubleValue,
+                              days: (r["days_left"] as? NSNumber)?.doubleValue,
+                              setAt: (r["set_at"] as? String).flatMap(ChoreTime.instant))
+            }
+            error = nil
+        } catch {
+            self.error = APIError.describe(error)
+        }
+        loaded = true
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        for (id, c) in counts.sorted(by: { $0.key < $1.key }) where c >= 0 {
+            do {
+                _ = try await api.rpc("app_supplement_product_stock_set", json: ["p_product_id": id, "p_count": c])
+                counts[id] = nil
+            } catch {
+                self.error = APIError.describe(error)
+                return   // the rest stay typed in: Save again
+            }
+        }
+        dismiss()
     }
 }
