@@ -229,7 +229,8 @@ struct MetricView: View {
         let kept = days.filter { isKept($0.day, span) }
         let (f, label) = Units.axis(m?.unit, values: shown.isEmpty ? [0] : shown.map(\.value), weightUnit: r.weightUnit)
         VStack(alignment: .leading, spacing: 10) {
-            if let last = kept.last ?? days.last {
+            // #2168: with a measurement break and no day on the kept side, no headline from the side that doesn't compare
+            if let last = kept.last ?? (span.from == nil && span.until == nil ? days.last : nil) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(Units.format(last.value, m?.unit, weightUnit: r.weightUnit)).font(.system(size: 24, weight: .semibold)).foregroundStyle(Theme.text)
                     Muted(text: last.day.formatted(.dateTime.month(.abbreviated).day()))
@@ -249,6 +250,8 @@ struct MetricView: View {
                     }
                 }
                 if let note = breakNote(span) { Muted(text: note) }
+            } else if !days.isEmpty, let note = breakNote(span) {
+                Muted(text: "No comparable days yet. " + note)
             } else if let error {
                 Muted(text: error)
             } else if loaded {

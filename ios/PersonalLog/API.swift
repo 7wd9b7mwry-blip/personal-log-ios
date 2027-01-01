@@ -69,7 +69,7 @@ enum APIError: LocalizedError {
         let msg = (j?["message"] as? String) ?? (j?["error"] as? String) ?? String(body.prefix(200))
         let pg = j?["code"] as? String ?? ""
         if pg == "57014" || msg.contains("statement timeout") {
-            return "The database was too slow to answer. Pull down to try again."
+            return "The database was too slow to answer. Try again in a moment."
         }
         switch code {
         case 401, 403: return "Not allowed: check the key and token in Settings."
@@ -80,12 +80,14 @@ enum APIError: LocalizedError {
     }
 
     /// Any error in words: server errors as above, network ones as the system says them ("The request timed out.").
+    /// #1331: the retry hint names no gesture: these also come from sheet saves, buttons and the watch link, not only
+    /// from pull-to-refresh lists.
     static func describe(_ error: Error) -> String {
         if let e = error as? APIError { return e.errorDescription ?? "Error" }
         if let u = error as? URLError {
             switch u.code {
-            case .notConnectedToInternet, .networkConnectionLost: return "No connection. Pull down to try again."
-            case .timedOut: return "The server took too long. Pull down to try again."
+            case .notConnectedToInternet, .networkConnectionLost: return "No connection. Try again once you're online."
+            case .timedOut: return "The server took too long. Try again in a moment."
             default: break
             }
         }

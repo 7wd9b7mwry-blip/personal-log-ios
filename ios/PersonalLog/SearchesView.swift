@@ -849,15 +849,32 @@ struct HuntView: View {
     /// ('September-October 2027'); listings without a parseable date stay.
     @State private var leaseOnly = false
     private var leaseWindow: (Date, Date)? {
-        guard let s = (search["params"] as? [String: Any])?["lease_start"] as? String,
-              let y = s.range(of: #"\b20\d\d\b"#, options: .regularExpression).flatMap({ Int(s[$0]) }) else { return nil }
-        let names = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-        let words = s.lowercased().split { !$0.isLetter }.map { String($0.prefix(3)) }
-        let ms = words.compactMap { names.firstIndex(of: $0) }.map { $0 + 1 }
+        guard let s = (search["params"] as? [String: Any])?["lease_start"] as? String else { return nil }
+        let names = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+                     "november", "december"]
+        // #2738: whole month names or their short forms only ('decide' / 'market' are no months), each with the year
+        // after it ('December 2027 - January 2028'); a month earlier than the one before it is in the next year
+        var months: [(m: Int, y: Int?)] = []
+        var lastYear: Int?
+        for w in s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init) {
+            if let y = Int(w), (2000...2099).contains(y) {
+                for i in months.indices where months[i].y == nil { months[i].y = y }
+                lastYear = y
+            } else if let i = names.firstIndex(where: { $0 == w || ($0.hasPrefix(w) && (w.count == 3 || w == "sept")) }) {
+                months.append((i, nil))
+            }
+        }
+        guard let fallback = lastYear, !months.isEmpty else { return nil }
+        var keys: [Int] = []   // months since year 0
+        for (m, y) in months {
+            var k = (y ?? fallback) * 12 + m
+            if let p = keys.last, k < p { k += 12 }
+            keys.append(k)
+        }
         let cal = Calendar.current
-        guard let lo = ms.min(), let hi = ms.max(),
-              let a = cal.date(from: DateComponents(year: y, month: lo, day: 1)),
-              let b = cal.date(from: DateComponents(year: y, month: hi + 1, day: 1)) else { return nil }
+        guard let lo = keys.min(), let hi = keys.max(),
+              let a = cal.date(from: DateComponents(year: lo / 12, month: lo % 12 + 1, day: 1)),
+              let b = cal.date(from: DateComponents(year: (hi + 1) / 12, month: (hi + 1) % 12 + 1, day: 1)) else { return nil }
         return (a, b)
     }
     private func fitsLease(_ c: [String: Any]) -> Bool {

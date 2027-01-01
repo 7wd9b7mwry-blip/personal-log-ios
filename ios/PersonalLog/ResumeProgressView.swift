@@ -21,18 +21,24 @@ struct ResumeProgress: Identifiable {
     /// The review's run-to-run spread (median sd of the total): a gain smaller than this is within the review's noise.
     let noise: Double?
     var id: String { key }
+    /// #1212: the one gain size that counts as past the noise (sinceRaise, the verdict, the bar colors): 1 point
+    /// when the versions have no review spread.
+    var threshold: Double { noise ?? 1 }
 
     init(key: String, name: String, history: [ResumeModel.Version]) {
         self.key = key; self.name = name
-        let vs = history.filter { $0.track == key && $0.review != nil && $0.at != nil }
+        let vs = history.filter { $0.track == key && $0.at != nil && ($0.review != nil || $0.accepted) }
             .sorted { ($0.at!, $0.id) < ($1.at!, $1.id) }
-        var cur: Double?, curFit: Double?, pts: [Point] = [], steps: [Step] = []
+        // base: the reviewed version the next accepted rewrite's gain is measured from
+        var cur: Double?, base: Double?, curFit: Double?, pts: [Point] = [], steps: [Step] = []
         for v in vs {
+            // #1214: an accepted rewrite without a review still changed the resume: the next gain isn't measured across it
+            guard let r = v.review else { base = nil; continue }
             if v.accepted {
-                if let c = cur { steps.append(Step(id: v.id, n: steps.count + 1, at: v.at!, gain: v.review! - c)) }
-                cur = v.review; curFit = v.fit ?? curFit
+                if let c = base { steps.append(Step(id: v.id, n: steps.count + 1, at: v.at!, gain: r - c)) }
+                cur = r; base = r; curFit = v.fit ?? curFit
             }
-            pts.append(Point(id: v.id, at: v.at!, review: v.review!, accepted: v.accepted, fit: v.fit, ats: v.ats,
+            pts.append(Point(id: v.id, at: v.at!, review: r, accepted: v.accepted, fit: v.fit, ats: v.ats,
                              current: cur, currentFit: curFit))
         }
         points = pts; self.steps = steps
@@ -49,7 +55,7 @@ struct ResumeProgress: Identifiable {
     /// below today's (small steps adding up count), or since the first version when it never was that far below.
     var sinceRaise: Int {
         guard let z = now, let first = points.firstIndex(where: { $0.accepted }) else { return tries }
-        let low = points.lastIndex { ($0.current ?? .infinity) < z - (noise ?? 0) }
+        let low = points.lastIndex { ($0.current ?? .infinity) < z - threshold }
         return tries - 1 - (low.map { $0 + 1 } ?? first)
     }
     /// The current score's change over the first and second half of the tries since the first version.
@@ -82,7 +88,7 @@ struct ResumeProgress: Identifiable {
 
     enum Verdict: String { case early = "Too early", climbing = "Still climbing", slowing = "Slowing", plateau = "Diminishing returns" }
     var verdict: Verdict {
-        let t = noise ?? 1
+        let t = threshold
         guard accepted >= 2, tries >= 4 else { return .early }
         if sinceRaise >= 4 || (recent.map { $0.tries >= 4 && $0.gain < t } ?? false) { return .plateau }
         if let h = halves, h.first > 0, h.second < h.first / 2 { return .slowing }
@@ -281,7 +287,7 @@ struct ResumeStepChart: View {
         Chart {
             ForEach(p.steps) { s in
                 BarMark(x: .value("Rewrite", "#\(s.n)"), y: .value("Gain", s.gain))
-                    .foregroundStyle(s.gain > (p.noise ?? 0) ? Theme.good : Theme.muted.opacity(0.6))
+                    .foregroundStyle(s.gain > p.threshold ? Theme.good : Theme.muted.opacity(0.6))
                     .annotation(position: s.gain >= 0 ? .top : .bottom) {
                         Text(sgn(s.gain)).font(.system(size: 9).monospacedDigit()).foregroundStyle(Theme.sub)
                     }

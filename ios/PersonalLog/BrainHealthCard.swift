@@ -118,10 +118,11 @@ struct BrainHealthCard: View {
     }
 
     /// #1140: when the model is out of its training range only the night-to-night change means anything, so lead
-    /// with the latest v2 against the mean of the first (up to 3) scored nights.
+    /// with the latest v2 against the mean of the first (up to 3) scored nights. Only when the latest night has a v2
+    /// (#1296): otherwise the lead would describe an older night than the summary under it.
     private func changeLead(_ nights: [BrainAgeNight]) -> String? {
         let v2 = nights.compactMap { $0.v2 }
-        guard v2.count >= 2, let last = v2.last else { return nil }
+        guard nights.last?.v2 != nil, v2.count >= 2, let last = v2.last else { return nil }
         let first = Array(v2.prefix(min(3, v2.count - 1)))
         let base = first.reduce(0, +) / Double(first.count)
         return "Change vs your first \(first.count) night\(first.count == 1 ? "" : "s"): \(yrs(last - base))"

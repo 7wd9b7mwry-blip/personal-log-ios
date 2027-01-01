@@ -97,6 +97,7 @@ final class ResumeModel: ObservableObject {
     @Published var ideaCounts: [String: Int] = [:]   // exact per status from app_resume (12-18: the board stuck at 1000)
     @Published var tracks: [Track] = []
     @Published var error: String?
+    @Published var ideasError: String?   // the Ideas board's own load (loadIdeas)
     @Published var loaded = false
 
     static let dimNames = [("technical", "Technical"), ("impact", "Impact"), ("ownership", "Ownership"),
@@ -250,9 +251,16 @@ final class ResumeModel: ObservableObject {
     /// The Ideas board's ideas with their comments (app_resume_ideas, ~2.3 MB): only when the board opens, not on every
     /// Resume open (#2323); the Resume screen shows ideaCounts.
     func loadIdeas(_ creds: Credentials) async {
-        guard creds.isComplete,
-              let d = try? await API(creds: creds).rpc("app_resume_ideas"),
-              let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
+        guard creds.isComplete else { return }
+        let o: [String: Any]
+        do {   // #2389: a failed load says so on the board instead of showing it empty
+            let d = try await API(creds: creds).rpc("app_resume_ideas")
+            o = (try JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
+            ideasError = nil
+        } catch {
+            ideasError = "Couldn't load the ideas: " + APIError.describe(error)
+            return
+        }
         ideas = (o["ideas"] as? [[String: Any]] ?? []).compactMap {
             guard let id = Self.num($0["id"]), let t = $0["title"] as? String else { return nil }
             return Idea(id: Int(id), kind: $0["kind"] as? String ?? "idea", title: t, body: $0["body"] as? String,
@@ -840,6 +848,7 @@ struct ResumeIdeasPage: View {
         let comments = mode == "comments" ? commentRows : []
         List {
             Section {
+                if let e = model.ideasError { Text(e).font(.footnote).foregroundStyle(.red) }
                 Picker("Show", selection: $mode) {
                     Text("Ideas").tag("ideas")
                     Text("Comments").tag("comments")
