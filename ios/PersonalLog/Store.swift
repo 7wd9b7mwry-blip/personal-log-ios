@@ -33,6 +33,7 @@ final class Store: ObservableObject {
     @Published var openDecision: DecisionLink?     // personallog://decision/<id>/review (the review-day push): RootView opens it
     @Published var openPage: PageLink?             // personallog://tab/<name>, more/<page>, work/<id> (a push): RootView opens it
     @Published var openWorkKey: String?            // personallog://work/<id>: Work sessions pushes that request's page
+    @Published var openVentureLine: Int?           // personallog://more/ventures/<line id> (a venture push, #2774): VentureView pushes it
     private var reportId: Int?
     private var catalogAt: Date?   // when app_catalog was last loaded (loadCatalog)
     private var reportFetching = false
@@ -1009,7 +1010,11 @@ final class Store: ObservableObject {
                 openPage = PageLink(tab: i, more: nil)
             }
         case "more":   // personallog://more/<MorePage raw value>, e.g. more/integrations
-            if let p = MorePage(rawValue: url.pathComponents.dropFirst().first ?? "") { openPage = PageLink(tab: 4, more: p) }
+            if let p = MorePage(rawValue: url.pathComponents.dropFirst().first ?? "") {
+                // more/ventures/<line id>: Venture ideas, then that idea (#2774)
+                if p == .ventures, let id = url.pathComponents.dropFirst(2).first.flatMap({ Int($0) }) { openVentureLine = id }
+                openPage = PageLink(tab: 4, more: p)
+            }
         case "work":   // personallog://work/<dev_request id>: More > Work sessions > the request
             if let id = url.pathComponents.compactMap({ Int($0) }).first {
                 openWorkKey = "request-\(id)"

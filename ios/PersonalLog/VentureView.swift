@@ -82,6 +82,9 @@ struct VentureView: View {
     @State private var data: [String: Any] = [:]
     @State private var stage = "all"
     @State private var error: String?
+    @StateObject private var callout = VentureCalloutModel()
+    @State private var opened: Int?        // a line opened from the card or a push (personallog://more/ventures/<id>)
+    @State private var showNiche = false
 
     private var lines: [[String: Any]] { data["lines"] as? [[String: Any]] ?? [] }
     private var search: [String: Any] { data["search"] as? [String: Any] ?? [:] }
@@ -91,6 +94,7 @@ struct VentureView: View {
         List {
             Section { summaryCard }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            VentureCalloutSection(model: callout, opened: $opened)
             Section {
                 NavigationLink { RobloxGamesView() } label: {
                     Label("Roblox games: progress and screenshots", systemImage: "gamecontroller")
@@ -148,30 +152,74 @@ struct VentureView: View {
             } footer: {
                 Text("Agents never post, email or sign up anywhere: every outward step waits here for your Approve, one at a time.")
             }
-            Section {
-                Picker("Stage", selection: $stage) {
-                    Text("All stages").tag("all")
-                    ForEach(Ven.stages, id: \.self) { s in
-                        Text("\(Ven.stageLabel(s)) (\(Hunt.int(stages[s]) ?? 0))").tag(s)
-                    }
-                }
-                .pickerStyle(.menu)
-                if lines.isEmpty {
-                    Text(stage == "all" ? "No ideas yet: the venture scout shifts file them (13:00 and 01:00)." : "None at this stage.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                    NavigationLink { VentureLineView(id: Hunt.int(l["id"]) ?? 0) } label: { VentureLineRow(l: l) }
-                }
-            } header: { Text("Ideas") } footer: {
-                Text("Ranked by the current version's score on the criteria (Opus with web search, sources cited). An adapted version replaces it only when it scores higher or you make it current.")
-            }
+            ideasSections
         }
         .navigationTitle(search["name"] as? String ?? "Venture ideas")
+        .navigationDestination(item: $opened) { VentureLineView(id: $0) }
         .task { await load() }
         .refreshable { await load() }
         .onChange(of: stage) { Task { await load() } }
+        .onAppear { takeLink() }
+        .onChange(of: store.openVentureLine) { _, _ in takeLink() }
         .trackScreen("Venture ideas")
+    }
+
+    /// The lines: gem / promising first, then the rest by stage and score, niche and parked ones folded away (#2774).
+    @ViewBuilder private var ideasSections: some View {
+        // #2774: gem / promising lines (the strict gem review) first, niche and parked ones folded away
+        let worth = lines.filter { ["gem", "promising"].contains(gemVerdict($0)) }
+        if stage == "all", !worth.isEmpty {
+            Section {
+                ForEach(Array(worth.enumerated()), id: \.offset) { _, l in
+                    NavigationLink { VentureLineView(id: Hunt.int(l["id"]) ?? 0) } label: { VentureLineRow(l: l, gem: gem(l)) }
+                }
+            } header: { Text("Worth a look") } footer: {
+                Text("Lines whose working prototype passed the gem review (Opus with web search): real payers and cited demand.")
+            }
+        }
+        Section {
+            Picker("Stage", selection: $stage) {
+                Text("All stages").tag("all")
+                ForEach(Ven.stages, id: \.self) { s in
+                    Text("\(Ven.stageLabel(s)) (\(Hunt.int(stages[s]) ?? 0))").tag(s)
+                }
+            }
+            .pickerStyle(.menu)
+            if lines.isEmpty {
+                Text(stage == "all" ? "No ideas yet: the venture scout shifts file them (13:00 and 01:00)." : "None at this stage.")
+                    .foregroundStyle(.secondary)
+            }
+            let main = stage == "all" ? lines.filter { !isNiche($0) && !["gem", "promising"].contains(gemVerdict($0)) } : lines
+            ForEach(Array(main.enumerated()), id: \.offset) { _, l in
+                NavigationLink { VentureLineView(id: Hunt.int(l["id"]) ?? 0) } label: { VentureLineRow(l: l, gem: gem(l)) }
+            }
+            let niche = stage == "all" ? lines.filter { isNiche($0) && !["gem", "promising"].contains(gemVerdict($0)) } : []
+            if !niche.isEmpty {
+                DisclosureGroup("Niche / parked (\(niche.count))", isExpanded: $showNiche) {
+                    ForEach(Array(niche.enumerated()), id: \.offset) { _, l in
+                        NavigationLink { VentureLineView(id: Hunt.int(l["id"]) ?? 0) } label: { VentureLineRow(l: l, gem: gem(l)) }
+                    }
+                }
+            }
+        } header: { Text("Ideas") } footer: {
+            Text("Ranked by the current version's score on the criteria (Opus with web search, sources cited). An adapted version replaces it only when it scores higher or you make it current.")
+        }
+    }
+
+    private func gem(_ l: [String: Any]) -> [String: Any]? { callout.verdict(Hunt.int(l["id"])) }
+    private func gemVerdict(_ l: [String: Any]) -> String? {
+        guard let g = gem(l), (g["choice"] as? String) != "pass" else { return nil }
+        return g["verdict"] as? String
+    }
+    /// Folded under "Niche / parked": the gem review said niche, or the line is paused / dropped.
+    private func isNiche(_ l: [String: Any]) -> Bool {
+        gemVerdict(l) == "niche" || ["paused", "dropped"].contains(l["stage"] as? String ?? "")
+    }
+
+    private func takeLink() {
+        guard let id = store.openVentureLine else { return }
+        store.openVentureLine = nil
+        opened = id
     }
 
     private var summaryCard: some View {
@@ -198,6 +246,7 @@ struct VentureView: View {
     }
 
     private func load() async {
+        await callout.load(store.creds)
         do {
             data = try await Ven.call("app_venture", stage == "all" ? [:] : ["stage": stage], store.creds) as? [String: Any] ?? [:]
             error = nil
@@ -207,6 +256,7 @@ struct VentureView: View {
 
 struct VentureLineRow: View {
     let l: [String: Any]
+    var gem: [String: Any]? = nil   // the gem review's verdict (app_venture_callout.verdicts, #2774)
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -215,6 +265,9 @@ struct VentureLineRow: View {
             }
             HStack(spacing: 6) {
                 VentureStageBadge(stage: l["stage"] as? String ?? "idea")
+                if let v = gem?["verdict"] as? String {
+                    Text(Ven.verdictLabel(v).0).font(.caption2.bold()).foregroundStyle(Ven.verdictLabel(v).1)
+                }
                 if (l["excluded"] as? Bool) == true { Text("fails a must-have").font(.caption2.bold()).foregroundStyle(.red) }
                 if let st = Hunt.int(l["steer"]), st != 0 {
                     Image(systemName: st > 0 ? "hand.thumbsup.fill" : "hand.thumbsdown.fill").font(.caption2)
@@ -280,6 +333,7 @@ struct VentureLineView: View {
                     if let r = line["fork_reason"] as? String { Text(r).font(.caption).foregroundStyle(.secondary) }
                 }
             }
+            if let g = d["gem"] as? [String: Any] { gemSection(g) }
             VentureMediaSection(items: d["media"] as? [[String: Any]] ?? [], stage: line["stage"] as? String ?? "idea")
             VentureBlockersSection(items: d["blockers"] as? [[String: Any]] ?? []) { await load() }
             Section("The idea") {
@@ -382,6 +436,45 @@ struct VentureLineView: View {
         let headline = (d["verdict"] as? String) ?? (scores.isEmpty ? nil : "Scored \(Int((Hunt.num(score["total"]) ?? 0).rounded())) on the criteria")
         return AISummaryCard(headline: headline, notes: notes,
                              status: headline == nil ? .working("Being scored (Opus with web search)") : .ready)
+    }
+
+    /// The strict gem review of a working prototype (#2774): verdict, reason, then the answers with their sources.
+    private func gemSection(_ g: [String: Any]) -> some View {
+        let (label, color) = Ven.verdictLabel(g["verdict"] as? String ?? "niche")
+        let parts = [("payers", "First 90 days: who pays, how they're reached"), ("demand", "Evidence of demand"),
+                     ("audience", "Audience size"), ("user_todo", "Your part")]
+        let src = Ven.urls(g["sources"])
+        return Section {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(label).font(.subheadline.bold()).foregroundStyle(color)
+                Text(g["reason"] as? String ?? "").font(.callout)
+            }
+            ForEach(parts.indices, id: \.self) { i in
+                let part = parts[i]
+                if let v = g[part.0] as? String {
+                    DisclosureGroup {
+                        Text(v).font(.callout).textSelection(.enabled)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(part.1).font(.subheadline.bold())
+                            Text(v).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                }
+            }
+            if !src.isEmpty {
+                DisclosureGroup("Sources (\(src.count))") {
+                    ForEach(src, id: \.self) { u in
+                        if let url = URL(string: u) { Link(Hunt.host(u), destination: url).font(.caption) }
+                    }
+                }
+            }
+            if (g["choice"] as? String) == "pass" {
+                Text("You passed on it: no more alerts.").font(.caption).foregroundStyle(.secondary)
+            }
+        } header: { Text("Gem review") } footer: {
+            Text("Opus with web search, once the prototype works; again when it changes, at most weekly. Most lines land niche.")
+        }
     }
 
     private func steerButton(_ v: Int, _ icon: String) -> some View {

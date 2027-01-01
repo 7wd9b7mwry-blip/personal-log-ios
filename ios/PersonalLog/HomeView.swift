@@ -18,6 +18,8 @@ struct HomeView: View {
     @State private var brightness: [String: Double] = [:]
     @State private var bigMap = false
     @StateObject private var mapFeed = MapFeed()
+    @StateObject private var venture = VentureCalloutModel()   // "A venture is ready for you" + what waits on you (#2774)
+    @State private var ventureOpen: Int?
     @State private var allLights: Double = 80
     @State private var allBlinds: Double = 100
     // the nightly profile's levels as last set here (the integration doesn't report them back)
@@ -46,6 +48,7 @@ struct HomeView: View {
             HubInsightCard(report: "Room conditions", starters: ["Which room runs warmest or stuffiest at night?",
                                                                  "How do bedroom temperature and CO2 go with my sleep?"])
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            VentureCalloutSection(model: venture, opened: $ventureOpen)
             quickSection
             TonightSection()   // a suggested movie / show / game that fits the time before wind-down (#91)
             bedSection
@@ -62,7 +65,9 @@ struct HomeView: View {
                 NavigationLink(value: EntityRoute.alarms) { Label("Alarms", systemImage: "alarm") }
             }
         }
-        .refreshable { await load(map: false); await loadMap(plan: true) }
+        .navigationDestination(item: $ventureOpen) { VentureLineView(id: $0) }
+        .refreshable { await load(map: false); await loadMap(plan: true); await venture.load(store.creds) }
+        .task { await venture.load(store.creds) }
         .task {
             await load(map: false)
             await loadMap(plan: true)
