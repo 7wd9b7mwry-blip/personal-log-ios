@@ -169,7 +169,7 @@ struct TonightSleepSection: View {
 
     /// "11:30 PM" -> 1410, "2:33 AM" -> 1593: minutes from noon's day start, so after-midnight beds sort after evening ones
     static func nightMinutes(_ s: String) -> Int? {
-        let p = s.split(whereSeparator: { $0 == ":" || $0 == " " })
+        let p = s.split(whereSeparator: { $0 == ":" || $0.isWhitespace })   // #4554: U+202F before AM/PM too
         guard p.count == 3, let h = Int(p[0]), let m = Int(p[1]) else { return nil }
         let h24 = h % 12 + (p[2].uppercased() == "PM" ? 12 : 0)
         return h24 * 60 + m + (h24 < 12 ? 24 * 60 : 0)

@@ -316,8 +316,18 @@ enum MT {
 
     static func strings(_ v: Any?) -> [String] { v as? [String] ?? [] }
 
+    /// #1955: one copy for the Games tab and the timeline, re-read after an hour (the history moves daily).
+    @MainActor private static var whoSkillCache: (at: Date, line: String)?
+
     /// #842: latest leave-one-signal-out agreement for media_who when n >= 30, from app_model_skill_history.
-    static func whoSkillLine(_ creds: Credentials) async -> String? {
+    @MainActor static func whoSkillLine(_ creds: Credentials) async -> String? {
+        if let c = whoSkillCache, Date().timeIntervalSince(c.at) < 3600 { return c.line }
+        let line = await readWhoSkillLine(creds)
+        if let line { whoSkillCache = (Date(), line) }
+        return line
+    }
+
+    private static func readWhoSkillLine(_ creds: Credentials) async -> String? {
         guard creds.isComplete,
               let d = try? await API(creds: creds).rpc("app_model_skill_history", json: ["p_model": "media_who", "p_days": 30]),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],

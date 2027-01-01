@@ -98,7 +98,11 @@ struct IntegrationsView: View {
 
     /// "Silent HA devices: 2" when non-retired silent devices exist (#461)
     private var silentDevicesLabel: String {
-        silentActiveCount == 0 ? "Silent HA devices" : "Silent HA devices: \(silentActiveCount)"
+        switch silentActiveCount {
+        case 0: return "Silent HA devices"
+        case ..<0: return "Silent HA devices (couldn't count)"
+        default: return "Silent HA devices: \(silentActiveCount)"
+        }
     }
 
     private func row(_ i: Item) -> some View {
@@ -135,10 +139,12 @@ struct IntegrationsView: View {
             coverage = ((j["coverage"] as? [String: Any])?["sources"] as? [[String: Any]] ?? []).map(CoverageSource.init)
             checked = date(j["checked"]) ?? Date()
             error = nil
-            if let hd = try? await API(creds: store.creds).rpc("app_ha_devices"),
-               let hj = try? JSONSerialization.jsonObject(with: hd) as? [String: Any],
-               let devs = hj["devices"] as? [[String: Any]] {
-                silentActiveCount = devs.filter { ($0["retired"] as? Bool) != true }.count
+            // #1954: the same decoder as SilentDevicesView; a failed count shows on the row, not a silent 0
+            do {
+                silentActiveCount = try SilentDevicesView.decode(try await API(creds: store.creds).rpc("app_ha_devices"))
+                    .devices?.filter { !$0.retired }.count ?? 0
+            } catch {
+                silentActiveCount = -1
             }
         } catch {
             self.error = "Couldn't load: \(APIError.describe(error))"
@@ -506,7 +512,7 @@ struct SilentDevicesView: View {
         var id: String { device }
     }
 
-    private struct Payload: Decodable {
+    struct Payload: Decodable {
         let devices: [Device]?
         let ignore: [String]?
         let checked_at: String?
@@ -617,8 +623,10 @@ struct SilentDevicesView: View {
         return dt.formatted(date: .abbreviated, time: .shortened)
     }
 
+    static func decode(_ d: Data) throws -> Payload { try JSONDecoder().decode(Payload.self, from: d) }
+
     private func apply(_ d: Data) throws {
-        let p = try JSONDecoder().decode(Payload.self, from: d)
+        let p = try Self.decode(d)
         devices = p.devices ?? []
         ignore = p.ignore ?? []
         checkedAt = p.checked_at

@@ -224,7 +224,7 @@ enum TextMessageLog {
         guard !t.isEmpty else { return "Nothing to save" }   // a photo-only message has no text
         pending.append(["sender": s, "text": t, "time": ISO8601DateFormatter().string(from: Date())])
         do {
-            guard let stored = try await flush() else { return "Queued: goes with the send under way" + lostNote() }
+            guard let stored = try await flush() else { return "Queued: goes right after the send under way" + lostNote() }
             return (stored > 0 ? "Saved" : "Already saved") + lostNote()
         } catch is URLError {
             return "Queued (\(pending.count)): sends when the phone is back online" + lostNote()
@@ -232,30 +232,45 @@ enum TextMessageLog {
     }
 
     /// Sends every waiting text in one call; they stay queued when it fails (a week at most). When the server refuses
-    /// the batch, they go one at a time so one bad text can't hold the rest (#4745). Returns how many were new, nil
-    /// when nothing was sent (none waiting, or a send already under way).
+    /// the batch, they go one at a time so one bad text can't hold the rest (#4745). Texts queued during a send go in
+    /// another round right after it (#4746). Returns how many were new, nil when nothing was sent (none waiting, or a
+    /// send already under way).
     @discardableResult
     static func flush() async throws -> Int? {
         let week = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-7 * 86400))
         let queued = pending
         pending = queued.filter { ($0["time"] ?? "") > week }.map { $0.mapValues(clean) }
         lost += queued.count - pending.count
-        let batch = pending
-        guard !batch.isEmpty, !sending else { return nil }
+        guard !pending.isEmpty, !sending else { return nil }
         let creds = Store.shared.creds
         guard creds.isComplete else { throw APIError.notConfigured }
         sending = true
         defer { sending = false }
         let api = API(creds: creds)
+        var n = 0
+        for _ in 0..<5 {   // each round sends or drops its whole batch (or throws); only texts added meanwhile remain
+            let batch = pending
+            if batch.isEmpty { break }
+            n += try await send(batch, api)
+        }
+        return n
+    }
+
+    private static func send(_ batch: [[String: String]], _ api: API) async throws -> Int {
         func stored(_ data: Data) -> Int {
             let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             return (r?["stored"] as? NSNumber)?.intValue ?? 0
         }
         do {
             let data = try await api.rpc("ingest_message", json: ["messages": batch])
-            pending.removeAll { batch.contains($0) }   // texts added meanwhile stay for the next send
+            pending.removeAll { batch.contains($0) }   // texts added meanwhile stay for the next round
             return stored(data)
-        } catch APIError.http(let code, _) where batch.count > 1 && refused(code) {
+        } catch APIError.http(let code, _) where refused(code) {
+            if batch.count == 1 {   // #4761: a lone refused text is dropped and counted, not retried for a week
+                lost += 1
+                pending.removeAll { $0 == batch[0] }
+                return 0
+            }
             var n = 0
             for m in batch {   // a network / login error stops here and keeps the rest queued
                 do {

@@ -117,7 +117,7 @@ struct VentureView: View {
                         Spacer()
                         let n = Hunt.int(data["blockers_user"]) ?? 0, all = Hunt.int(data["blockers_open"]) ?? 0
                         let parked = Hunt.int(data["blockers_user_parked"]) ?? 0
-                        if n > 0 && parked > 0 {
+                        if parked > 0 {   // #2243: parked ones show with none active too, as the approvals row
                             Text("+\(parked) parked").font(.caption).foregroundStyle(.secondary)
                         }
                         if n > 0 {

@@ -41,8 +41,9 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     /// #4741: the watch gets its own narrow token (public.app_watch_client_token: only the RPCs the watch calls), not
-    /// the main one. Cached in the Keychain for the watch's own asks; an HTTP error (old server, revoked) drops the
-    /// cache so the main token goes instead, a network error keeps the last one. The watch never loses its uploads.
+    /// the main one. Cached in the Keychain for the watch's own asks; only a definite refusal (#4764: 404 = old server
+    /// without the function, 401 / 403 = refused) drops the cache so the main token goes instead. A 5xx, 429 or
+    /// network error keeps the last one, so one server hiccup doesn't hand the watch the main token.
     private func refreshWatchToken() async {
         guard creds.isComplete else { return }
         do {
@@ -50,13 +51,20 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
             let t = (try? JSONSerialization.jsonObject(with: d, options: .fragmentsAllowed)) as? String ?? ""
             Keychain.set("watch_token", t)
         } catch {
-            if case APIError.http = error { Keychain.set("watch_token", "") }
+            if case let APIError.http(code, _) = error, [401, 403, 404].contains(code) { Keychain.set("watch_token", "") }
         }
     }
 
-    /// what the watch gets as "token": the narrow one when the phone has it, else the main one
+    /// #4765: set when the watch reports its narrow token refused (401 / 403 on its own calls); the main token goes
+    /// for a day, then the narrow one is tried again
+    nonisolated private static let refusedKey = "watchTokenRefusedAt"
+
+    /// what the watch gets as "token": the narrow one when the phone has it and the watch hasn't had it refused in the
+    /// last day, else the main one
     nonisolated private static func watchToken(_ c: Credentials) -> String {
         let t = Keychain.get("watch_token") ?? ""
+        let refused = UserDefaults.standard.object(forKey: refusedKey) as? Date
+        if let r = refused, Date().timeIntervalSince(r) < 86_400 { return c.token }
         return t.isEmpty ? c.token : t
     }
 
@@ -83,8 +91,10 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    /// the watch asks for the settings when it's open without them
+    /// the watch asks for the settings when it's open without them, or (reason "denied", #4765) when the server refused
+    /// its token: then the main one, so its queued uploads go
     nonisolated func session(_ s: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        if message["reason"] as? String == "denied" { UserDefaults.standard.set(Date(), forKey: Self.refusedKey) }
         let c = Credentials.load()
         replyHandler(message["want"] as? String == "settings" && c.isComplete ? ["url": c.url, "key": c.key, "token": Self.watchToken(c)] : [:])
         Task { @MainActor in self.watchSettings = "asked for by the watch" }

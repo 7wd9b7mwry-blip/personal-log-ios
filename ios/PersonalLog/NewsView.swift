@@ -131,8 +131,12 @@ struct DailyOverview: View {
 @MainActor func logNewsView(_ store: Store, _ page: String) async {
     let day = Calendar.current.startOfDay(for: Date())
     guard newsViewLogged[page] != day else { return }
-    newsViewLogged[page] = day
-    _ = try? await API(creds: store.creds).rpc("app_news_open", json: ["p_page": page, "p_title": "", "p_action": "view"])
+    newsViewLogged[page] = day   // set before the call so a second appearance meanwhile doesn't log twice
+    do {
+        _ = try await API(creds: store.creds).rpc("app_news_open", json: ["p_page": page, "p_title": "", "p_action": "view"])
+    } catch {
+        newsViewLogged[page] = nil   // #4682: a failed log retries on the next appearance
+    }
 }
 
 struct NewsView: View {
@@ -263,8 +267,12 @@ struct NewsItemRow: View {
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled, !Self.viewed.contains(key) else { return }
             Self.viewed.insert(key)
-            _ = try? await API(creds: store.creds).rpc("app_news_open", json: [
-                "p_page": page, "p_title": x.title, "p_label": x.label, "p_key": key, "p_action": "item_view"])
+            do {
+                _ = try await API(creds: store.creds).rpc("app_news_open", json: [
+                    "p_page": page, "p_title": x.title, "p_label": x.label, "p_key": key, "p_action": "item_view"])
+            } catch {
+                Self.viewed.remove(key)   // #4682: a failed log retries the next time the story dwells on screen
+            }
         }
     }
 

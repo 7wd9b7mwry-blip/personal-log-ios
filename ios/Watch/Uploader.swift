@@ -167,6 +167,13 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
                     break
                 }
             }
+            // #2054: a backlog past the cap goes on in the next pass (after `sending` clears) instead of the next trigger
+            if batches >= 5 && !(records.isEmpty && minutes.isEmpty && foodLogs.isEmpty) {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    self?.flush()
+                }
+            }
         }
     }
 
@@ -236,8 +243,25 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 || code == 403 { tokenRefused() }
         guard (200..<300).contains(code) else { throw HTTPError(code: code, body: String(data: data, encoding: .utf8) ?? "") }
         return data
+    }
+
+    private var refusedAsked: Date?
+
+    /// #4765: the server refused the token (the narrow watch token revoked, or a call it may not make): ask the phone,
+    /// at most every 10 min, which answers with the main token; queued uploads stay queued and go with the flush take()
+    /// starts.
+    private func tokenRefused() {
+        guard refusedAsked.map({ Date().timeIntervalSince($0) > 600 }) ?? true, WCSession.isSupported(),
+              WCSession.default.activationState == .activated, WCSession.default.isReachable else { return }
+        refusedAsked = Date()
+        WCSession.default.sendMessage(["want": "settings", "reason": "denied"], replyHandler: { r in
+            Task { @MainActor in self.take(r) }
+        }, errorHandler: { e in
+            Task { @MainActor in self.pollError = "phone: \(e.localizedDescription)" }
+        })
     }
 
     // MARK: food list

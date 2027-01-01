@@ -202,6 +202,14 @@ final class LocationSync: NSObject, ObservableObject, CLLocationManagerDelegate 
                     break
                 }
             }
+            // #2054: a backlog past the cap goes on in the next pass instead of waiting for a location event
+            if batches >= 12 && !queue.isEmpty {
+                scheduleRetry()
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    await self?.send(creds)
+                }
+            }
         }
     }
 

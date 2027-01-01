@@ -26,9 +26,14 @@ struct HomeView: View {
     @AppStorage("bedProfileLate") private var lateLevel = 0.0
 
     // the Eight Sleep side's entities are found by suffix: their ids carry the owner's name, which stays out of the
-    // public repo (#2599)
+    // public repo (#2599). #4359: one side for every control, picked the same way each render (a Dictionary has no
+    // order): the side whose bed_temperature sorts first, so a partner's side never mixes in
     private func eight(_ suffix: String) -> String {
-        entities.keys.first { $0.hasPrefix("sensor.") && $0.hasSuffix("_eight_sleep_side_" + suffix) } ?? "sensor.eight_sleep_side_" + suffix
+        let tail = "_eight_sleep_side_"
+        let side = entities.keys.filter { $0.hasPrefix("sensor.") && $0.hasSuffix(tail + "bed_temperature") }.min()
+        // #4767: a found side keeps its own key even when that entity is missing; only no side at all scans
+        if let side { return String(side.dropLast("bed_temperature".count)) + suffix }
+        return entities.keys.filter { $0.hasPrefix("sensor.") && $0.hasSuffix(tail + suffix) }.min() ?? "sensor.eight_sleep_side_" + suffix
     }
     private var bed: String { eight("bed_temperature") }
 

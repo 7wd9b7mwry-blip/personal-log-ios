@@ -927,7 +927,7 @@ struct CVScorecardSection: View {
     }
 
     @ViewBuilder private func orthoRow(_ o: [String: Any]) -> some View {
-        let dAwake = num(o["mean_delta_vs_pre_awake"]), pct30 = num(o["pct_delta_ge_30"])
+        let dAwake = num(o["mean_delta_vs_pre_awake"]), pct30 = num(o["pct_delta_vs_pre_awake_ge_30"] ?? o["pct_delta_ge_30"])
         let detail = orthoDetailLine(o)
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {

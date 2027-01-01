@@ -128,7 +128,7 @@ struct SupplementProductsView: View {
             }
             if let plan, let sum = plan["summary"] as? [String: Any], let h = sum["headline"] as? String {
                 Section {   // #1503: the balanced day/night stack with only the top adds/drops applied
-                    NavigationLink { RecommendedStackView(plan: plan) } label: {
+                    NavigationLink { RecommendedStackView(plan: plan, onMove: { await load() }) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Label("Recommended stack", systemImage: "scale.3d").font(.headline)
@@ -882,6 +882,7 @@ struct SupplementStackAuditView: View {
 struct RecommendedStackView: View {
     @EnvironmentObject var store: Store
     let plan: [String: Any]
+    var onMove: () async -> Void = {}   // #4294: the products list reloads after a move (its counts were stale)
     @State private var applied = Set<Int>()
     @State private var error: String?
 
@@ -1058,6 +1059,7 @@ struct RecommendedStackView: View {
             _ = try await SupplementProducts.save(["id": id, "with": to], store.creds)
             applied.insert(id)
             error = nil
+            await onMove()
         } catch {
             self.error = APIError.describe(error)
         }

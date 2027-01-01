@@ -244,6 +244,7 @@ struct ChargeMealsSection: View {
     @State private var skipped: [String: Set<String>] = [:]   // payee -> usual items unticked
     @State private var busy: String?
     @State private var message: String?
+    @State private var loadError: String?
 
     struct ChargeMeal: Decodable, Identifiable {
         let payee: String
@@ -263,9 +264,11 @@ struct ChargeMealsSection: View {
 
     var body: some View {
         Group {
-            if !charges.isEmpty {
+            // #4614: a failed load and the last log's confirmation show even with no charge left
+            if !charges.isEmpty || message != nil || loadError != nil {
                 Section {
                     ForEach(charges) { c in chargeRows(c) }
+                    if let loadError { Text(loadError).font(.caption).foregroundStyle(.secondary) }
                 } header: {
                     Text("On the card, not logged")
                 } footer: {
@@ -329,10 +332,15 @@ struct ChargeMealsSection: View {
     }
 
     private func load() async {
-        guard store.creds.isComplete,
-              let d = try? await API(creds: store.creds).rpc("app_charge_meals"),
-              let rows = try? JSONDecoder().decode([ChargeMeal].self, from: d) else { return }
-        charges = rows
+        guard store.creds.isComplete else { return }
+        do {
+            let d = try await API(creds: store.creds).rpc("app_charge_meals")
+            charges = try JSONDecoder().decode([ChargeMeal].self, from: d)
+            loadError = nil
+        } catch {
+            if Task.isCancelled { return }
+            loadError = "Couldn't load today's card charges: " + APIError.describe(error)
+        }
     }
 
     private func log(_ c: ChargeMeal, _ items: [String]?) async {
