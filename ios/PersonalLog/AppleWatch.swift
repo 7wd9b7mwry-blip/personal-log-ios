@@ -55,7 +55,8 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    /// #4765: set when the watch reports its narrow token refused (401 / 403 on its own calls); the main token goes
+    /// #4765: set when the watch reports its narrow token refused (401 / 403 on its own calls; since #4774 not for a
+    /// 42501 'may not call X', which the watch logs as 'token_scope' and keeps the narrow token); the main token goes
     /// for a day, then the narrow one is tried again
     nonisolated private static let refusedKey = "watchTokenRefusedAt"
 

@@ -243,20 +243,36 @@ final class Uploader: NSObject, ObservableObject, WCSessionDelegate {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 401 || code == 403 { tokenRefused() }
-        guard (200..<300).contains(code) else { throw HTTPError(code: code, body: String(data: data, encoding: .utf8) ?? "") }
+        guard (200..<300).contains(code) else {
+            let e = HTTPError(code: code, body: String(data: data, encoding: .utf8) ?? "")
+            if code == 401 || code == 403 { tokenRefused(rpc: name, e) }
+            throw e
+        }
         return data
     }
 
     private var refusedAsked: Date?
+    private var scopeLogged: [String: Date] = [:]
 
-    /// #4765: the server refused the token (the narrow watch token revoked, or a call it may not make): ask the phone,
-    /// at most every 10 min, which answers with the main token; queued uploads stay queued and go with the flush take()
-    /// starts.
-    private func tokenRefused() {
+    /// #4765: the server refused the token: ask the phone, at most every 10 min, which answers with the main token;
+    /// queued uploads stay queued and go with the flush take() starts. #4774: only when the token itself is refused
+    /// (routine.token_client's 28000 'unauthorized', or no PostgREST body); a 42501 'token for watch may not call X' is
+    /// a gap in app_watch_client_token's allowlist: the narrow token stays and the gap is logged ('token_scope', once an
+    /// hour per RPC). Every main-token ask is logged too ('token_fallback').
+    private func tokenRefused(rpc: String, _ e: HTTPError) {
+        let pg = e.json?["code"] as? String
+        if pg == "42501" {
+            if scopeLogged[rpc].map({ Date().timeIntervalSince($0) > 3600 }) ?? true {
+                scopeLogged[rpc] = Date()
+                Monitor.shared.log("token_scope", ["rpc": rpc, "code": e.code,
+                                                   "message": String(((e.json?["message"] as? String) ?? "").prefix(200))])
+            }
+            return
+        }
         guard refusedAsked.map({ Date().timeIntervalSince($0) > 600 }) ?? true, WCSession.isSupported(),
               WCSession.default.activationState == .activated, WCSession.default.isReachable else { return }
         refusedAsked = Date()
+        Monitor.shared.log("token_fallback", ["rpc": rpc, "code": e.code, "pg_code": pg ?? ""])
         WCSession.default.sendMessage(["want": "settings", "reason": "denied"], replyHandler: { r in
             Task { @MainActor in self.take(r) }
         }, errorHandler: { e in

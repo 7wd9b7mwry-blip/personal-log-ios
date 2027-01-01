@@ -311,14 +311,17 @@ struct TrainingOverloadSection: View {
                         }
                     }
                 }
-                if let spend = TrainingView.num(trainerROI["spend_180d"]), spend > 0 {
-                    let sess = (trainerROI["sessions_180d"] as? NSNumber)?.intValue ?? 0
-                    let perSess = TrainingView.num(trainerROI["cost_per_session_180d"])
-                    let perSet = TrainingView.num(trainerROI["cost_per_set_180d"])
+                if let spend180 = TrainingView.num(trainerROI["spend_180d"]), spend180 > 0 {
+                    // spend, sessions and cost over the same logged window (#1817: 180 d spend over logged sessions)
+                    let spend = TrainingView.num(trainerROI["spend_aligned"]) ?? spend180
+                    let since = trainerROI["aligned_window_start"] as? String
+                    let sess = ((trainerROI["sessions_aligned"] ?? trainerROI["sessions_180d"]) as? NSNumber)?.intValue ?? 0
+                    let perSess = TrainingView.num(trainerROI["cost_per_session_aligned"] ?? trainerROI["cost_per_session_180d"])
+                    let perSet = TrainingView.num(trainerROI["cost_per_set_aligned"] ?? trainerROI["cost_per_set_180d"])
                     let trPct = TrainingView.num(trainerROI["trainer_only_mean_e1rm_pct"])
                     let soloPct = TrainingView.num(trainerROI["solo_only_mean_e1rm_pct"])
                     let agenda = trainerROI["bring_to_trainer"] as? [String] ?? []
-                    DisclosureGroup("YMCA trainer brief (\(sess) sess / 180 d)") {
+                    DisclosureGroup("YMCA trainer brief (\(sess) sess " + (since.map { "since \($0))" } ?? "/ 180 d)")) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("$\(Int(spend.rounded())) over \(sess) sessions"
                                  + (perSess.map { " ($\(Int($0.rounded()))/sess" } ?? "")
