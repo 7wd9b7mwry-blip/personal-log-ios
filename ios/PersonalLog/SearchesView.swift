@@ -80,8 +80,10 @@ enum Hunt {
         return s.flatMap { num($0["score"]) }
     }
     /// The criterion's rubric gives 30 for 'shipping unclear'; 60+ needs a stated date, stock + US shipping or pickup.
+    static let inTimeScore = 60.0   // #2449: one cutoff for the label, the filter and the counts
+    static func inTime(_ c: [String: Any]) -> Bool { (arrival(c) ?? 0) >= inTimeScore }
     static func arrivalLabel(_ v: Double) -> (String, Color) {
-        v >= 80 ? ("arrives in time", .green) : v >= 60 ? ("likely in time", .teal)
+        v >= 80 ? ("arrives in time", .green) : v >= inTimeScore ? ("likely in time", .teal)
             : v >= 30 ? ("delivery unclear", .orange) : ("likely too late", .red)
     }
 }
@@ -368,8 +370,9 @@ struct HuntCategoryView: View {
     }
     private var openAll: [[String: Any]] { shown.filter { !($0["completed_at"] is String) } }
     /// #2194: searches that have run and still hold no candidate (the 30+ supplement searches) fold away.
+    /// #2448: app_hunts always sends both counts; a missing one means not empty rather than folding the search away.
     private static func isEmpty(_ s: [String: Any]) -> Bool {
-        (Hunt.int(s["candidates"]) ?? 0) == 0 && (Hunt.int(s["proposed"]) ?? 0) == 0 && s["last_run_at"] is String
+        Hunt.int(s["candidates"]) == 0 && Hunt.int(s["proposed"]) == 0 && s["last_run_at"] is String
     }
     private var openSearches: [[String: Any]] { openAll.filter { !Self.isEmpty($0) } }
     private var emptySearches: [[String: Any]] { openAll.filter { Self.isEmpty($0) } }
@@ -885,7 +888,7 @@ struct HuntView: View {
         return d >= w.0 && d < w.1
     }
     private var candidates: [[String: Any]] {
-        var cs = inTimeOnly ? allCandidates.filter { (Hunt.arrival($0) ?? 0) >= 60 } : allCandidates
+        var cs = inTimeOnly ? allCandidates.filter(Hunt.inTime) : allCandidates
         if leaseOnly { cs = cs.filter(fitsLease) }
         return cs
     }
@@ -984,7 +987,7 @@ struct HuntView: View {
                                     ("cheap", "Cheapest good enough"), ("shortlist", "Shortlist"),
                                     ("dismissed", "Dismissed (\(Hunt.int(data["dismissed"]) ?? 0))")])
                 if hasArrival {
-                    Toggle("Only what arrives in time (\(allCandidates.filter { (Hunt.arrival($0) ?? 0) >= 60 }.count))", isOn: $inTimeOnly)
+                    Toggle("Only what arrives in time (\(allCandidates.filter(Hunt.inTime).count))", isOn: $inTimeOnly)
                 }
                 if leaseWindow != nil, let ls = (search["params"] as? [String: Any])?["lease_start"] as? String {
                     Toggle("Hide listings free outside \(ls) (\(allCandidates.filter { !fitsLease($0) }.count))", isOn: $leaseOnly)
@@ -1275,7 +1278,7 @@ struct HuntView: View {
             } else {
                 Text("No current price").font(.caption).foregroundStyle(.secondary)
             }
-            let inTime = g.members.filter { (Hunt.arrival($0) ?? 0) >= 60 }.count
+            let inTime = g.members.filter(Hunt.inTime).count
             Text("\(g.members.count) product\(g.members.count == 1 ? "" : "s")"
                  + (hasArrival && !inTimeOnly ? " · \(inTime) likely in time" : ""))
                 .font(.caption2).foregroundStyle(.secondary)

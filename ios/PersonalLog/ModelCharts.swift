@@ -83,6 +83,33 @@ struct BandPoint: Identifiable {
 
 // MARK: - Today's curves
 
+/// #1759: one evening-caffeine rule for the food sheet's guard and the caffeine card: 3:30 PM to 4 AM is evening; what's
+/// left at bed decays at the drug's half-life to tonight's predicted bedtime (11:30 PM without one).
+enum EveningCaffeine {
+    static let cutoffText = "3:30 PM"
+
+    static func isEvening(_ at: Date) -> Bool {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: at)
+        let h = c.hour ?? 0, m = c.minute ?? 0
+        return h > 15 || (h == 15 && m >= 30) || h < 4
+    }
+
+    /// `bed` counts only when it's later the same night (a backdated log keeps the 11:30 PM default).
+    static func hoursToBed(from at: Date, bed: Date?) -> Double {
+        if let bed, bed > at, bed.timeIntervalSince(at) < 20 * 3600 { return bed.timeIntervalSince(at) / 3600 }
+        let cal = Calendar.current
+        if cal.component(.hour, from: at) < 4 { return 0 }
+        var comps = cal.dateComponents([.year, .month, .day], from: at)
+        comps.hour = 23; comps.minute = 30
+        let b = cal.date(from: comps) ?? at.addingTimeInterval(4 * 3600)
+        return max(0, b.timeIntervalSince(at) / 3600)
+    }
+
+    static func left(_ mg: Double, hours: Double, halfLife: Double) -> Double {
+        mg * pow(0.5, hours / (halfLife > 0 ? halfLife : 5))
+    }
+}
+
 /// public.app_today_curves: every 15 min from today 5 AM to 8 AM tomorrow.
 struct TodayCurves {
     struct Drug: Identifiable {
@@ -384,24 +411,13 @@ struct MedsCurveCard: View {
     /// #1720: Live bedtime caffeine cutoff + evening Zero-Coke (+34 mg) what-if using the 5 h half-life curve.
     @ViewBuilder
     private func caffeineSwapNote(_ caff: TodayCurves.Drug) -> some View {
-        let halfLife = caff.halfLife > 0 ? caff.halfLife : 5.0
         let cutoff = caff.threshold ?? 50.0
-        let cal = Calendar.current
-        let hour = cal.component(.hour, from: d.now)
-        let minute = cal.component(.minute, from: d.now)
-        let hoursToBed: Double = {
-            if let b = d.bed, b > d.now { return b.timeIntervalSince(d.now) / 3600 }
-            if hour < 4 { return 0 }
-            var comps = cal.dateComponents([.year, .month, .day], from: d.now)
-            comps.hour = 23; comps.minute = 30
-            let b = cal.date(from: comps) ?? d.now.addingTimeInterval(4 * 3600)
-            return max(0, b.timeIntervalSince(d.now) / 3600)
-        }()
-        let projectedAtBed = caff.atBed ?? ((caff.now ?? 0) * pow(0.5, hoursToBed / halfLife))
-        let cokeAddAtBed = 34.0 * pow(0.5, hoursToBed / halfLife)
+        let hoursToBed = EveningCaffeine.hoursToBed(from: d.now, bed: d.bed)
+        let projectedAtBed = caff.atBed ?? EveningCaffeine.left(caff.now ?? 0, hours: hoursToBed, halfLife: caff.halfLife)
+        let cokeAddAtBed = EveningCaffeine.left(34, hours: hoursToBed, halfLife: caff.halfLife)
         let afterCoke = projectedAtBed + cokeAddAtBed
-        let pastCutoffHour = hour > 15 || (hour == 15 && minute >= 30) || hour < 4
-        let warn = projectedAtBed >= cutoff || afterCoke >= cutoff || pastCutoffHour
+        // #1759: the heading's colour follows its own words; the Coke what-if line warns for itself
+        let warn = projectedAtBed >= cutoff
 
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -416,9 +432,9 @@ struct MedsCurveCard: View {
             if hoursToBed <= 10 {
                 Text("Evening swap: +1 Coke Zero now (34 mg) adds ~\(Int(cokeAddAtBed.rounded())) mg at bed (→ ~\(Int(afterCoke.rounded())) mg). Caffeine-Free Coke Zero or water adds 0 mg.")
                     .font(.system(size: 11))
-                    .foregroundStyle(Theme.muted)
+                    .foregroundStyle(afterCoke >= cutoff ? Color.orange : Theme.muted)
             } else {
-                Text("Pre-cutoff window: 4:00 PM is the evening caffeine cutoff (~34 mg Coke Zero after 4 PM still carries ~12–24 mg at bedtime).")
+                Text("Pre-cutoff window: \(EveningCaffeine.cutoffText) is the evening caffeine cutoff (~34 mg Coke Zero after it still carries ~12–24 mg at bedtime).")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.muted)
             }

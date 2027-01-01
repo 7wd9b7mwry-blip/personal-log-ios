@@ -304,7 +304,7 @@ final class Store: ObservableObject {
             let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
             reportError = nil
             guard let id = (r["id"] as? NSNumber)?.intValue else { return }
-            if id != reportId { series = [:]; catalogAt = nil }   // a new report: series and the catalog reload
+            if id != reportId { series = [:]; seriesBreaks = [:]; catalogAt = nil }   // a new report: series (+ their breaks, #2169) and the catalog reload
             reportDate = r["report_date"] as? String
             if let d = r["data"] as? [String: Any], let raw = try? JSONSerialization.data(withJSONObject: d) {
                 report = try JSONDecoder().decode(ReportData.self, from: raw).pruned(hidden: config.hiddenDomains)

@@ -377,6 +377,7 @@ struct RecipeSheet: View {
     var startServings = 1.0
     @State private var activeName = ""
     @State private var servings = 1.0
+    @State private var curves: TodayCurves?   // tonight's bedtime + caffeine cutoff for the evening guard (#1759)
 
     private var currentName: String { activeName.isEmpty ? name : activeName }
 
@@ -411,6 +412,12 @@ struct RecipeSheet: View {
                 activeName = name
                 servings = startServings
             }
+            .task {
+                guard curves == nil, store.recipeCaffeineMg(name, servings: 1) > 0,
+                      let d = try? await API(creds: store.creds).rpc("app_today_curves"),
+                      let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
+                curves = TodayCurves(j)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -429,26 +436,21 @@ struct RecipeSheet: View {
     private var caffeineGuardSection: some View {
         let mg = store.recipeCaffeineMg(currentName, servings: servings)
         let at = store.backdate ?? Date()
-        let cal = Calendar.current
-        let hour = cal.component(.hour, from: at)
-        let minute = cal.component(.minute, from: at)
-        let isEvening = hour > 15 || (hour == 15 && minute >= 30) || hour < 4
-        if mg >= 15, isEvening {
-            let hToBed: Double = {
-                if hour < 4 { return 0 }
-                var comps = cal.dateComponents([.year, .month, .day], from: at)
-                comps.hour = 23; comps.minute = 30
-                let b = cal.date(from: comps) ?? at.addingTimeInterval(4 * 3600)
-                return max(0, b.timeIntervalSince(at) / 3600)
-            }()
-            let remAtBed = mg * pow(0.5, hToBed / 5.0)
+        if mg >= 15, EveningCaffeine.isEvening(at) {
+            // #1759: the caffeine card's rule: tonight's bed + cutoff + half-life when loaded, 11:30 PM / 50 mg / 5 h before
+            let caff = curves?.meds.first { $0.key == "caffeine" }
+            let halfLife = caff.flatMap { $0.halfLife > 0 ? $0.halfLife : nil } ?? 5
+            let cutoff = caff?.threshold ?? 50
+            let bed = store.backdate == nil ? curves?.bed : nil
+            let remAtBed = EveningCaffeine.left(mg, hours: EveningCaffeine.hoursToBed(from: at, bed: bed), halfLife: halfLife)
+            let bedText = bed.map { $0.formatted(date: .omitted, time: .shortened) } ?? "11:30 PM"
             let swap = store.caffeineFreeSwap(for: currentName)
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Evening caffeine: +\(Int(mg.rounded())) mg", systemImage: "moon.zzz.fill")
                         .font(.subheadline.bold())
                         .foregroundStyle(.orange)
-                    Text("Leaves ~\(Int(remAtBed.rounded())) mg active at ~11:30 PM (5 h half-life; your sleep cutoff is 50 mg at bed).")
+                    Text("Leaves ~\(Int(remAtBed.rounded())) mg active at ~\(bedText) (\(Fmt.num(halfLife)) h half-life; your sleep cutoff is \(Int(cutoff)) mg at bed).")
                         .font(.caption).foregroundStyle(.secondary)
                     if let swap {
                         Button {

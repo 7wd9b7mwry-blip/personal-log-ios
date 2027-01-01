@@ -76,13 +76,13 @@ struct LastNightData {
         return a + " asleep · target " + Fmt.num(targetH) + " h"
     }
 
-    /// "In bed 2:09 AM · asleep 2:22 AM · up 10:34 AM"
     /// "1:06 AM – 5:46 AM (4 h 40 m)"
     var maskText: String? {
         guard let m = mask, let on = Self.clock(m["on"]), let off = Self.clock(m["off"]) else { return nil }
         return on + " – " + off + (Self.hm(Self.number(m["minutes"])).map { " (" + $0 + ")" } ?? "")
     }
 
+    /// "In bed 2:09 AM · asleep 2:22 AM · up 10:34 AM"
     var times: String? {
         let parts = [("In bed", morning["in_bed"]), ("asleep", morning["fell_asleep"]), ("up", morning["up"])]
             .compactMap { label, v in Self.clock(v).map { label + " " + $0 } }
