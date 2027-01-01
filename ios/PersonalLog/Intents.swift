@@ -179,21 +179,53 @@ struct SaveTextMessageIntent: AppIntent {
 }
 
 /// The ingest_message call behind SaveTextMessageIntent and the Settings test button (#1506).
+/// #4316: each text is kept on the phone (with the time it arrived) until the server has it, so a text received while
+/// offline goes with the next one or when the app comes to the front instead of being lost with the failed run.
+/// Re-sending is safe: ingest_message skips a sender + text + minute it already has.
 @MainActor
 enum TextMessageLog {
+    private static let key = "textMessageQueue"
+    private static var sending = false
+    private static var pending: [[String: String]] {
+        get { UserDefaults.standard.array(forKey: key) as? [[String: String]] ?? [] }
+        set { UserDefaults.standard.set(Array(newValue.suffix(500)), forKey: key) }
+    }
+
+    struct MissingSender: LocalizedError {
+        var errorDescription: String? { "The automation passed no sender: set Sender to the message's Sender." }
+    }
+
     @discardableResult
     static func save(sender: String, text: String) async throws -> String {
         let s = sender.trimmingCharacters(in: .whitespacesAndNewlines)
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty, !t.isEmpty else { return "Nothing to save" }
+        guard !s.isEmpty else { throw MissingSender() }   // #4315: a mis-set automation shows, not a silent skip
+        guard !t.isEmpty else { return "Nothing to save" }   // a photo-only message has no text
+        pending.append(["sender": s, "text": t, "time": ISO8601DateFormatter().string(from: Date())])
+        do {
+            guard let stored = try await flush() else { return "Queued: goes with the send under way" }
+            return stored > 0 ? "Saved" : "Already saved"
+        } catch is URLError {
+            return "Queued (\(pending.count)): sends when the phone is back online"
+        }
+    }
+
+    /// Sends every waiting text in one call; they stay queued when it fails (a week at most). Returns how many were
+    /// new, nil when nothing was sent (none waiting, or a send already under way).
+    @discardableResult
+    static func flush() async throws -> Int? {
+        let week = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-7 * 86400))
+        pending = pending.filter { ($0["time"] ?? "") > week }
+        let batch = pending
+        guard !batch.isEmpty, !sending else { return nil }
         let creds = Store.shared.creds
         guard creds.isComplete else { throw APIError.notConfigured }
-        let data = try await API(creds: creds).rpc("ingest_message", json: [
-            "sender": s, "text": t, "time": ISO8601DateFormatter().string(from: Date()),
-        ])
+        sending = true
+        defer { sending = false }
+        let data = try await API(creds: creds).rpc("ingest_message", json: ["messages": batch])
+        pending.removeAll { batch.contains($0) }   // texts added meanwhile stay for the next send
         let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let stored = (r?["stored"] as? NSNumber)?.intValue ?? 0
-        return stored > 0 ? "Saved" : "Already saved"
+        return (r?["stored"] as? NSNumber)?.intValue ?? 0
     }
 }
 

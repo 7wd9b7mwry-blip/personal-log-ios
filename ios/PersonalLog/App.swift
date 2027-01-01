@@ -47,6 +47,7 @@ struct PersonalLogApp: App {
                 Task { await HeadMotion.shared.resume(store.creds) }   // Labs: AirPods head tilt, only while open
                 Task { await store.refresh(); await store.flush(); await store.flushPhotos(); await BMWalkStop.shared.check(store) }
                 Task { await ScreenUsage.shared.foreground(store.creds) }   // screen opens for usage tracking (#109)
+                Task { _ = try? await TextMessageLog.flush() }   // texts saved while offline (#4316)
                 Task {   // the Tasks tab's plan and goal progress (water, calories): not last night's when reopened
                     let c = Chores.shared
                     if c.loadedAt == nil || Date().timeIntervalSince(c.loadedAt!) > 60 { await c.refresh() }
