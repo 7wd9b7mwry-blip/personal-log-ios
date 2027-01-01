@@ -194,17 +194,20 @@ struct TrainingMuscleSection: View {
         } header: {
             Text("Muscles")
         } footer: {
-            if !model.muscles.isEmpty {
-                Text("From your logged hard sets (secondary muscles count half)"
-                     + (model.withCardio ? " and cardio (Labs: walks, runs, rides add fatigue to the muscles they use)" : "")
-                     + ". Fatigue decays over ~36 h for small muscles, 48 h for large ones; ready below 2 set-equivalents. "
-                     + "Weekly target 10-20 hard sets. Tap a group to open it and highlight it on the map."
-                     // #2501: muscle_load_check.confirmed 'no' = on your lifts the model did worse than no model
-                     + (model.check["confirmed"] as? String == "no"
-                        ? " Checked against your lifts, the fatigue model hasn't told how your next session goes, so the ready times are research defaults."
-                        : ""))
-            }
+            if !model.muscles.isEmpty { Text(footer) }
         }
+    }
+
+    private var footer: String {
+        var t = "From your logged hard sets (secondary muscles count half)"
+        if model.withCardio { t += " and cardio (Labs: walks, runs, rides add fatigue to the muscles they use)" }
+        t += ". Fatigue decays over ~36 h for small muscles, 48 h for large ones; ready below 2 set-equivalents. "
+        t += "Weekly target 10-20 hard sets. Tap a group to open it and highlight it on the map."
+        // #2501: muscle_load_check.confirmed 'no' = on your lifts the model did worse than no model
+        if model.check["confirmed"] as? String == "no" {
+            t += " Checked against your lifts, the fatigue model hasn't told how your next session goes, so the ready times are research defaults."
+        }
+        return t
     }
 }
 
