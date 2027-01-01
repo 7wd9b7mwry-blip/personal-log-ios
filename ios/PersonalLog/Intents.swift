@@ -191,41 +191,82 @@ enum TextMessageLog {
         set { UserDefaults.standard.set(Array(newValue.suffix(500)), forKey: key) }
     }
 
+    /// #4745: texts dropped unsent (a week old, or refused by the server on their own), told once in the next result.
+    private static var lost: Int {
+        get { UserDefaults.standard.integer(forKey: "textMessageLost") }
+        set { UserDefaults.standard.set(newValue, forKey: "textMessageLost") }
+    }
+
     struct MissingSender: LocalizedError {
         var errorDescription: String? { "The automation passed no sender: set Sender to the message's Sender." }
     }
 
+    /// A NUL makes a JSON body the database can't parse (#4745: it failed every send queued behind it).
+    private static func clean(_ s: String) -> String {
+        s.replacingOccurrences(of: "\u{0}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A 4xx about the request itself, not the login / rate limit (those keep the texts queued).
+    private static func refused(_ code: Int) -> Bool { (400..<500).contains(code) && ![401, 403, 408, 429].contains(code) }
+
+    private static func lostNote() -> String {
+        let n = lost
+        guard n > 0 else { return "" }
+        lost = 0
+        return " (\(n) older text\(n == 1 ? "" : "s") dropped unsent)"
+    }
+
     @discardableResult
     static func save(sender: String, text: String) async throws -> String {
-        let s = sender.trimmingCharacters(in: .whitespacesAndNewlines)
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = clean(sender)
+        let t = clean(text)
         guard !s.isEmpty else { throw MissingSender() }   // #4315: a mis-set automation shows, not a silent skip
         guard !t.isEmpty else { return "Nothing to save" }   // a photo-only message has no text
         pending.append(["sender": s, "text": t, "time": ISO8601DateFormatter().string(from: Date())])
         do {
-            guard let stored = try await flush() else { return "Queued: goes with the send under way" }
-            return stored > 0 ? "Saved" : "Already saved"
+            guard let stored = try await flush() else { return "Queued: goes with the send under way" + lostNote() }
+            return (stored > 0 ? "Saved" : "Already saved") + lostNote()
         } catch is URLError {
-            return "Queued (\(pending.count)): sends when the phone is back online"
+            return "Queued (\(pending.count)): sends when the phone is back online" + lostNote()
         }
     }
 
-    /// Sends every waiting text in one call; they stay queued when it fails (a week at most). Returns how many were
-    /// new, nil when nothing was sent (none waiting, or a send already under way).
+    /// Sends every waiting text in one call; they stay queued when it fails (a week at most). When the server refuses
+    /// the batch, they go one at a time so one bad text can't hold the rest (#4745). Returns how many were new, nil
+    /// when nothing was sent (none waiting, or a send already under way).
     @discardableResult
     static func flush() async throws -> Int? {
         let week = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-7 * 86400))
-        pending = pending.filter { ($0["time"] ?? "") > week }
+        let queued = pending
+        pending = queued.filter { ($0["time"] ?? "") > week }.map { $0.mapValues(clean) }
+        lost += queued.count - pending.count
         let batch = pending
         guard !batch.isEmpty, !sending else { return nil }
         let creds = Store.shared.creds
         guard creds.isComplete else { throw APIError.notConfigured }
         sending = true
         defer { sending = false }
-        let data = try await API(creds: creds).rpc("ingest_message", json: ["messages": batch])
-        pending.removeAll { batch.contains($0) }   // texts added meanwhile stay for the next send
-        let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        return (r?["stored"] as? NSNumber)?.intValue ?? 0
+        let api = API(creds: creds)
+        func stored(_ data: Data) -> Int {
+            let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            return (r?["stored"] as? NSNumber)?.intValue ?? 0
+        }
+        do {
+            let data = try await api.rpc("ingest_message", json: ["messages": batch])
+            pending.removeAll { batch.contains($0) }   // texts added meanwhile stay for the next send
+            return stored(data)
+        } catch APIError.http(let code, _) where batch.count > 1 && refused(code) {
+            var n = 0
+            for m in batch {   // a network / login error stops here and keeps the rest queued
+                do {
+                    n += stored(try await api.rpc("ingest_message", json: ["messages": [m]]))
+                } catch APIError.http(let code, _) where refused(code) {
+                    lost += 1
+                }
+                pending.removeAll { $0 == m }
+            }
+            return n
+        }
     }
 }
 

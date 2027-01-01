@@ -33,8 +33,31 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
     /// On every foreground: settings to the watch, new ECGs to the database.
     func sync(_ c: Credentials) {
         creds = c
-        pushCredentials()
-        Task { await importECGs() }
+        Task {
+            await refreshWatchToken()
+            pushCredentials()
+            await importECGs()
+        }
+    }
+
+    /// #4741: the watch gets its own narrow token (public.app_watch_client_token: only the RPCs the watch calls), not
+    /// the main one. Cached in the Keychain for the watch's own asks; an HTTP error (old server, revoked) drops the
+    /// cache so the main token goes instead, a network error keeps the last one. The watch never loses its uploads.
+    private func refreshWatchToken() async {
+        guard creds.isComplete else { return }
+        do {
+            let d = try await API(creds: creds).rpc("app_watch_client_token", timeout: 15)
+            let t = (try? JSONSerialization.jsonObject(with: d, options: .fragmentsAllowed)) as? String ?? ""
+            Keychain.set("watch_token", t)
+        } catch {
+            if case APIError.http = error { Keychain.set("watch_token", "") }
+        }
+    }
+
+    /// what the watch gets as "token": the narrow one when the phone has it, else the main one
+    nonisolated private static func watchToken(_ c: Credentials) -> String {
+        let t = Keychain.get("watch_token") ?? ""
+        return t.isEmpty ? c.token : t
     }
 
     private func pushCredentials() {
@@ -46,7 +69,7 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
         // three ways, since the context alone never reached the watch (2026-11-30: its Upload row still asked for the
         // settings): the latest context, a queued user info (delivered even if the watch app isn't running) and, when
         // the watch app is open, a direct message
-        let c: [String: Any] = ["url": creds.url, "key": creds.key, "token": creds.token]
+        let c: [String: Any] = ["url": creds.url, "key": creds.key, "token": Self.watchToken(creds)]
         do {
             try s.updateApplicationContext(c)
             watchSettings = "sent"
@@ -63,7 +86,7 @@ final class AppleWatch: NSObject, ObservableObject, WCSessionDelegate {
     /// the watch asks for the settings when it's open without them
     nonisolated func session(_ s: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
         let c = Credentials.load()
-        replyHandler(message["want"] as? String == "settings" && c.isComplete ? ["url": c.url, "key": c.key, "token": c.token] : [:])
+        replyHandler(message["want"] as? String == "settings" && c.isComplete ? ["url": c.url, "key": c.key, "token": Self.watchToken(c)] : [:])
         Task { @MainActor in self.watchSettings = "asked for by the watch" }
     }
 

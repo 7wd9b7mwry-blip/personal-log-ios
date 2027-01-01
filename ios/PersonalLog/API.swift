@@ -18,6 +18,7 @@ struct Credentials: Equatable {
         Keychain.set("url", url.trimmingCharacters(in: .whitespacesAndNewlines))
         Keychain.set("key", key.trimmingCharacters(in: .whitespacesAndNewlines))
         Keychain.set("token", token.trimmingCharacters(in: .whitespacesAndNewlines))
+        Keychain.set("watch_token", "")   // #4741: minted under the old login; the next watch sync fetches it again
     }
 }
 

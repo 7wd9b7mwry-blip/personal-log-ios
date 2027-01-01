@@ -21,6 +21,10 @@ struct Feature: Codable, Hashable, Identifiable {
     var comment_count: Int?  // analysis.item_comment (CommentsView.swift)
     var details_cut: Bool?   // the list's details are cut to 240 characters (app_ideas_list); IdeaView loads the full row
     var lane: String?        // build | polish (analysis.idea_lane, app_ideas_list): polish rows wait behind one row (#3585)
+    var payoff: String?      // how the payoff is measured (the value gate's line)
+    var payoff_due: String?  // done + 7 d (analysis.payoff_due); a date, kept as text
+    var payoff_result: String?   // met | missed | partial | unmeasurable (analysis.payoff_record, #2523)
+    var payoff_note: String?     // the numbers behind it
     @LossyOptionalArray var history: [Event]? = nil   // added / status / effort changes, oldest first
 
     struct Event: Codable, Hashable { var at: String?; var change: String?; var note: String? }
@@ -302,6 +306,23 @@ struct IdeaView: View {
                 Card(title: "About it", intro: "Its #rank is its place among all open ideas and issues, re-ranked by an AI every day.") {
                     if !f.closed, let p = f.priority {
                         CardRow { Muted(text: "Priority \(p)" + (f.rank.map { " · #\($0)" } ?? "") + (f.priority_reason.map { ": \($0)" } ?? "")) }
+                    }
+                    // #2523: did the built idea's payoff land? (measured a week after done by the ideas shifts)
+                    if let r = f.payoff_result, !r.isEmpty {
+                        CardRow {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Pill(text: "Payoff " + r, kind: r == "met" ? .good : r == "unmeasurable" ? .info : .warn)
+                                if let n = f.payoff_note, !n.isEmpty {
+                                    Text(n).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                                }
+                            }
+                        }
+                    } else if let p = f.payoff, !p.isEmpty {
+                        CardRow {
+                            Muted(text: (f.status == "done" ? "Payoff not checked yet" + (f.payoff_due.map { " (due \($0.prefix(10)))" } ?? "")
+                                                            : "Payoff") + ": " + p)
+                        }
                     }
                     CardRow { PickerRow(label: "How sure", selection: bind("confidence", f.confidence),
                                         options: Feature.confidences.map { ($0, Feature.label($0)) }) }
