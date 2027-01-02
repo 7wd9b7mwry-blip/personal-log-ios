@@ -1,11 +1,138 @@
+import Network
 import SwiftUI
 import UIKit
+
+/// Coordinates Home polling so periodic ticks, pull-to-refresh, foreground wakes and post-control refreshes never
+/// overlap, back off exponentially on connection failures, stop when backgrounded, and wake within <1 s when
+/// NWPathMonitor reports restored connectivity (#4890).
+@MainActor
+private final class HomePollCoordinator: ObservableObject {
+    private var stateTask: Task<Bool, Never>?
+    private var mapTask: Task<Void, Never>?
+    private var mapTaskHasPlan = false
+    private var sleepTask: Task<Void, Never>?
+    private var postControlTask: Task<Void, Never>?
+    private var monitor: NWPathMonitor?
+    private let monitorQueue = DispatchQueue(label: "personallog.home.path")
+    private var lastSatisfied = true
+    private(set) var failures = 0
+
+    static func pollDelay(failures: Int) -> Double {
+        guard failures > 0 else { return 5.0 }
+        return min(30.0, 5.0 * pow(2.0, Double(min(failures, 3))))
+    }
+
+    static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    static func rpcBounded(_ creds: Credentials, _ name: String, json: [String: Any],
+                           timeout: TimeInterval = 10, ignoreTransient: Bool) async throws -> Data {
+        try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask {
+                try await API(creds: creds).rpc(name, json: json, timeout: timeout,
+                                                screen: "Home", ignoreTransientTimeout: ignoreTransient)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout + 2))
+                throw URLError(.timedOut)
+            }
+            guard let first = try await group.next() else { throw URLError(.timedOut) }
+            group.cancelAll()
+            return first
+        }
+    }
+
+    func startMonitoring() {
+        guard monitor == nil else { return }
+        let m = NWPathMonitor()
+        m.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let restored = satisfied && (!self.lastSatisfied || self.failures > 0)
+                self.lastSatisfied = satisfied
+                if restored {
+                    self.failures = 0
+                    self.sleepTask?.cancel()
+                }
+            }
+        }
+        monitor = m
+        m.start(queue: monitorQueue)
+    }
+
+    func stopAll() {
+        monitor?.cancel()
+        monitor = nil
+        sleepTask?.cancel()
+        sleepTask = nil
+        postControlTask?.cancel()
+        postControlTask = nil
+        stateTask?.cancel()
+        stateTask = nil
+        mapTask?.cancel()
+        mapTask = nil
+    }
+
+    func resetBackoff() {
+        failures = 0
+        sleepTask?.cancel()
+    }
+
+    func noteOutcome(ok: Bool) {
+        failures = ok ? 0 : (failures + 1)
+    }
+
+    func waitNextTick() async {
+        let delay = Self.pollDelay(failures: failures)
+        let t = Task { try? await Task.sleep(for: .seconds(delay)) }
+        sleepTask = t
+        await t.value
+        if sleepTask == t { sleepTask = nil }
+    }
+
+    func runState(_ work: @escaping @MainActor () async -> Bool) async -> Bool {
+        if let existing = stateTask { return await existing.value }
+        let t = Task { @MainActor in await work() }
+        stateTask = t
+        let ok = await t.value
+        if stateTask == t { stateTask = nil }
+        return ok
+    }
+
+    func runMap(plan: Bool, _ work: @escaping @MainActor (Bool) async -> Void) async {
+        if let existing = mapTask {
+            let coveredPlan = mapTaskHasPlan
+            await existing.value
+            guard plan && !coveredPlan && !Task.isCancelled else { return }
+        }
+        mapTaskHasPlan = plan
+        let t = Task { @MainActor in await work(plan) }
+        mapTask = t
+        await t.value
+        if mapTask == t { mapTask = nil; mapTaskHasPlan = false }
+    }
+
+    func schedulePostControl(_ refresh: @escaping @MainActor () async -> Void) {
+        postControlTask?.cancel()
+        postControlTask = Task { @MainActor in
+            for wait in [1.5, 3.0, 5.0, 10.0] {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+                await refresh()
+            }
+        }
+    }
+}
 
 /// Home: the live people map and the controls used most, so the Home Assistant and Eight Sleep apps aren't needed
 /// (public.app_home_state / app_home_control; Home Assistant gets each call through the logger within ~2 s).
 /// The map is the logger's copy (home.map_image, every 30 s), so it shows away from home too.
 struct HomeView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var poller = HomePollCoordinator()
     @State private var entities: [String: [String: Any]] = [:]
     @State private var map: UIImage?
     @State private var mapAt: Date?
@@ -66,17 +193,29 @@ struct HomeView: View {
             }
         }
         .navigationDestination(item: $ventureOpen) { VentureLineView(id: $0) }
-        .refreshable { await load(map: false); await loadMap(plan: true); await venture.load(store.creds) }
-        .task { await venture.load(store.creds) }
-        .task {
-            await load(map: false)
-            await loadMap(plan: true)
-            while !Task.isCancelled {   // live while it's open: states and the map every 5 s
-                try? await Task.sleep(for: .seconds(5))
-                await load(map: false)
-                await loadMap(plan: false)
+        .refreshable {
+            poller.resetBackoff()
+            async let s: Void = { _ = await load(map: false) }()
+            async let m: Void = loadMap(plan: true)
+            async let v: Void = venture.load(store.creds)
+            _ = await (s, m, v)
+        }
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else {
+                poller.stopAll()
+                return
+            }
+            poller.startMonitoring()
+            poller.resetBackoff()
+            Task { await venture.load(store.creds) }
+            await pollTick(plan: true)
+            while !Task.isCancelled && scenePhase == .active {
+                await poller.waitNextTick()
+                guard !Task.isCancelled && scenePhase == .active else { break }
+                await pollTick(plan: false)
             }
         }
+        .onDisappear { poller.stopAll() }
         .fullScreenCover(isPresented: $bigMap) {
             ZStack(alignment: .topTrailing) {
                 MapWebView(feed: mapFeed).ignoresSafeArea(edges: .bottom)
@@ -310,40 +449,73 @@ struct HomeView: View {
                         if sent[key] == at { sent[key] = nil }
                     }
                 }
-                // devices report their new state at their own pace: refresh a few times, not once
-                for wait in [1.5, 3.0, 5.0, 10.0] {
-                    try? await Task.sleep(for: .seconds(wait))
-                    await load(map: false)
-                }
+                // devices report their new state at their own pace: refresh a few times, not once (single-flight, #4890)
+                poller.resetBackoff()
+                poller.schedulePostControl { _ = await load(map: false) }
             } catch {
                 if let key { sending.remove(key) }
-                self.error = APIError.describe(error)
+                if !HomePollCoordinator.isCancellation(error) {
+                    self.error = APIError.describe(error)
+                }
             }
         }
     }
 
-    private func loadMap(plan: Bool) async {
-        guard let d = try? await API(creds: store.creds).rpc("app_home_map", json: ["p_plan": plan]),
-              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let page = j["page"], !(page is NSNull) else { return }
-        mapFeed.feed(page: page, plan: j["plan"] as? String)
-        if let at = j["at"] as? String { mapFeed.at = ISO8601DateFormatter.withFractions.date(from: at) ?? ISO8601DateFormatter().date(from: at) }
+    private func pollTick(plan: Bool) async {
+        async let stateOk = load(map: false)
+        async let mapDone: Void = loadMap(plan: plan)
+        let (ok, _) = await (stateOk, mapDone)
+        if !Task.isCancelled && scenePhase == .active {
+            poller.noteOutcome(ok: ok)
+        }
     }
 
-    private func load(map withMap: Bool) async {
-        do {
-            let d = try await API(creds: store.creds).rpc("app_home_state", json: ["p_map": withMap])
-            guard let j = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
-            entities = j["entities"] as? [String: [String: Any]] ?? [:]
-            if let m = j["map"] as? [String: Any], let b = m["png"] as? String, let data = Data(base64Encoded: b, options: .ignoreUnknownCharacters) {
-                map = UIImage(data: data)
-                if let at = m["at"] as? String { mapAt = ISO8601DateFormatter.withFractions.date(from: at) ?? ISO8601DateFormatter().date(from: at) }
+    private func loadMap(plan: Bool) async {
+        let creds = store.creds
+        let hadMap = mapFeed.at != nil
+        await poller.runMap(plan: plan) { wantPlan in
+            guard let d = try? await HomePollCoordinator.rpcBounded(
+                creds, "app_home_map", json: ["p_plan": wantPlan], timeout: 10, ignoreTransient: hadMap),
+                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let page = j["page"], !(page is NSNull) else { return }
+            mapFeed.feed(page: page, plan: j["plan"] as? String)
+            if let at = j["at"] as? String {
+                mapFeed.at = ISO8601DateFormatter.withFractions.date(from: at) ?? ISO8601DateFormatter().date(from: at)
             }
-            if let h = Double(state("number.sleep_pod_base_head_angle") ?? "") { head = h }
-            if let f = Double(state("number.sleep_pod_base_feet_angle") ?? "") { feet = f }
-            if let l = Double(state(eight("bed_state")) ?? "") { level = l }
-            error = nil
-        } catch {
-            self.error = APIError.describe(error)
+        }
+    }
+
+    @discardableResult
+    private func load(map withMap: Bool) async -> Bool {
+        let creds = store.creds
+        let hasEntities = !entities.isEmpty
+        return await poller.runState {
+            do {
+                let d = try await HomePollCoordinator.rpcBounded(
+                    creds, "app_home_state", json: ["p_map": withMap], timeout: 10, ignoreTransient: hasEntities)
+                guard let j = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return true }
+                if let next = j["entities"] as? [String: [String: Any]], (!next.isEmpty || entities.isEmpty) {
+                    entities = next
+                }
+                if let m = j["map"] as? [String: Any], let b = m["png"] as? String,
+                   let data = Data(base64Encoded: b, options: .ignoreUnknownCharacters) {
+                    map = UIImage(data: data)
+                    if let at = m["at"] as? String {
+                        mapAt = ISO8601DateFormatter.withFractions.date(from: at) ?? ISO8601DateFormatter().date(from: at)
+                    }
+                }
+                if let h = Double(state("number.sleep_pod_base_head_angle") ?? "") { head = h }
+                if let f = Double(state("number.sleep_pod_base_feet_angle") ?? "") { feet = f }
+                if let l = Double(state(eight("bed_state")) ?? "") { level = l }
+                error = nil
+                return true
+            } catch {
+                if HomePollCoordinator.isCancellation(error) { return true }
+                if entities.isEmpty || poller.failures >= 1 {
+                    self.error = APIError.describe(error)
+                }
+                return false
+            }
         }
     }
 }
