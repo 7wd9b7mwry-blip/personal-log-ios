@@ -86,7 +86,7 @@ private final class HomePollCoordinator: ObservableObject {
 
     func waitNextTick() async {
         let delay = Self.pollDelay(failures: failures)
-        let t = Task { try? await Task.sleep(for: .seconds(delay)) }
+        let t: Task<Void, Never> = Task { _ = try? await Task.sleep(for: .seconds(delay)) }
         sleepTask = t
         await t.value
         if sleepTask == t { sleepTask = nil }
